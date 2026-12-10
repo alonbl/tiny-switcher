@@ -1,0 +1,797 @@
+mod discovery;
+mod favicons;
+mod input;
+mod installation;
+mod model;
+mod native;
+mod signing;
+mod ui;
+
+use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::process::{Command, Output};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, ensure};
+use core_foundation_sys::runloop::{CFRunLoopRunInMode, kCFRunLoopDefaultMode};
+use input::Action;
+use model::{Entry, History, Mode, Session, WindowKey};
+
+const VERSION: &str = env!(
+    "TINY_SWITCHER_VERSION",
+    "Build through CMake to set the product version"
+);
+const BUILD: &str = env!(
+    "TINY_SWITCHER_BUILD",
+    "Build through CMake to set the build number"
+);
+
+pub static STOP: AtomicBool = AtomicBool::new(false);
+static EVENTS: OnceLock<SyncSender<Event>> = OnceLock::new();
+
+pub enum Event {
+    Input(Action),
+    Mouse(ui::MouseAction),
+    Focus(i32, Option<u32>),
+    Activated(i32, Option<u32>),
+    UserInteraction,
+    CancelClose,
+    Refresh(i32),
+    ApplicationsChanged,
+    Terminated(i32),
+    RequestPermission(native::Permission),
+    Discovered(Vec<discovery::RemoteWindow>),
+    DiscoveryFinished { more: bool },
+    ReopenFinished(Option<String>),
+    Favicons(favicons::Loaded),
+    RequestFaviconAccess,
+    UiClosed,
+}
+
+pub fn emit(event: Event) {
+    if let Some(sender) = EVENTS.get()
+        && sender.try_send(event).is_err()
+    {
+        eprintln!("tiny-switcher: native event queue full or closed; stopping");
+        STOP.store(true, Ordering::Relaxed);
+    }
+}
+
+extern "C" fn stop(_: i32) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+fn install_signal_handlers() -> Result<()> {
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        ensure!(
+            unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) }
+                != libc::SIG_ERR,
+            "Cannot install signal handler for {signal}: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(())
+}
+
+fn checked_command(command: &mut Command) -> Result<Output> {
+    ensure!(!STOP.load(Ordering::Relaxed), "Operation interrupted");
+    let program = command.get_program().to_string_lossy().into_owned();
+    let output = command
+        .output()
+        .with_context(|| format!("Cannot execute {program}"))?;
+    ensure!(
+        output.status.success(),
+        "{program} failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    ensure!(!STOP.load(Ordering::Relaxed), "Operation interrupted");
+    Ok(output)
+}
+
+fn state_lock(name: &str) -> Result<File> {
+    let home = std::env::var_os("HOME").context("HOME is missing")?;
+    let directory =
+        std::path::PathBuf::from(home).join("Library/Application Support/tiny-switcher");
+    std::fs::create_dir_all(&directory)?;
+    let path = directory.join(name);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)?;
+    ensure!(
+        file.metadata()?.uid() == unsafe { libc::getuid() },
+        "State lock has a different owner"
+    );
+    ensure!(
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+        "{name} is already locked or unavailable"
+    );
+    // Never unlink a held lock: another process could otherwise lock a new inode.
+    Ok(file)
+}
+
+struct App {
+    tracker: native::Tracker,
+    history: History,
+    session: Option<Session>,
+    ui: ui::Ui,
+    discovery: discovery::Discovery,
+    discovery_pending: bool,
+    discovery_retry_at: Option<Instant>,
+    focus_deadline: Option<Instant>,
+    pending_close: Option<PendingClose>,
+    overlay_refresh: Instant,
+    favicons: favicons::Worker,
+    favicon_request: Option<favicons::Request>,
+    favicon_access_pending: bool,
+    favicon_retry_at: Instant,
+}
+
+struct PendingClose {
+    window: native::Window,
+    deadline: Instant,
+    next_check: Instant,
+}
+
+impl App {
+    fn synchronize(&mut self) -> Result<()> {
+        for pid in self.tracker.synchronize()? {
+            self.history.forget(pid);
+        }
+        for app in self.tracker.apps.values() {
+            self.history
+                .prune_windows(app.info.pid, &self.tracker.live_window_ids(app.info.pid));
+        }
+        self.discover()
+    }
+
+    fn discover(&mut self) -> Result<()> {
+        if !self.discovery_pending {
+            self.discovery_retry_at = None;
+            let targets = self.tracker.discovery_targets();
+            if !targets.is_empty() {
+                self.discovery.submit(targets)?;
+                self.discovery_pending = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn cycle(&mut self, mode: Mode, reverse: bool) -> Result<()> {
+        if let Some(session) = self.session.as_mut().filter(|s| s.mode == mode) {
+            session.step(reverse);
+            return self.ui.show(session);
+        }
+        if self.session.take().is_some() {
+            self.ui.hide()?;
+        }
+        self.synchronize()?;
+        let front = native::frontmost()?;
+        let focused = match front {
+            Some(pid) => match self.history.current_window(pid) {
+                Some(id) => Some(id),
+                None if self.history.pending_focus().is_some() => None,
+                _ => native::focused(pid)?,
+            },
+            None => None,
+        };
+        if let Some(pid) = front {
+            self.history.observe_activation(pid, focused);
+            self.tracker.refresh(pid)?;
+        }
+        let mut entries = self.entries(mode, front);
+        self.history
+            .order(&mut entries, front.map(|pid| (pid, focused)));
+        let current_present = entries
+            .first()
+            .is_some_and(|entry| front == Some(entry.pid) && focused == entry.window_id);
+        self.session = Session::new(mode, entries, reverse, current_present);
+        if let Some(session) = &self.session {
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "tiny-switcher: selected PID {} window {:?}; current PID {front:?} window {focused:?}",
+                session.entries[session.selected].pid, session.entries[session.selected].window_id
+            );
+            self.ui.show(session)?;
+            self.tracker.queue_safari_documents(session.scope_pid);
+            self.favicon_retry_at = Instant::now() + Duration::from_millis(500);
+        } else {
+            self.ui.error(match mode {
+                Mode::AllWindows => "No accessible windows or running applications",
+                Mode::AppWindows => "No accessible windows in the frontmost application",
+            })?;
+        }
+        Ok(())
+    }
+
+    fn entries(&self, mode: Mode, front: Option<i32>) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        for app in self.tracker.apps.values() {
+            if mode == Mode::AppWindows && front != Some(app.info.pid) {
+                continue;
+            }
+            for window in &app.windows {
+                entries.push(Entry {
+                    pid: app.info.pid,
+                    window_id: Some(window.key.id),
+                    title: window.title.clone(),
+                    app_name: app.info.name.clone(),
+                    minimized: window.minimized,
+                    closed: false,
+                    fullscreen: window.fullscreen,
+                });
+            }
+            if mode == Mode::AllWindows && app.windows.is_empty() {
+                entries.push(Entry {
+                    pid: app.info.pid,
+                    window_id: None,
+                    title: if app.info.hidden {
+                        format!("{} (hidden)", app.info.name)
+                    } else {
+                        app.info.name.clone()
+                    },
+                    app_name: app.info.name.clone(),
+                    minimized: false,
+                    closed: self.tracker.app_windows_closed(app.info.pid),
+                    fullscreen: None,
+                });
+            }
+        }
+        entries
+    }
+
+    fn action(&mut self, action: Action) -> Result<()> {
+        self.pending_close = None;
+        match action {
+            Action::CloseRequested => {
+                if self.session.is_none()
+                    && let Some(pid) = native::frontmost()?
+                    && let Some(app) = self.tracker.apps.get(&pid)
+                    && let Some(window) = app.windows.iter().find(|window| {
+                        self.history.current_window(pid) == Some(window.key.id)
+                            || app.windows.len() == 1
+                    })
+                {
+                    #[cfg(debug_assertions)]
+                    eprintln!("tiny-switcher: watching Cmd-W closure of {:?}", window.key);
+                    self.pending_close = Some(PendingClose {
+                        window: window.clone(),
+                        deadline: Instant::now() + Duration::from_secs(2),
+                        next_check: Instant::now() + Duration::from_millis(100),
+                    });
+                }
+                Ok(())
+            }
+            Action::Cycle(mode, reverse) => self.cycle(mode, reverse),
+            Action::Cancel => {
+                self.session = None;
+                self.ui.hide()
+            }
+            Action::Commit if self.session.as_ref().is_some_and(|session| session.sticky) => Ok(()),
+            Action::Commit | Action::Confirm => {
+                let session = self.session.take();
+                self.ui.hide()?;
+                if let Some(session) = session
+                    && let Some(selected) = session.entries.get(session.selected)
+                {
+                    #[cfg(debug_assertions)]
+                    eprintln!(
+                        "tiny-switcher: committing PID {} window {:?}",
+                        selected.pid, selected.window_id
+                    );
+                    match selected.window_id {
+                        Some(id) => {
+                            let target = WindowKey {
+                                pid: selected.pid,
+                                id,
+                            };
+                            self.focus_window(target)?;
+                        }
+                        None => {
+                            self.history.cancel_focus();
+                            self.focus_deadline = None;
+                            native::reopen(selected.pid)?;
+                        }
+                    }
+                    // Requests do not change MRU. Only observed focus does.
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn mouse_action(&mut self, action: ui::MouseAction) -> Result<()> {
+        if !self.ui.accepts(action.generation) {
+            eprintln!("tiny-switcher: ignoring mouse action from a retired overlay");
+            return Ok(());
+        }
+        let Some(session) = self.session.as_mut() else {
+            return Ok(());
+        };
+        let Some(index) = session
+            .entries
+            .iter()
+            .position(|entry| (entry.pid, entry.window_id) == (action.pid, action.window_id))
+        else {
+            eprintln!("tiny-switcher: ignoring mouse action for a retired tile");
+            return Ok(());
+        };
+        self.pending_close = None;
+        match action.command {
+            ui::MouseCommand::Select => {
+                session.selected = index;
+                self.action(Action::Confirm)
+            }
+            ui::MouseCommand::Close => {
+                session.sticky = true;
+                self.overlay_refresh = Instant::now();
+                match action.window_id {
+                    Some(id) => self.tracker.close(WindowKey {
+                        pid: action.pid,
+                        id,
+                    }),
+                    None => native::quit(action.pid),
+                }
+            }
+        }
+    }
+
+    fn refresh_overlay(&mut self) -> Result<()> {
+        let Some(session) = self.session.as_ref() else {
+            return Ok(());
+        };
+        if Instant::now() < self.overlay_refresh {
+            return Ok(());
+        }
+        self.overlay_refresh = Instant::now() + Duration::from_millis(500);
+        let (mode, scope, sticky) = (session.mode, session.scope_pid, session.sticky);
+        if sticky {
+            self.synchronize()?;
+        }
+        let mut entries = self.entries(mode, scope);
+        self.history.order(&mut entries, None);
+        if let Some(session) = self.session.as_mut()
+            && session.refresh(entries)
+        {
+            self.ui.show(session)?;
+        }
+        Ok(())
+    }
+
+    fn request_favicons(&mut self) -> Result<()> {
+        if self.favicon_access_pending {
+            if self.favicons.submit(favicons::Request {
+                generation: 0,
+                windows: Vec::new(),
+            })? {
+                self.favicon_access_pending = false;
+            }
+            return Ok(());
+        }
+        let Some(session) = &self.session else {
+            self.favicon_request = None;
+            return Ok(());
+        };
+        let now = Instant::now();
+        if now >= self.favicon_retry_at {
+            self.tracker.retry_safari_document(now, session.scope_pid);
+            self.favicon_retry_at = Instant::now() + Duration::from_millis(500);
+        }
+        let mut windows = Vec::new();
+        for entry in &session.entries {
+            if let Some(app) = self
+                .tracker
+                .apps
+                .get(&entry.pid)
+                .filter(|app| app.info.safari)
+                && let Some(window) = app
+                    .windows
+                    .iter()
+                    .find(|window| Some(window.key.id) == entry.window_id)
+            {
+                windows.push((window.key, window.document_url.clone()));
+            }
+        }
+        let request = favicons::Request {
+            generation: self.ui.generation(),
+            windows,
+        };
+        if !request.windows.is_empty()
+            && self.favicon_request.as_ref() != Some(&request)
+            && self.favicons.submit(request.clone())?
+        {
+            self.favicon_request = Some(request);
+        }
+        Ok(())
+    }
+
+    fn focus_window(&mut self, target: WindowKey) -> Result<()> {
+        self.history.expect_focus(target);
+        self.focus_deadline = Some(Instant::now() + Duration::from_secs(2));
+        if let Err(error) = self.tracker.focus(target) {
+            self.history.cancel_focus();
+            self.focus_deadline = None;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn check_closed_window(&mut self) -> Result<()> {
+        let Some(pending) = self.pending_close.as_mut() else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        if now >= pending.deadline {
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "tiny-switcher: Cmd-W closure was not confirmed for {:?}",
+                pending.window.key
+            );
+            self.pending_close = None;
+            return Ok(());
+        }
+        if now < pending.next_check {
+            return Ok(());
+        }
+        pending.next_check = now + Duration::from_millis(100);
+        let pid = pending.window.key.pid;
+        if native::frontmost()? != Some(pid) {
+            self.pending_close = None;
+            return Ok(());
+        }
+        if pending.window.is_live()? {
+            return Ok(());
+        }
+        self.pending_close = None;
+        self.tracker.refresh(pid)?;
+        if let Some(app) = self.tracker.apps.get(&pid) {
+            for window in &app.windows {
+                if window.is_live()? {
+                    return Ok(());
+                }
+            }
+        }
+        self.synchronize()?;
+        if let Some(target) = self
+            .history
+            .next_window_after_close(pid, self.entries(Mode::AllWindows, None))
+        {
+            // A close request alone is not evidence of a close, nor of new focus.
+            eprintln!(
+                "tiny-switcher: last window of PID {pid} closed after Cmd-W; focusing {target:?}"
+            );
+            self.focus_window(target)?;
+        }
+        Ok(())
+    }
+
+    fn check_focus_transition(&mut self) -> Result<()> {
+        let Some(target) = self.history.pending_focus() else {
+            self.focus_deadline = None;
+            return Ok(());
+        };
+        if !self
+            .focus_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Ok(());
+        }
+        if self.history.focus_confirmed() {
+            if native::frontmost()? == Some(target.pid) {
+                self.history.settle_focus();
+            } else {
+                self.history.cancel_focus();
+            }
+            self.focus_deadline = None;
+            return Ok(());
+        }
+        self.history.cancel_focus();
+        self.focus_deadline = None;
+        let observed = (|| -> Result<_> {
+            let front = native::frontmost()?;
+            let focused = front.map(native::focused).transpose()?.flatten();
+            Ok((front, focused))
+        })();
+        let message = match observed {
+            Ok((front, focused)) => {
+                if let Some(pid) = front {
+                    self.history.observe(pid, focused);
+                }
+                if front == Some(target.pid) && focused == Some(target.id) {
+                    return Ok(());
+                }
+                format!(
+                    "Window switch to PID {} window {} was not confirmed (observed PID {front:?}, window {focused:?})",
+                    target.pid, target.id
+                )
+            }
+            Err(error) => format!("Cannot verify selected window focus: {error:#}"),
+        };
+        eprintln!("tiny-switcher: {message}");
+        self.ui.error(&message)
+    }
+}
+
+fn run() -> Result<()> {
+    let _lock = state_lock("instance.lock")
+        .context("tiny-switcher is already running or its instance lock is unavailable")?;
+    install_signal_handlers()?;
+    let (sender, receiver) = sync_channel(1024);
+    EVENTS
+        .set(sender.clone())
+        .map_err(|_| anyhow::anyhow!("Event channel already initialized"))?;
+    let _workspace = native::WorkspaceObserver::new()?;
+    let mut app = App {
+        tracker: native::Tracker::default(),
+        history: History::default(),
+        session: None,
+        ui: ui::Ui::start(sender.clone())?,
+        discovery: discovery::Discovery::start(sender.clone()),
+        discovery_pending: false,
+        discovery_retry_at: None,
+        focus_deadline: None,
+        pending_close: None,
+        overlay_refresh: Instant::now(),
+        favicons: favicons::Worker::start(sender.clone())?,
+        favicon_request: None,
+        favicon_access_pending: false,
+        favicon_retry_at: Instant::now(),
+    };
+    if !native::Permissions::read().accessibility {
+        native::Permission::Accessibility.request();
+    }
+    let mut last_permissions = None;
+    let mut retry_tap_at = Instant::now();
+    let tap = loop {
+        if STOP.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let permissions = native::Permissions::read();
+        let changed = last_permissions != Some(permissions);
+        if changed {
+            eprintln!(
+                "tiny-switcher: permissions for core PID {}: Accessibility={}, passive-listening access={}",
+                std::process::id(),
+                permissions.accessibility,
+                permissions.listen_access
+            );
+        }
+        let attempt_tap = permissions.accessibility && (changed || Instant::now() >= retry_tap_at);
+        if attempt_tap {
+            if let Some(tap) = input::start(sender.clone())? {
+                last_permissions = Some(permissions);
+                break tap;
+            }
+            eprintln!("tiny-switcher: macOS refused to create the hotkey event tap; retrying");
+            retry_tap_at = Instant::now() + Duration::from_secs(2);
+        }
+        if changed || attempt_tap {
+            app.ui.permissions(permissions, permissions.accessibility)?;
+            app.ui.error(permissions.missing_message(permissions.accessibility).unwrap_or(
+                "Cannot create the hotkey event tap despite reported permissions. Restart tiny-switcher; if this persists, review Accessibility settings.",
+            ))?;
+            last_permissions = Some(permissions);
+        }
+        for event in receiver.try_iter().take(256) {
+            match event {
+                Event::UiClosed => return Ok(()),
+                Event::RequestPermission(permission) => permission.request(),
+                Event::RequestFaviconAccess => {
+                    app.favicon_access_pending = true;
+                    app.request_favicons()?;
+                }
+                Event::Favicons(loaded) if loaded.request.generation == 0 => {
+                    app.ui.favicon_access(loaded.cache_available)?;
+                }
+                _ => {}
+            }
+        }
+        unsafe {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 1);
+        }
+    };
+    let outcome = (|| -> Result<()> {
+        app.ui.permissions(native::Permissions::read(), false)?;
+        app.ui.hide()?;
+        objc::rc::autoreleasepool(|| -> Result<()> {
+            app.synchronize()?;
+            if let Some(pid) = native::frontmost()? {
+                app.history.observe(pid, native::focused(pid)?);
+            }
+            Ok(())
+        })?;
+        eprintln!(
+            "tiny-switcher {VERSION} (build {BUILD}): ready (PID {}); Cmd-Tab all windows, Cmd-` app windows, Shift reverses, Escape cancels",
+            std::process::id()
+        );
+        let mut reconciliation = Instant::now();
+        while !STOP.load(Ordering::Relaxed) {
+            objc::rc::autoreleasepool(|| -> Result<()> {
+                unsafe {
+                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, 1);
+                }
+                let mut refresh = HashSet::new();
+                for event in receiver.try_iter().take(256) {
+                    match event {
+                        Event::Input(action) => {
+                            if let Err(error) = app.action(action) {
+                                eprintln!("tiny-switcher: {error:#}");
+                                app.session = None;
+                                app.ui.error(&format!("{error:#}"))?;
+                            }
+                        }
+                        Event::Mouse(action) => {
+                            if let Err(error) = app.mouse_action(action) {
+                                eprintln!("tiny-switcher: mouse action: {error:#}");
+                                if app.session.is_some() {
+                                    app.ui.notice(&format!("{error:#}"))?;
+                                } else {
+                                    app.ui.error(&format!("{error:#}"))?;
+                                }
+                            }
+                        }
+                        Event::Focus(pid, id) => {
+                            if native::frontmost()? == Some(pid) && app.history.observe(pid, id) {
+                                #[cfg(debug_assertions)]
+                                eprintln!("tiny-switcher: observed focus PID {pid} window {id:?}");
+                            }
+                            refresh.insert(pid);
+                        }
+                        Event::Activated(pid, id) => {
+                            if app
+                                .pending_close
+                                .as_ref()
+                                .is_some_and(|pending| pending.window.key.pid != pid)
+                            {
+                                app.pending_close = None;
+                            }
+                            if native::frontmost()? == Some(pid)
+                                && app.history.observe_activation(pid, id)
+                            {
+                                #[cfg(debug_assertions)]
+                                eprintln!(
+                                    "tiny-switcher: observed activation PID {pid} window {id:?}"
+                                );
+                            }
+                            refresh.insert(pid);
+                        }
+                        Event::UserInteraction => {
+                            app.pending_close = None;
+                            app.history.cancel_focus();
+                            app.focus_deadline = None;
+                        }
+                        Event::CancelClose => app.pending_close = None,
+                        Event::Refresh(pid) => {
+                            refresh.insert(pid);
+                        }
+                        Event::ApplicationsChanged => app.synchronize()?,
+                        Event::Terminated(pid) => {
+                            app.history.forget(pid);
+                            app.tracker.apps.remove(&pid);
+                        }
+                        Event::UiClosed => {
+                            STOP.store(true, Ordering::Relaxed);
+                        }
+                        Event::RequestPermission(permission) => permission.request(),
+                        Event::Discovered(windows) => {
+                            for window in windows {
+                                if let Err(error) = app.tracker.discovered(window) {
+                                    eprintln!("tiny-switcher: adopt discovered window: {error:#}");
+                                }
+                            }
+                            app.overlay_refresh = Instant::now();
+                        }
+                        Event::DiscoveryFinished { more } => {
+                            app.discovery_pending = false;
+                            app.discovery_retry_at =
+                                more.then(|| Instant::now() + Duration::from_millis(50));
+                        }
+                        Event::ReopenFinished(error) => {
+                            if let Some(message) = error {
+                                eprintln!("tiny-switcher: {message}");
+                                app.ui.error(&message)?;
+                            }
+                        }
+                        Event::Favicons(loaded) => {
+                            if loaded.request.generation == 0 {
+                                app.favicon_request = None;
+                                app.ui.favicon_access(loaded.cache_available)?;
+                                continue;
+                            }
+                            if app.ui.accepts(loaded.request.generation)
+                                && app.favicon_request.as_ref() == Some(&loaded.request)
+                            {
+                                app.ui.favicons(loaded.request.generation, &loaded.icons)?;
+                            }
+                        }
+                        Event::RequestFaviconAccess => app.favicon_access_pending = true,
+                    }
+                }
+                if app
+                    .discovery_retry_at
+                    .is_some_and(|due| Instant::now() >= due)
+                {
+                    app.discover()?;
+                }
+                app.check_focus_transition()?;
+                for pid in refresh {
+                    if let Err(error) = app.tracker.refresh(pid) {
+                        eprintln!("tiny-switcher: refresh PID {pid}: {error:#}");
+                    }
+                }
+                if let Err(error) = app.check_closed_window() {
+                    app.pending_close = None;
+                    eprintln!("tiny-switcher: close handoff: {error:#}");
+                    app.ui.error(&format!(
+                        "Cannot switch after closing the last window: {error:#}"
+                    ))?;
+                }
+                if let Err(error) = app.refresh_overlay() {
+                    eprintln!("tiny-switcher: refresh overlay: {error:#}");
+                    app.ui
+                        .notice(&format!("Cannot update switcher: {error:#}"))?;
+                }
+                app.request_favicons()?;
+                // Reconcile application lifecycle only, not a substitute for focus notifications.
+                if reconciliation.elapsed() >= Duration::from_secs(2) {
+                    let permissions = native::Permissions::read();
+                    if last_permissions != Some(permissions) {
+                        app.ui.permissions(permissions, false)?;
+                        last_permissions = Some(permissions);
+                    }
+                    app.synchronize()?;
+                    reconciliation = Instant::now();
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    })();
+    STOP.store(true, Ordering::Relaxed);
+    tap.join()
+        .map_err(|_| anyhow::anyhow!("Event tap thread panicked"))?;
+    outcome
+}
+
+fn main() {
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let result = match arguments.as_slice() {
+        [flag] if flag == "--create-signing-identity" => signing::create(),
+        [flag] if flag == "--delete-signing-identity" => signing::delete(),
+        [flag, source, prefix] if flag == "--install-bundle" => {
+            installation::install(source.as_ref(), prefix.as_ref())
+        }
+        [flag, prefix] if flag == "--uninstall-bundle" => installation::uninstall(prefix.as_ref()),
+        [flag, ..]
+            if flag == "--create-signing-identity"
+                || flag == "--delete-signing-identity"
+                || flag == "--install-bundle"
+                || flag == "--uninstall-bundle" =>
+        {
+            Err(anyhow::anyhow!(
+                "Expected --create-signing-identity, --delete-signing-identity, \
+                 --install-bundle <source> <prefix>, \
+                 or --uninstall-bundle <prefix>"
+            ))
+        }
+        _ => match std::env::var_os("TINY_SWITCHER_CAPTURE_TEST") {
+            Some(value) if value == "1" => ui::capture_fixture(),
+            Some(_) => Err(anyhow::anyhow!("Invalid capture fixture launch value")),
+            None => run(),
+        },
+    };
+    if let Err(error) = result {
+        eprintln!("tiny-switcher: {error:#}");
+        std::process::exit(1);
+    }
+}
