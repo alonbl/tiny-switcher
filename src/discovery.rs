@@ -19,6 +19,11 @@ pub struct RemoteWindow {
     pub element_id: u64,
 }
 
+struct Request {
+    targets: Vec<Target>,
+    restart: bool,
+}
+
 #[derive(Default)]
 struct Progress {
     ids: HashSet<u32>,
@@ -39,7 +44,7 @@ impl Progress {
 }
 
 pub struct Discovery {
-    requests: Option<SyncSender<Vec<Target>>>,
+    requests: Option<SyncSender<Request>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -54,13 +59,21 @@ impl Discovery {
         + Send
         + 'static,
     ) -> Self {
-        let (requests, receiver) = sync_channel::<Vec<Target>>(1);
+        let (requests, receiver) = sync_channel::<Request>(1);
         let worker = std::thread::spawn(move || {
             let mut progress = HashMap::<i32, Progress>::new();
             let mut last_pid = 0;
-            for mut targets in receiver {
+            for Request {
+                mut targets,
+                restart,
+            } in receiver
+            {
                 if STOP.load(Ordering::Relaxed) {
                     break;
+                }
+                if restart {
+                    progress.clear();
+                    last_pid = 0;
                 }
                 progress.retain(|pid, _| targets.iter().any(|target| target.pid == *pid));
                 targets.sort_by_key(|target| (target.pid <= last_pid, target.pid));
@@ -128,11 +141,11 @@ impl Discovery {
         }
     }
 
-    pub fn submit(&self, targets: Vec<Target>) -> Result<()> {
+    pub fn submit(&self, targets: Vec<Target>, restart: bool) -> Result<()> {
         self.requests
             .as_ref()
             .context("Discovery worker stopped")?
-            .try_send(targets)
+            .try_send(Request { targets, restart })
             .context("Discovery queue full or closed")
     }
 }
@@ -183,10 +196,13 @@ mod tests {
             ))
         });
         discovery
-            .submit(vec![Target {
-                pid: 1,
-                ids: HashSet::from([10, 11]),
-            }])
+            .submit(
+                vec![Target {
+                    pid: 1,
+                    ids: HashSet::from([10, 11]),
+                }],
+                false,
+            )
             .unwrap();
         let (windows, more) = batch(&receiver);
         assert_eq!(
@@ -195,10 +211,13 @@ mod tests {
         );
         assert!(more);
         discovery
-            .submit(vec![Target {
-                pid: 1,
-                ids: HashSet::from([11]),
-            }])
+            .submit(
+                vec![Target {
+                    pid: 1,
+                    ids: HashSet::from([11]),
+                }],
+                false,
+            )
             .unwrap();
         let (windows, more) = batch(&receiver);
         assert_eq!(
@@ -221,10 +240,13 @@ mod tests {
         });
         for _ in 0..2 {
             discovery
-                .submit(vec![Target {
-                    pid: 1,
-                    ids: HashSet::from([10]),
-                }])
+                .submit(
+                    vec![Target {
+                        pid: 1,
+                        ids: HashSet::from([10]),
+                    }],
+                    false,
+                )
                 .unwrap();
             let (windows, more) = batch(&receiver);
             assert!(windows.is_empty());
@@ -232,10 +254,13 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         discovery
-            .submit(vec![Target {
-                pid: 1,
-                ids: HashSet::from([10, 11]),
-            }])
+            .submit(
+                vec![Target {
+                    pid: 1,
+                    ids: HashSet::from([10, 11]),
+                }],
+                false,
+            )
             .unwrap();
         let (_, more) = batch(&receiver);
         assert!(!more);
@@ -254,5 +279,51 @@ mod tests {
         progress.update(&HashSet::from([11, 12]));
         assert_eq!(progress.cursor, 0);
         assert_eq!(progress.spent, Duration::ZERO);
+    }
+
+    #[test]
+    fn workspace_recovery_restarts_the_same_surfaces_after_partial_and_failed_scans() {
+        let (events, receiver) = sync_channel(8);
+        let mut calls = 0;
+        let discovery = Discovery::start_with_scan(events, move |pid, _, cursor, _| {
+            calls += 1;
+            assert_eq!(cursor, 0, "Workspace recovery must retire the old cursor");
+            match calls {
+                1 => Ok((8_000, Vec::new())),
+                2 => anyhow::bail!("Fixture app is still locked"),
+                3 => Ok((
+                    1,
+                    vec![RemoteWindow {
+                        pid,
+                        id: 10,
+                        element_id: 0,
+                    }],
+                )),
+                _ => panic!("Unexpected scan"),
+            }
+        });
+        for restart in [false, true, true] {
+            discovery
+                .submit(
+                    vec![Target {
+                        pid: 1,
+                        ids: HashSet::from([10]),
+                    }],
+                    restart,
+                )
+                .unwrap();
+            let (windows, more) = batch(&receiver);
+            if !restart {
+                assert!(windows.is_empty());
+                assert!(more);
+            } else if let Some(window) = windows.first() {
+                assert_eq!(window.id, 10);
+                assert!(!more);
+                return;
+            } else {
+                assert!(!more);
+            }
+        }
+        panic!("Workspace recovery did not retry the backed-off scan");
     }
 }

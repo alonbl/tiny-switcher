@@ -539,17 +539,23 @@ fn merge_windows(cached: &mut Vec<Window>, updates: Vec<Window>) {
 
 fn retain_live_windows(
     cached: &mut Vec<Window>,
-    live: &HashSet<WindowKey>,
+    recovering: bool,
     mut check: impl FnMut(&mut Window) -> Result<bool>,
 ) -> Vec<WindowKey> {
     let mut closed = Vec::new();
     cached.retain_mut(|window| match check(window) {
         Ok(alive) => {
-            let keep = alive && (live.contains(&window.key) || window.minimized);
-            if !keep {
-                closed.push(window.key);
+            if !alive {
+                if recovering {
+                    eprintln!(
+                        "tiny-switcher: invalidated AX handle for {:?}; closure unconfirmed after workspace change",
+                        window.key
+                    );
+                } else {
+                    closed.push(window.key);
+                }
             }
-            keep
+            alive
         }
         Err(error) => {
             eprintln!(
@@ -744,18 +750,23 @@ unsafe extern "C" fn ax_notification(
     emit(Event::Refresh(pid));
 }
 
-fn report_focus(pid: i32) {
-    if !unsafe { AXIsProcessTrusted() } {
-        emit(Event::Activated(pid, None));
-        return;
-    }
-    match focused(pid) {
-        Ok(id) => emit(Event::Activated(pid, id)),
-        Err(error) => {
-            eprintln!("tiny-switcher: focused window for {pid}: {error:#}");
-            emit(Event::Activated(pid, None));
+fn report_focus(pid: i32, regular: bool) {
+    let window_id = if unsafe { AXIsProcessTrusted() } {
+        match focused(pid) {
+            Ok(id) => id,
+            Err(error) => {
+                eprintln!("tiny-switcher: focused window for {pid}: {error:#}");
+                None
+            }
         }
-    }
+    } else {
+        None
+    };
+    emit(Event::Activated {
+        pid,
+        window_id,
+        regular,
+    });
 }
 
 fn observer(pid: i32, app: &Element) -> Result<Observer> {
@@ -799,6 +810,24 @@ fn observer(pid: i32, app: &Element) -> Result<Observer> {
 extern "C" fn workspace_notification(_: &Object, _: Sel, notification: Id) {
     unsafe {
         let name: Id = msg_send![notification, name];
+        let name = string(name);
+        match name.as_str() {
+            "NSWorkspaceSessionDidResignActiveNotification"
+            | "NSWorkspaceWillSleepNotification"
+            | "NSWorkspaceScreensDidSleepNotification" => {
+                eprintln!("tiny-switcher: workspace suspended ({name})");
+                emit(Event::WorkspaceSuspended);
+                return;
+            }
+            "NSWorkspaceSessionDidBecomeActiveNotification"
+            | "NSWorkspaceDidWakeNotification"
+            | "NSWorkspaceScreensDidWakeNotification" => {
+                eprintln!("tiny-switcher: workspace resumed ({name})");
+                emit(Event::WorkspaceResumed);
+                return;
+            }
+            _ => {}
+        }
         let info: Id = msg_send![notification, userInfo];
         let key = CFString::new("NSWorkspaceApplicationKey");
         let app: Id = msg_send![info, objectForKey: key.as_concrete_TypeRef() as Id];
@@ -807,9 +836,17 @@ extern "C" fn workspace_notification(_: &Object, _: Sel, notification: Id) {
             return;
         }
         let pid: i32 = msg_send![app, processIdentifier];
-        if string(name) == "NSWorkspaceDidActivateApplicationNotification" {
-            report_focus(pid);
-        } else if string(name) == "NSWorkspaceDidTerminateApplicationNotification" {
+        if name == "NSWorkspaceDidActivateApplicationNotification" {
+            let bundle: Id = msg_send![app, bundleIdentifier];
+            let login_window = !bundle.is_null() && string(bundle) == "com.apple.loginwindow";
+            // Screen locking need not switch the user's session.
+            if login_window {
+                eprintln!("tiny-switcher: loginwindow activated; awaiting workspace recovery");
+                emit(Event::WorkspaceSuspended);
+            }
+            let policy: isize = msg_send![app, activationPolicy];
+            report_focus(pid, policy == 0 && !login_window);
+        } else if name == "NSWorkspaceDidTerminateApplicationNotification" {
             emit(Event::Terminated(pid));
         }
         emit(Event::ApplicationsChanged);
@@ -843,6 +880,12 @@ impl WorkspaceObserver {
                 "NSWorkspaceDidActivateApplicationNotification",
                 "NSWorkspaceDidLaunchApplicationNotification",
                 "NSWorkspaceDidTerminateApplicationNotification",
+                "NSWorkspaceSessionDidResignActiveNotification",
+                "NSWorkspaceSessionDidBecomeActiveNotification",
+                "NSWorkspaceWillSleepNotification",
+                "NSWorkspaceDidWakeNotification",
+                "NSWorkspaceScreensDidSleepNotification",
+                "NSWorkspaceScreensDidWakeNotification",
             ] {
                 let name = CFString::new(name);
                 let _: () = msg_send![center, addObserver: object selector: sel!(changed:) name: name.as_concrete_TypeRef() as Id object: ptr::null_mut::<Object>()];
@@ -873,6 +916,7 @@ pub struct TrackedApp {
 pub struct Tracker {
     pub apps: HashMap<i32, TrackedApp>,
     inventory: Inventory,
+    recovering: bool,
     closed_windows: HashSet<WindowKey>,
 }
 
@@ -918,7 +962,7 @@ impl Tracker {
                 tracked.info = info;
                 self.closed_windows.extend(retain_live_windows(
                     &mut tracked.windows,
-                    &self.inventory.live,
+                    self.recovering,
                     |window| {
                         if !window.element.is_live_window()? {
                             return Ok(false);
@@ -951,7 +995,13 @@ impl Tracker {
                     .get(&key.pid)
                     .is_some_and(|app| !app.windows.iter().any(|window| window.key == *key))
         });
+        self.recovering = false;
         Ok(removed)
+    }
+
+    pub fn resume(&mut self) {
+        self.closed_windows.clear();
+        self.recovering = true;
     }
 
     pub fn app_windows_closed(&self, pid: i32) -> bool {
@@ -1224,8 +1274,7 @@ mod tests {
         let mut windows = vec![cached_window(10, "Closed")];
         let key = windows[0].key;
         let candidates = HashSet::from([10, 11]);
-        let live = HashSet::from([key]);
-        let closed: HashSet<_> = retain_live_windows(&mut windows, &live, |_| Ok(false))
+        let closed: HashSet<_> = retain_live_windows(&mut windows, false, |_| Ok(false))
             .into_iter()
             .collect();
         assert!(!confirmed_windowless(
@@ -1250,7 +1299,7 @@ mod tests {
         let mut minimized = cached_window(12, "Minimized");
         minimized.minimized = true;
         let mut windows = vec![minimized];
-        assert!(retain_live_windows(&mut windows, &HashSet::new(), |_| Ok(true)).is_empty());
+        assert!(retain_live_windows(&mut windows, false, |_| Ok(true)).is_empty());
         assert!(!confirmed_windowless(
             &windows, true, key.pid, None, &closed
         ));
@@ -1386,16 +1435,16 @@ mod tests {
         assert_eq!(cached[0].title, "A");
         assert_eq!(cached[1].title, "Renamed");
         merge_windows(&mut cached, Vec::new());
+        assert!(retain_live_windows(&mut cached, false, |_| Ok(true)).is_empty());
         assert_eq!(cached.len(), 2);
         merge_windows(&mut cached, vec![cached_window(12, "C")]);
-        let live = HashSet::from([cached[0].key, cached[2].key]);
-        retain_live_windows(&mut cached, &live, |_| Ok(true));
+        assert!(retain_live_windows(&mut cached, false, |_| Ok(true)).is_empty());
         assert_eq!(
             cached
                 .iter()
                 .map(|window| window.key.id)
                 .collect::<Vec<_>>(),
-            [10, 12]
+            [10, 11, 12]
         );
     }
     #[test]
@@ -1405,8 +1454,7 @@ mod tests {
             cached_window(11, "B"),
             cached_window(12, "C"),
         ];
-        let live = HashSet::from([cached[0].key]);
-        retain_live_windows(&mut cached, &live, |window| {
+        retain_live_windows(&mut cached, false, |window| {
             window.minimized = window.key.id == 11;
             Ok(window.key.id != 12)
         });
@@ -1424,8 +1472,7 @@ mod tests {
     #[test]
     fn closed_ax_window_is_removed_even_when_windowserver_retains_its_surface() {
         let mut cached = vec![cached_window(10, "Closed"), cached_window(11, "Open")];
-        let live = cached.iter().map(|window| window.key).collect();
-        retain_live_windows(&mut cached, &live, |window| Ok(window.key.id != 10));
+        retain_live_windows(&mut cached, false, |window| Ok(window.key.id != 10));
         assert_eq!(cached.len(), 1);
         assert_eq!(cached[0].key.id, 11);
     }
@@ -1433,11 +1480,45 @@ mod tests {
     #[test]
     fn unresponsive_window_is_not_mistaken_for_a_closed_window() {
         let mut cached = vec![cached_window(10, "Busy")];
-        retain_live_windows(&mut cached, &HashSet::new(), |_| {
+        retain_live_windows(&mut cached, false, |_| {
             bail!("Accessibility request timed out")
         });
         assert_eq!(cached.len(), 1);
         assert_eq!(cached[0].key.id, 10);
+    }
+
+    #[test]
+    fn workspace_recovery_retires_stale_handles_without_excluding_their_surfaces() {
+        let mut tracker = Tracker::default();
+        let mut cached = vec![
+            cached_window(10, "Other Space"),
+            cached_window(11, "Current"),
+        ];
+        let previous = cached[0].key;
+        tracker.closed_windows.insert(previous);
+        tracker.resume();
+        tracker.closed_windows.extend(retain_live_windows(
+            &mut cached,
+            tracker.recovering,
+            |window| Ok(window.key.id == 11),
+        ));
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].key.id, 11);
+        assert!(!tracker.closed_windows.contains(&previous));
+        assert!(!confirmed_windowless(
+            &[],
+            true,
+            previous.pid,
+            Some(&HashSet::from([10])),
+            &tracker.closed_windows
+        ));
+        assert!(confirmed_windowless(
+            &[],
+            true,
+            previous.pid,
+            None,
+            &tracker.closed_windows
+        ));
     }
 }
 

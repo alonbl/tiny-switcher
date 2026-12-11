@@ -30,13 +30,26 @@ use deterministic title/PID/ID ordering until focus is observed.
 
 WindowServer IDs, owning PIDs and retained AX elements identify windows.
 Partial `AXWindows` lists do not delete cached windows; AX liveness distinguishes
-closed handles from retained minimized windows. A bounded background worker
+closed handles from retained live windows, even when WindowServer temporarily
+omits their surfaces during a lock or Space transition. A bounded background worker
 resolves missing cross-Space handles and returns IDs to the core's main thread.
 Unfinished scan batches resume after a 50 ms pause, independently of the
 two-second application reconciliation. Scans remain serial and bounded;
 unresponsive apps back off for two seconds rather than delaying healthy apps.
 Exhausted scans remain unresolved, not closed; previously observed windows
 survive Space changes.
+
+Workspace session/display/system notifications arm recovery. Lock-screen
+activation through `com.apple.loginwindow` also suspends window reconciliation,
+including locks without a session-switch notification. The next regular-app
+activation or switcher shortcut refreshes every tracked app before reconciliation,
+restarts discovery and invalidates the UI's ScreenCaptureKit inventory. A shortcut
+can arrive after unlock while macOS still reports loginwindow as frontmost.
+Recovery retires old scan cursors/backoff and capture results, not window recency
+or valid displayed images. Closure exclusions are cleared, and AX handles
+invalidated during recovery are retired without declaring their WindowServer
+surfaces closed; cross-Space discovery can resolve fresh handles for them.
+Suspending the workspace cancels an open switch or pending close handoff.
 
 ## Favicons
 
@@ -57,6 +70,8 @@ overlapping requests. Regular preview scheduling still requires preflight access
 ScreenCaptureKit captures visible tiles serially, prioritizing uncaptured tiles
 and the selection, at up to 512 by 320 pixels. Images are released when tiles
 scroll out of view or the overlay closes; retired results are rejected.
+If the cached shareable-content snapshot omits a requested window, the next
+capture attempt reloads it instead of repeatedly using an incomplete inventory.
 
 On macOS 26+, ordinary windows use `captureScreenshot`; full-screen windows use
 `captureSampleBuffer` to avoid error `-3811` on inactive Spaces. Older systems

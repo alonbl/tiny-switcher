@@ -31,6 +31,7 @@ enum Message<'a> {
         entries: &'a [Entry],
     },
     Hide,
+    Resetpreviews,
     Permissions {
         input_monitoring_required: bool,
     },
@@ -213,6 +214,9 @@ impl Ui {
         self.visible = false;
         crate::input::set_overlay_open(false);
         self.send(Message::Hide)
+    }
+    pub fn reset_previews(&mut self) -> Result<()> {
+        self.send(Message::Resetpreviews)
     }
     pub fn permissions(&mut self, permissions: Permissions, tap_unavailable: bool) -> Result<()> {
         self.send(Message::Permissions {

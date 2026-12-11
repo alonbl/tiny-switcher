@@ -52,7 +52,7 @@ struct Message: Decodable, Sendable {
             && ($0.windowID != nil || (!$0.minimized && $0.fullscreen != true))
         })
       else { throw UiError("Invalid show message") }
-    case "hide": break
+    case "hide", "resetpreviews": break
     case "permissions":
       guard inputMonitoringRequired != nil else {
         throw UiError("Missing Input Monitoring requirement")
@@ -542,6 +542,7 @@ final class Capture: WindowCapturing {
         $0.windowID == id && $0.owningApplication?.processID == pid
       })
     else {
+      windows = nil
       throw UiError("This window is not currently available to ScreenCaptureKit.")
     }
     let filter = SCContentFilter(desktopIndependentWindow: window)
@@ -893,6 +894,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
         show(mode: message.mode ?? "", entries: entries, selected: selected)
       }
     case "hide": hide()
+    case "resetpreviews": resetPreviews()
     case "permissions":
       if let required = message.inputMonitoringRequired {
         inputPermission.isHidden = !required
@@ -1089,6 +1091,13 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
       }
       capturing = false
     }
+  }
+
+  private func resetPreviews() {
+    generation &+= 1
+    capture.clear()
+    for card in cards { card.lastAttempt = nil }
+    requestPreviews()
   }
 
   func hide() {
@@ -1377,6 +1386,34 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     guard ui.cards[0].preview.image != nil, ui.cards[0].previewMessage.isHidden else {
       throw UiError("Reopened window retained its closed marker")
     }
+    let reset = try JSONDecoder().decode(
+      Message.self, from: Data(#"{"command":"resetpreviews"}"#.utf8))
+    let previousImage = ui.cards[0].preview.image
+    let previousGeneration = ui.generation
+    let previousSession = ui.sessionGeneration
+    let previousClears = fixture.clears
+    fixture.paused = true
+    try ui.receive(reset)
+    try await waitUntil { ui.inFlight != nil }
+    try ui.receive(reset)
+    guard ui.visible, ui.sessionGeneration == previousSession,
+      ui.generation != previousGeneration, fixture.clears == previousClears + 2,
+      ui.cards[0].preview.image === previousImage
+    else {
+      throw UiError("Workspace recovery failed to retire capture state or disturbed the overlay")
+    }
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[0].preview.image === previousImage else {
+      throw UiError("A pre-recovery capture replaced a valid preview")
+    }
+    ui.requestPreviews()
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[0].preview.image != nil, ui.cards[0].preview.image !== previousImage,
+      fixture.maximumActive == 1
+    else {
+      throw UiError("Workspace recovery did not refresh previews serially")
+    }
     ui.hide()
   }
 
@@ -1581,6 +1618,7 @@ final class FixtureCapture: WindowCapturing {
   var accessRequestFails = false
   var requests: [UInt32] = []
   var maximumActive = 0
+  var clears = 0
   var paused = false
   var failIDs: Set<UInt32> = []
   private var active = 0
@@ -1591,7 +1629,7 @@ final class FixtureCapture: WindowCapturing {
     accessRequestCompleted = true
     if accessRequestFails { throw UiError("Fixture Screen Recording denied") }
   }
-  func clear() {}
+  func clear() { clears += 1 }
   func image(pid: Int32, id: UInt32, fullscreen: Bool?) async throws -> CGImage {
     requests.append(id)
     active += 1

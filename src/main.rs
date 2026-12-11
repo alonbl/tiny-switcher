@@ -38,7 +38,13 @@ pub enum Event {
     Input(Action),
     Mouse(ui::MouseAction),
     Focus(i32, Option<u32>),
-    Activated(i32, Option<u32>),
+    Activated {
+        pid: i32,
+        window_id: Option<u32>,
+        regular: bool,
+    },
+    WorkspaceSuspended,
+    WorkspaceResumed,
     UserInteraction,
     CancelClose,
     Refresh(i32),
@@ -46,7 +52,9 @@ pub enum Event {
     Terminated(i32),
     RequestPermission(native::Permission),
     Discovered(Vec<discovery::RemoteWindow>),
-    DiscoveryFinished { more: bool },
+    DiscoveryFinished {
+        more: bool,
+    },
     ReopenFinished(Option<String>),
     Favicons(favicons::Loaded),
     RequestFaviconAccess,
@@ -127,7 +135,9 @@ struct App {
     ui: ui::Ui,
     discovery: discovery::Discovery,
     discovery_pending: bool,
+    discovery_restart: bool,
     discovery_retry_at: Option<Instant>,
+    awaiting_workspace_activation: bool,
     focus_deadline: Option<Instant>,
     pending_close: Option<PendingClose>,
     overlay_refresh: Instant,
@@ -145,6 +155,9 @@ struct PendingClose {
 
 impl App {
     fn synchronize(&mut self) -> Result<()> {
+        if self.awaiting_workspace_activation {
+            return Ok(());
+        }
         for pid in self.tracker.synchronize()? {
             self.history.forget(pid);
         }
@@ -156,14 +169,40 @@ impl App {
     }
 
     fn discover(&mut self) -> Result<()> {
-        if !self.discovery_pending {
+        if !self.awaiting_workspace_activation && !self.discovery_pending {
             self.discovery_retry_at = None;
             let targets = self.tracker.discovery_targets();
             if !targets.is_empty() {
-                self.discovery.submit(targets)?;
+                self.discovery.submit(targets, self.discovery_restart)?;
+                self.discovery_restart = false;
                 self.discovery_pending = true;
             }
         }
+        Ok(())
+    }
+
+    fn resume_workspace(&mut self) -> Result<()> {
+        eprintln!("tiny-switcher: refreshing window discovery and preview inventory");
+        self.discovery_restart = true;
+        self.tracker.resume();
+        self.ui.reset_previews()?;
+        let pids: Vec<_> = self.tracker.apps.keys().copied().collect();
+        for pid in pids {
+            if let Err(error) = self.tracker.refresh(pid) {
+                eprintln!("tiny-switcher: workspace recovery PID {pid}: {error:#}");
+            }
+        }
+        self.synchronize()?;
+        self.overlay_refresh = Instant::now();
+        eprintln!(
+            "tiny-switcher: workspace recovery: {} apps, {} tracked windows",
+            self.tracker.apps.len(),
+            self.tracker
+                .apps
+                .values()
+                .map(|app| app.windows.len())
+                .sum::<usize>()
+        );
         Ok(())
     }
 
@@ -175,7 +214,13 @@ impl App {
         if self.session.take().is_some() {
             self.ui.hide()?;
         }
-        self.synchronize()?;
+        if self.awaiting_workspace_activation {
+            // After unlock, loginwindow may remain frontmost until an app activates.
+            self.awaiting_workspace_activation = false;
+            self.resume_workspace()?;
+        } else {
+            self.synchronize()?;
+        }
         let front = native::frontmost()?;
         let focused = match front {
             Some(pid) => match self.history.current_window(pid) {
@@ -538,7 +583,9 @@ fn run() -> Result<()> {
         ui: ui::Ui::start(sender.clone())?,
         discovery: discovery::Discovery::start(sender.clone()),
         discovery_pending: false,
+        discovery_restart: false,
         discovery_retry_at: None,
+        awaiting_workspace_activation: false,
         focus_deadline: None,
         pending_close: None,
         overlay_refresh: Instant::now(),
@@ -621,9 +668,15 @@ fn run() -> Result<()> {
                     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, 1);
                 }
                 let mut refresh = HashSet::new();
+                let mut resume_workspace = false;
                 for event in receiver.try_iter().take(256) {
                     match event {
                         Event::Input(action) => {
+                            if resume_workspace && !app.awaiting_workspace_activation {
+                                app.resume_workspace()?;
+                                resume_workspace = false;
+                                reconciliation = Instant::now();
+                            }
                             if let Err(error) = app.action(action) {
                                 eprintln!("tiny-switcher: {error:#}");
                                 app.session = None;
@@ -647,7 +700,15 @@ fn run() -> Result<()> {
                             }
                             refresh.insert(pid);
                         }
-                        Event::Activated(pid, id) => {
+                        Event::Activated {
+                            pid,
+                            window_id: id,
+                            regular,
+                        } => {
+                            if regular && app.awaiting_workspace_activation {
+                                app.awaiting_workspace_activation = false;
+                                resume_workspace = true;
+                            }
                             if app
                                 .pending_close
                                 .as_ref()
@@ -665,6 +726,16 @@ fn run() -> Result<()> {
                             }
                             refresh.insert(pid);
                         }
+                        Event::WorkspaceSuspended => {
+                            app.awaiting_workspace_activation = true;
+                            app.discovery_restart = true;
+                            app.discovery_retry_at = None;
+                            resume_workspace = false;
+                            app.history.cancel_focus();
+                            app.focus_deadline = None;
+                            app.action(Action::Cancel)?;
+                        }
+                        Event::WorkspaceResumed => resume_workspace = true,
                         Event::UserInteraction => {
                             app.pending_close = None;
                             app.history.cancel_focus();
@@ -674,7 +745,11 @@ fn run() -> Result<()> {
                         Event::Refresh(pid) => {
                             refresh.insert(pid);
                         }
-                        Event::ApplicationsChanged => app.synchronize()?,
+                        Event::ApplicationsChanged => {
+                            if !resume_workspace {
+                                app.synchronize()?;
+                            }
+                        }
                         Event::Terminated(pid) => {
                             app.history.forget(pid);
                             app.tracker.apps.remove(&pid);
@@ -684,6 +759,9 @@ fn run() -> Result<()> {
                         }
                         Event::RequestPermission(permission) => permission.request(),
                         Event::Discovered(windows) => {
+                            if app.awaiting_workspace_activation {
+                                continue;
+                            }
                             for window in windows {
                                 if let Err(error) = app.tracker.discovered(window) {
                                     eprintln!("tiny-switcher: adopt discovered window: {error:#}");
@@ -693,8 +771,9 @@ fn run() -> Result<()> {
                         }
                         Event::DiscoveryFinished { more } => {
                             app.discovery_pending = false;
-                            app.discovery_retry_at =
-                                more.then(|| Instant::now() + Duration::from_millis(50));
+                            app.discovery_retry_at = (!app.awaiting_workspace_activation
+                                && (more || app.discovery_restart))
+                                .then(|| Instant::now() + Duration::from_millis(50));
                         }
                         Event::ReopenFinished(error) => {
                             if let Some(message) = error {
@@ -717,6 +796,10 @@ fn run() -> Result<()> {
                         Event::RequestFaviconAccess => app.favicon_access_pending = true,
                     }
                 }
+                if resume_workspace && !app.awaiting_workspace_activation {
+                    app.resume_workspace()?;
+                    reconciliation = Instant::now();
+                }
                 if app
                     .discovery_retry_at
                     .is_some_and(|due| Instant::now() >= due)
@@ -724,9 +807,11 @@ fn run() -> Result<()> {
                     app.discover()?;
                 }
                 app.check_focus_transition()?;
-                for pid in refresh {
-                    if let Err(error) = app.tracker.refresh(pid) {
-                        eprintln!("tiny-switcher: refresh PID {pid}: {error:#}");
+                if !app.awaiting_workspace_activation {
+                    for pid in refresh {
+                        if let Err(error) = app.tracker.refresh(pid) {
+                            eprintln!("tiny-switcher: refresh PID {pid}: {error:#}");
+                        }
                     }
                 }
                 if let Err(error) = app.check_closed_window() {
