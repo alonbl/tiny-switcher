@@ -118,19 +118,28 @@ preserve the installation; persistent lock inodes are never unlinked.
 
 ## Development signing
 
-The explicit `create-signing-identity` CMake target runs the Rust core in a
-setup-only mode, without starting hotkeys or the UI. `src/signing.rs` uses the
-system OpenSSL and `security` tools with explicit argument arrays to create a
-self-signed RSA certificate restricted to code signing. Temporary material
-lives in a private directory outside the checkout; the imported private key
-is non-extractable and its access list permits `/usr/bin/codesign`.
+The explicit `create-signing-p12` CMake target runs the Rust core in setup-only
+mode. It generates an RSA code-signing identity and an encrypted P12 using system
+OpenSSL, saving `identity.p12` and its random password in the build directory's
+owner-only `signing/` directory. Both files are `0600`; symlinks, hard-linked files,
+foreign owners and permissive modes are rejected. Existing credentials are reused,
+not rotated. These persistent credentials are inputs, not CMake outputs or
+byproducts, so the clean target preserves them.
 
-Setup uses a separate held lock, reuses a valid named identity, and refuses
-to replace a conflicting certificate. Trust is scoped to the current user
-and code-signing policy. CMake defaults to the identity's name but preserves
-an explicit or cached `SIGNING_IDENTITY` override, including ad-hoc `-`.
-The target depends only on the unsigned Rust build, so it can bootstrap signing
-without building or launching the app bundle.
+An empty `SIGNING_IDENTITY` selects this local P12 by default. An explicit name,
+fingerprint or `-` retains direct Keychain/ad-hoc signing, including CI's optional
+`SIGNING_KEYCHAIN`. Existing CMake cache selections are preserved.
+
+CMake invokes Rust's `--sign-bundle` operation for local P12 signing. A held
+signing lock serializes setup and signing. OpenSSL reads the P12 password from
+its protected file, not argv. Decrypted keys exist only in a private temporary
+directory outside the checkout. Each operation creates a randomly passworded
+temporary Keychain, imports non-extractable key material, authorizes Apple signing
+tools and deletes the Keychain afterward, including on failure. Setup and builds
+never modify user/system trust or invoke `sudo`. Identity selection does not use
+`find-identity -v`: self-signed certificates need not be trusted to sign or verify
+code integrity. Expired certificates are rejected. Setup depends only on the
+unsigned Rust executable and needs no app permissions.
 
 Packaging tracks the Rust/Swift binaries, bundle metadata, signing identity and
 build configuration as inputs. Unchanged bundles are not re-signed; the `app`
@@ -138,12 +147,73 @@ target still verifies their signatures on every build. Swift configuration
 changes also invalidate its compiled output, and Rust checks use the selected
 Debug/Release profile.
 
-`delete-signing-identity` is a separate explicit operation. It selects the exact
-development identity name in the default user Keychain, including expired or
-untrusted identities, rejects distinct matching certificates, and deletes the
-selected fingerprint with `security delete-identity -t` to remove the private
-key and user trust as well. It does not use the `SIGNING_IDENTITY` override to
-select a certificate and does not change the CMake cache.
+## CI signing and artifacts
+
+`.github/workflows/build-artifacts.yml` builds Release artifacts on GitHub-hosted
+Apple Silicon and Intel macOS runners. It runs on pushes to `master` and through
+**Actions > Signed macOS artifacts > Run workflow** on the default branch.
+It does not run signing jobs for pull requests or other branches.
+
+Create a GitHub environment named **`signing`**, restrict deployment branches to
+`master`, and optionally require reviewer approval. Add this environment
+variable and secret:
+
+| Name                   | Storage  | Value                                                   |
+| ---------------------- | -------- | ------------------------------------------------------- |
+| `SIGNING_P12_BASE64`    | Variable | Encrypted P12 (certificate + private key) in base64       |
+| `SIGNING_P12_PASSWORD`  | Secret   | Strong, unique password protecting that P12              |
+
+The P12 contains both the certificate and its private key, not just a public
+certificate. Variables are not secret or automatically masked in logs:
+the P12's encryption and strong password protect the key. Base64 is only an
+encoding, not encryption.
+
+Create a dedicated **self-signed code-signing identity** for CI, without an
+Apple Developer ID or provisioning profile:
+
+```bash
+cmake -S . -B build/ci-signing &&
+cmake --build build/ci-signing --target create-signing-p12
+```
+
+Copy the encrypted P12 into the `SIGNING_P12_BASE64` environment variable without
+printing it:
+
+```bash
+base64 -i build/ci-signing/signing/identity.p12 | pbcopy
+```
+
+After saving that variable, copy the password into the `SIGNING_P12_PASSWORD`
+environment secret:
+
+```bash
+tr -d '\n' < build/ci-signing/signing/password | pbcopy
+```
+
+Clear the clipboard afterward. Never commit the P12, password or private key.
+Keep a secure backup of both files outside the checkout before deleting build
+outputs. Reuse the CI identity across runs. Recipients need neither the private
+key nor its password.
+
+Each job imports the P12 into a randomly password-protected temporary keychain
+under `RUNNER_TEMP`. Access is granted to Apple's signing tools for that keychain
+only, allowing noninteractive signing. No user/system trust entry or `sudo` is
+needed. Strict signature verification checks code integrity, not Apple
+notarization or Gatekeeper approval. The workflow removes the temporary keychain
+and certificate files even after failure.
+
+CMake receives the certificate fingerprint as `SIGNING_IDENTITY` and the isolated
+keychain as `SIGNING_KEYCHAIN`. The latter defaults to empty for local builds,
+preserving normal Keychain lookup. The `check` target compiles and tests Rust and
+Swift and signs/verifies both the UI helper and app bundle; it does not exercise
+user permission grants, real window switching or real screen capture.
+
+The `package` target uses macOS `ditto` to preserve the app bundle's metadata in
+`build/out/tiny-switcher-VERSION-BUILD-ARCH.zip`. Only that ZIP is uploaded, after
+successful checks and key cleanup. Artifacts expire after 14 days. They are not
+GitHub Releases, Apple-notarized downloads or private storage: users with access
+to the repository can download them, including signed-in users of a public
+repository.
 
 ## Versioning
 

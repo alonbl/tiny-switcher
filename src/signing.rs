@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
-use std::ffi::CStr;
+use std::ffi::{CStr, OsString};
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::checked_command as checked;
 
@@ -46,36 +48,6 @@ fn find_identity(keychain: &Path, valid_only: bool) -> Result<Option<String>> {
     }
     let output = checked(command.arg(keychain))?;
     identity_hash(std::str::from_utf8(&output.stdout)?)
-}
-
-fn default_keychain() -> Result<PathBuf> {
-    let output = checked(Command::new(SECURITY).args(["default-keychain", "-d", "user"]))?;
-    let keychain = std::str::from_utf8(&output.stdout)?.trim();
-    let keychain = keychain
-        .strip_prefix('"')
-        .and_then(|path| path.strip_suffix('"'))
-        .context("Cannot read the user's default Keychain path")?;
-    let keychain = PathBuf::from(keychain);
-    ensure!(keychain.is_file(), "Default Keychain does not exist");
-    Ok(keychain)
-}
-
-fn certificate_exists(keychain: &Path) -> Result<bool> {
-    let existing = Command::new(SECURITY)
-        .args(["find-certificate", "-c", NAME])
-        .arg(keychain)
-        .output()
-        .context("Cannot check for an existing certificate")?;
-    if existing.status.success() {
-        return Ok(true);
-    }
-    // security returns errSecItemNotFound (-25300) modulo 256.
-    ensure!(
-        existing.status.code() == Some(44),
-        "Cannot search the Keychain: {}",
-        String::from_utf8_lossy(&existing.stderr).trim()
-    );
-    Ok(false)
 }
 
 struct Material {
@@ -149,6 +121,8 @@ impl Material {
             "identity.key",
             "identity-rsa.key",
             "identity.crt",
+            "identity.p12",
+            "password",
             "openssl.cnf",
         ] {
             match fs::remove_file(self.file(name)) {
@@ -185,90 +159,253 @@ fn signing_lock() -> Result<fs::File> {
     crate::state_lock("signing.lock")
 }
 
-pub fn create() -> Result<()> {
-    let _lock = signing_lock()?;
-    let path = default_keychain()?;
-    let keychain = path.as_path();
-    if let Some(hash) = find_identity(keychain, true)? {
-        println!("Using existing signing identity: {NAME} ({hash})");
-        return Ok(());
-    }
-    if certificate_exists(keychain)? {
-        bail!(
-            "A certificate named {NAME} already exists without a unique valid signing identity. \
-             Resolve its trust/private-key problem in Keychain Access; no replacement was created."
-        );
-    }
-    let material = Material::new()?;
-    material.generate()?;
-    eprintln!(
-        "tiny-switcher: importing {NAME} into the user's default Keychain and trusting it \
-         for code signing only. Approve any macOS Keychain prompts to continue."
+fn private_path(path: &Path, directory: bool) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).with_context(|| {
+        format!(
+            "Cannot read {}; run create-signing-p12 first",
+            path.display()
+        )
+    })?;
+    let mode = if directory { 0o700 } else { 0o600 };
+    let valid_type = if directory {
+        metadata.is_dir()
+    } else {
+        metadata.is_file() && metadata.nlink() == 1
+    };
+    ensure!(
+        metadata.uid() == unsafe { libc::getuid() }
+            && metadata.mode() & 0o777 == mode
+            && valid_type,
+        "{} must be an owner-only {} owned by the current user, not a link",
+        path.display(),
+        if directory {
+            "directory (0700)"
+        } else {
+            "file (0600)"
+        }
     );
-    checked(
-        Command::new(SECURITY)
-            .arg("import")
-            .arg(material.file("identity-rsa.key"))
-            .arg("-k")
-            .arg(keychain)
-            .args([
-                "-f",
-                "openssl",
-                "-t",
-                "priv",
-                "-x",
-                "-T",
-                "/usr/bin/codesign",
-            ]),
-    )?;
-    checked(
-        Command::new(SECURITY)
-            .args([
-                "add-trusted-cert",
-                "-r",
-                "trustRoot",
-                "-p",
-                "codeSign",
-                "-k",
-            ])
-            .arg(keychain)
-            .arg(material.file("identity.crt")),
-    )
-    .context(
-        "Certificate imported; finish code-signing trust in Keychain Access before retrying",
-    )?;
-    let hash = find_identity(keychain, true)?
-        .context("Certificate imported but no valid code-signing identity was found")?;
-    material.clean()?;
-    println!("Created signing identity: {NAME} ({hash})");
     Ok(())
 }
 
-pub fn delete() -> Result<()> {
-    let _instance = crate::state_lock("instance.lock")
-        .context("Quit tiny-switcher before deleting its development signing identity")?;
-    let _lock = signing_lock()?;
-    let keychain = default_keychain()?;
-    let Some(hash) = find_identity(&keychain, false)? else {
-        ensure!(
-            !certificate_exists(&keychain)?,
-            "A matching certificate exists without a signing identity. \
-             Remove the orphan certificate and its trust in Keychain Access."
-        );
-        println!("No {NAME} signing identity is present in the default user Keychain.");
-        return Ok(());
-    };
-    eprintln!("tiny-switcher: deleting {NAME} ({hash}), its private key and user trust.");
-    checked(
-        Command::new(SECURITY)
-            .args(["delete-identity", "-Z", &hash, "-t"])
-            .arg(&keychain),
-    )?;
+fn password_argument(directory: &Path) -> OsString {
+    let mut argument = OsString::from("file:");
+    argument.push(directory.join("password"));
+    argument
+}
+
+fn private_copy(source: &Path, destination: &Path) -> Result<()> {
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(destination)?;
+    std::io::copy(&mut fs::File::open(source)?, &mut output)?;
+    output.sync_all()?;
+    Ok(())
+}
+
+fn prepare_p12(directory: &Path) -> Result<bool> {
+    match fs::symlink_metadata(directory) {
+        Ok(_) => private_path(directory, true)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::DirBuilder::new().mode(0o700).create(directory)?;
+        }
+        Err(error) => return Err(error).context("Cannot inspect the signing directory"),
+    }
+    let p12 = directory.join("identity.p12");
+    let password = directory.join("password");
+    if p12.try_exists()? || password.try_exists()? {
+        private_path(&p12, false)?;
+        private_path(&password, false)?;
+        return Ok(false);
+    }
     ensure!(
-        find_identity(&keychain, false)?.is_none() && !certificate_exists(&keychain)?,
-        "A matching signing identity or certificate remains; review Keychain Access"
+        fs::read_dir(directory)?.next().is_none(),
+        "Refusing to create an identity in a nonempty signing directory"
     );
-    println!("Deleted {NAME}, its private key and user trust; custom identities were not changed.");
+    let material = Material::new()?;
+    material.generate()?;
+    let random = checked(Command::new(OPENSSL).args(["rand", "-hex", "32"]))?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(material.file("password"))?;
+    file.write_all(&random.stdout)?;
+    file.sync_all()?;
+    checked(
+        Command::new(OPENSSL)
+            .args([
+                "pkcs12", "-export", "-descert", "-macalg", "sha256", "-name", NAME, "-inkey",
+            ])
+            .arg(material.file("identity.key"))
+            .arg("-in")
+            .arg(material.file("identity.crt"))
+            .arg("-passout")
+            .arg(password_argument(&material.directory))
+            .arg("-out")
+            .arg(material.file("identity.p12")),
+    )?;
+    private_copy(&material.file("password"), &password)?;
+    private_copy(&material.file("identity.p12"), &p12)?;
+    material.clean()?;
+    Ok(true)
+}
+
+struct TemporaryKeychain {
+    path: PathBuf,
+    active: bool,
+}
+
+impl TemporaryKeychain {
+    fn import(directory: &Path, material: &Material) -> Result<Self> {
+        private_path(directory, true)?;
+        private_path(&directory.join("identity.p12"), false)?;
+        private_path(&directory.join("password"), false)?;
+        for (option, output) in [("-nokeys", "identity.crt"), ("-nocerts", "identity.key")] {
+            checked(
+                Command::new(OPENSSL)
+                    .args(["pkcs12", "-in"])
+                    .arg(directory.join("identity.p12"))
+                    .args([option, "-nodes", "-passin"])
+                    .arg(password_argument(directory))
+                    .arg("-out")
+                    .arg(material.file(output)),
+            )
+            .context("Cannot decrypt the local P12; existing signing files were not replaced")?;
+        }
+        checked(
+            Command::new(OPENSSL)
+                .args(["x509", "-checkend", "0", "-noout", "-in"])
+                .arg(material.file("identity.crt")),
+        )
+        .context("The local signing certificate has expired; existing files were preserved")?;
+        checked(
+            Command::new(OPENSSL)
+                .args(["rsa", "-in"])
+                .arg(material.file("identity.key"))
+                .arg("-out")
+                .arg(material.file("identity-rsa.key")),
+        )?;
+        let random = checked(Command::new(OPENSSL).args(["rand", "-hex", "32"]))?;
+        let password = std::str::from_utf8(&random.stdout)?.trim();
+        let keychain = Self {
+            path: material.file("identity.keychain-db"),
+            active: true,
+        };
+        checked(
+            Command::new(SECURITY)
+                .args(["create-keychain", "-p", password])
+                .arg(&keychain.path),
+        )?;
+        checked(
+            Command::new(SECURITY)
+                .args(["set-keychain-settings", "-lut", "3600"])
+                .arg(&keychain.path),
+        )?;
+        checked(
+            Command::new(SECURITY)
+                .args(["unlock-keychain", "-p", password])
+                .arg(&keychain.path),
+        )?;
+        for file in ["identity-rsa.key", "identity.crt"] {
+            checked(
+                Command::new(SECURITY)
+                    .arg("import")
+                    .arg(material.file(file))
+                    .arg("-k")
+                    .arg(&keychain.path)
+                    .args(["-x", "-T", "/usr/bin/codesign"]),
+            )?;
+        }
+        checked(
+            Command::new(SECURITY)
+                .args([
+                    "set-key-partition-list",
+                    "-S",
+                    "apple-tool:,apple:",
+                    "-s",
+                    "-t",
+                    "private",
+                    "-k",
+                    password,
+                ])
+                .arg(&keychain.path),
+        )?;
+        Ok(keychain)
+    }
+
+    fn clean(&mut self) -> Result<()> {
+        if self.active && self.path.try_exists()? {
+            // Cleanup must still run after a termination signal.
+            let output = Command::new(SECURITY)
+                .arg("delete-keychain")
+                .arg(&self.path)
+                .output()
+                .context("Cannot delete the temporary signing Keychain")?;
+            ensure!(
+                output.status.success(),
+                "Cannot delete temporary signing Keychain {}: {}",
+                self.path.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        self.active = false;
+        Ok(())
+    }
+}
+
+impl Drop for TemporaryKeychain {
+    fn drop(&mut self) {
+        if let Err(error) = self.clean() {
+            eprintln!("tiny-switcher: signing cleanup failed: {error:#}");
+        }
+    }
+}
+
+pub fn create_p12(directory: &Path) -> Result<()> {
+    let _lock = signing_lock()?;
+    let created = prepare_p12(directory)?;
+    let material = Material::new()?;
+    let mut keychain = TemporaryKeychain::import(directory, &material)?;
+    let hash = find_identity(&keychain.path, false)?
+        .context("P12 does not contain a unique tiny-switcher Development signing identity")?;
+    keychain.clean()?;
+    material.clean()?;
+    println!(
+        "{} local signing identity in {} ({hash}); make clean preserves it.",
+        if created { "Created" } else { "Reusing" },
+        directory.display()
+    );
+    Ok(())
+}
+
+pub fn sign_bundle(directory: &Path, bundle: &Path) -> Result<()> {
+    let _lock = signing_lock()?;
+    let material = Material::new()?;
+    let mut keychain = TemporaryKeychain::import(directory, &material)?;
+    let hash = find_identity(&keychain.path, false)?
+        .context("Local signing identity is missing; run create-signing-p12 first")?;
+    for path in [
+        bundle.join("Contents/MacOS/tiny-switcher-ui"),
+        bundle.to_path_buf(),
+    ] {
+        checked(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--keychain"])
+                .arg(&keychain.path)
+                .args(["--sign", &hash])
+                .arg(path),
+        )?;
+    }
+    checked(
+        Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(bundle),
+    )?;
+    keychain.clean()?;
+    material.clean()?;
     Ok(())
 }
 
@@ -277,6 +414,81 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn local_p12_signs_without_trust_and_preserves_private_credentials() {
+        let material = Material::new().unwrap();
+        let directory = material.file("saved identity");
+        assert!(prepare_p12(&directory).unwrap());
+        private_path(&directory, true).unwrap();
+        for name in ["identity.p12", "password"] {
+            private_path(&directory.join(name), false).unwrap();
+        }
+        let inode = fs::metadata(directory.join("identity.p12")).unwrap().ino();
+        assert!(!prepare_p12(&directory).unwrap());
+        assert_eq!(
+            fs::metadata(directory.join("identity.p12")).unwrap().ino(),
+            inode
+        );
+        let path;
+        let signing_result;
+        {
+            let mut keychain = TemporaryKeychain::import(&directory, &material).unwrap();
+            path = keychain.path.clone();
+            let hash = find_identity(&path, false).unwrap().unwrap();
+            assert!(find_identity(&path, true).unwrap().is_none());
+            let fixture = material.file("signing-fixture");
+            fs::copy(std::env::current_exe().unwrap(), &fixture).unwrap();
+            signing_result = checked(
+                Command::new("/usr/bin/codesign")
+                    .args(["--force", "--keychain"])
+                    .arg(&path)
+                    .args(["--sign", &hash])
+                    .arg(&fixture),
+            )
+            .and_then(|_| {
+                checked(
+                    Command::new("/usr/bin/codesign")
+                        .args(["--verify", "--strict"])
+                        .arg(&fixture),
+                )
+            });
+            fs::remove_file(fixture).unwrap();
+            keychain.clean().unwrap();
+        }
+        assert!(!path.exists());
+        fs::set_permissions(
+            directory.join("password"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        assert!(TemporaryKeychain::import(&directory, &material).is_err());
+        assert!(prepare_p12(&directory).is_err());
+        assert_eq!(
+            fs::metadata(directory.join("identity.p12")).unwrap().ino(),
+            inode
+        );
+        fs::remove_file(directory.join("password")).unwrap();
+        assert!(prepare_p12(&directory).is_err());
+        fs::remove_file(directory.join("identity.p12")).unwrap();
+        fs::remove_dir(directory).unwrap();
+        signing_result.unwrap();
+    }
+
+    #[test]
+    fn local_signing_rejects_symlinked_credentials() {
+        let material = Material::new().unwrap();
+        let directory = material.file("saved");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        fs::write(material.file("password"), "fixture").unwrap();
+        std::os::unix::fs::symlink(material.file("password"), directory.join("password")).unwrap();
+        assert!(prepare_p12(&directory).is_err());
+        fs::remove_file(directory.join("password")).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
 
     #[test]
     fn identity_lookup_requires_an_exact_unique_name_and_supports_invalid_identities() {

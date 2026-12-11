@@ -140,6 +140,8 @@ Keep implementation chronology in Git history, not in documentation.
 - Do not weaken SIP, AMFI, signing or entitlements to make a test pass.
   Keep credentials and signing keys outside the checkout; never inspect,
   print or commit their contents.
+  The explicit local P12 setup is an exception: its owner-only P12/password pair
+  lives in the ignored build directory's `signing/` folder and survives clean.
 - Capture tests must use project-owned windows with valid bundle metadata and
   signing. Do not capture unrelated desktop contents for diagnostics.
 - Run one owned core/UI pair during manual testing. Before a restart, stop and

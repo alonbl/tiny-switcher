@@ -153,8 +153,8 @@ fn uninstall_with(
     .context("Cannot unregister launch at login; app was not removed")?;
     ensure!(
         cleanup.stdout == b"LOGIN_ITEM_UNREGISTERED\n",
-        "Installed app did not confirm login-item cleanup. Install the current build \
-         before uninstalling; permissions and the app were not removed."
+        "Installed app did not confirm login-item cleanup; \
+         permissions and the app were not removed."
     );
     execute(Command::new("/usr/bin/tccutil").args(["reset", "All", BUNDLE_ID])).context(
         "Launch at login was disabled, but macOS permission reset failed. \

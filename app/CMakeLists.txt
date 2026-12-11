@@ -2,9 +2,21 @@ set(bundle "${OUTPUT_ROOT}/tiny-switcher.app")
 set(executables "${bundle}/Contents/MacOS")
 set(swift_binary "${CMAKE_BINARY_DIR}/swift/tiny-switcher-ui")
 set(
-	SIGNING_IDENTITY "tiny-switcher Development" CACHE STRING
-	"Code signing identity name or hash; '-' opts into ad-hoc signing"
+	SIGNING_IDENTITY "" CACHE STRING
+	"Empty uses the local P12; a name/hash uses Keychain signing; '-' opts into ad-hoc signing"
 )
+set(SIGNING_KEYCHAIN "" CACHE FILEPATH "Optional keychain containing the signing identity")
+set(signing_directory "${CMAKE_BINARY_DIR}/signing")
+if(SIGNING_KEYCHAIN AND SIGNING_IDENTITY STREQUAL "")
+	message(FATAL_ERROR "SIGNING_KEYCHAIN requires an explicit SIGNING_IDENTITY")
+endif()
+set(signing_options)
+if(SIGNING_KEYCHAIN)
+	list(
+		APPEND signing_options
+			--keychain "${SIGNING_KEYCHAIN}"
+	)
+endif()
 
 tiny_switcher_build_rust(
 	TARGET tiny-switcher-bin
@@ -12,20 +24,10 @@ tiny_switcher_build_rust(
 	BINARY tiny-switcher
 )
 add_custom_target(
-	create-signing-identity
+	create-signing-p12
 	COMMAND
 		"${CARGO_BINARY_DIRECTORY}/tiny-switcher"
-			--create-signing-identity
-	DEPENDS
-		tiny-switcher-bin
-	VERBATIM
-	USES_TERMINAL
-)
-add_custom_target(
-	delete-signing-identity
-	COMMAND
-		"${CARGO_BINARY_DIRECTORY}/tiny-switcher"
-			--delete-signing-identity
+			--create-signing-p12 "${signing_directory}"
 	DEPENDS
 		tiny-switcher-bin
 	VERBATIM
@@ -62,6 +64,36 @@ add_dependencies(swift-ui build-info)
 
 find_program(CODESIGN codesign REQUIRED)
 find_program(OPEN open REQUIRED)
+set(signing_dependencies)
+if(SIGNING_IDENTITY STREQUAL "")
+	set(
+		signing_dependencies
+			"${signing_directory}/identity.p12"
+			"${signing_directory}/password"
+	)
+	set(
+		signing_commands
+		COMMAND
+			"${CARGO_BINARY_DIRECTORY}/tiny-switcher"
+				--sign-bundle "${signing_directory}" "${bundle}"
+	)
+else()
+	set(
+		signing_commands
+		COMMAND
+			"${CODESIGN}"
+				--force
+				${signing_options}
+				--sign "${SIGNING_IDENTITY}"
+				"${executables}/tiny-switcher-ui"
+		COMMAND
+			"${CODESIGN}"
+				--force
+				${signing_options}
+				--sign "${SIGNING_IDENTITY}"
+				"${bundle}"
+	)
+endif()
 set(package_stamp "${CMAKE_CURRENT_BINARY_DIR}/bundle.stamp")
 set(
 	package_outputs
@@ -74,7 +106,7 @@ set(
 file(
 	GENERATE
 	OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle.config"
-	CONTENT "${bundle}\n${CARGO_BINARY_DIRECTORY}\n${swift_binary}\n${SIGNING_IDENTITY}\n${CODESIGN}\n"
+	CONTENT "${bundle}\n${CARGO_BINARY_DIRECTORY}\n${swift_binary}\n${SIGNING_IDENTITY}\n${SIGNING_KEYCHAIN}\n${signing_directory}\n${CODESIGN}\n"
 )
 add_custom_command(
 	OUTPUT
@@ -95,16 +127,7 @@ add_custom_command(
 	COMMAND
 		"${CMAKE_COMMAND}"
 			-E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" "${bundle}/Contents/Info.plist"
-	COMMAND
-		"${CODESIGN}"
-			--force
-			--sign "${SIGNING_IDENTITY}"
-			"${executables}/tiny-switcher-ui"
-	COMMAND
-		"${CODESIGN}"
-			--force
-			--sign "${SIGNING_IDENTITY}"
-			"${bundle}"
+	${signing_commands}
 	COMMAND
 		"${CODESIGN}"
 			--verify --deep --strict
@@ -122,6 +145,7 @@ add_custom_command(
 		"${CMAKE_CURRENT_LIST_FILE}"
 		"${CMAKE_CURRENT_BINARY_DIR}/bundle.config"
 		"${CODESIGN}"
+		${signing_dependencies}
 	VERBATIM
 )
 add_custom_target(
@@ -139,6 +163,23 @@ set_target_properties(
 	PROPERTIES
 		TINY_SWITCHER_UI "${executables}/tiny-switcher-ui"
 		TINY_SWITCHER_BUNDLE "${bundle}"
+)
+find_program(DITTO ditto REQUIRED)
+set(
+	archive
+	"${OUTPUT_ROOT}/tiny-switcher-${TINY_SWITCHER_VERSION}-${TINY_SWITCHER_BUILD}-${CMAKE_HOST_SYSTEM_PROCESSOR}.zip"
+)
+add_custom_target(
+	package
+	COMMAND
+		"${DITTO}"
+			-c -k --sequesterRsrc --keepParent
+			"${bundle}" "${archive}"
+	BYPRODUCTS
+		"${archive}"
+	DEPENDS
+		app
+	VERBATIM
 )
 add_dependencies(rust-check app)
 

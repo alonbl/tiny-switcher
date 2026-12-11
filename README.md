@@ -75,6 +75,23 @@ for its source or the reason it is unavailable.
 
 ## Build and run
 
+### Download a CI build
+
+Once CI signing is configured, open **Actions > Signed macOS artifacts**, choose
+a successful run and download the artifact for your Mac: `arm64` for Apple
+Silicon or `x86_64` for Intel. Extract the included application ZIP, quit any
+running tiny-switcher instance and copy `tiny-switcher.app` to `~/Applications`.
+Then open it and grant the [required permissions](#permissions).
+
+These builds are self-signed, not Apple-notarized. If macOS blocks first launch,
+review the app under **System Settings > Privacy & Security > Open Anyway**.
+Managed Macs may prohibit this. Users do not need the signing key or its password.
+Artifacts expire after 14 days and require GitHub sign-in to download; artifacts
+in a public repository are not private downloads.
+
+Maintainers: see [CI signing and artifacts](IMPLEMENTATION.md#ci-signing-and-artifacts)
+for the one-time signing setup.
+
 ### Prerequisites
 
 The app runs on macOS 14+; building requires a Mac that supports Xcode 26+.
@@ -111,14 +128,14 @@ running, quit it from its menu first. The commands stop if any step fails.
 
 ```bash
 cmake -S . -B build &&
-cmake --build build --target create-signing-identity &&
+cmake --build build --target create-signing-p12 &&
 cmake --build build --target check &&
 cmake --build build --target install &&
 cmake --build build --target run
 ```
 
 **Note:** no signing identity argument is needed for the default setup.
-`create-signing-identity` creates or reuses **tiny-switcher Development**.
+`create-signing-p12` creates or reuses an encrypted local signing identity.
 `-DSIGNING_IDENTITY=...` is only an optional override; existing build directories
 retain their cached choice (see [Optional overrides](#optional-overrides)).
 
@@ -159,28 +176,30 @@ or reset an existing preference.
 
 ### Signing identity
 
-New builds default to **tiny-switcher Development**, a local self-signed
-code-signing identity created by `create-signing-identity`. The target imports
-it into your default user Keychain and adds user-level trust for code signing
-only. Approve any macOS Keychain prompts. It does not alter system trust,
-grant application permissions, or create an Apple-issued distribution identity.
-The first build may ask to let `codesign` access the new private key. Enter
-your Keychain password (normally your Mac login password) in that macOS
-dialog; no separate certificate password is created. Cancelling prevents
-signing and may produce `errSecInternalComponent`.
-Signing changed code can prompt again, depending on your Keychain access
-approval. Installation itself does not require a password or **Always Allow**.
+New builds use the encrypted **tiny-switcher Development** identity created by
+`create-signing-p12`. It stores `identity.p12` and a randomly generated `password`
+file in `build/signing/` (or `signing/` inside your configured build directory).
+The directory is owner-only (`0700`), and both files are owner-only (`0600`).
+Keep both private: anyone who can read both can use the signing key.
 
-The target reuses an existing valid identity instead of replacing its key.
-If an existing certificate is invalid or missing its private key, it stops
-with instructions to resolve the problem in Keychain Access. Normal builds
-never create certificates or change Keychain trust. Temporary key material is
-kept outside the checkout and removed after setup.
+Neither setup nor builds modify certificate trust or require `sudo`. Each
+operation automatically unlocks a temporary Keychain and authorizes Apple's
+signing tools; builds sign both binaries and delete that Keychain afterward.
+No private-key access or password prompt is needed. The P12 password is never
+placed in CMake's cache, build commands or logs. Signature verification checks
+integrity, not Apple notarization or Gatekeeper approval.
+
+`make clean` / `cmake --build build --target clean` preserves both signing files.
+Deleting the entire build directory or using `git clean -dxff` does **not**;
+back up the pair securely before doing that. Neither file belongs in Git.
+Setup reuses existing files and refuses incomplete or insecure credentials
+instead of silently replacing the identity. Normal builds do not generate keys
+or change certificate trust.
 
 #### Optional overrides
 
 To override the default with an existing identity, use its name or certificate
-hash:
+hash. This uses conventional Keychain signing and its access settings:
 
 ```bash
 cmake -S . -B build -DSIGNING_IDENTITY="<identity name or certificate hash>"
@@ -209,21 +228,10 @@ This unregisters launch at login, runs `tccutil reset All local.tiny-switcher`
 to reset all privacy permission categories **for this app only**, and removes
 the installed bundle. Other apps' permissions are never reset. If macOS rejects
 login-item or permission cleanup, uninstall stops without deleting the app and
-reports the error. Older installed builds may need updating first to support
-login-item cleanup.
+reports the error.
 
-Signing identities, build files and the persistent lock files are preserved.
-To separately delete **tiny-switcher Development**, including its private key
-and user trust settings, run this after uninstalling:
-
-```bash
-cmake --build build --target delete-signing-identity
-```
-
-This affects every build using that identity, but never deletes a custom
-signing identity. Ambiguous matches or orphan certificates require manual
-review in Keychain Access. Recreating the identity later can require renewed
-permission approval.
+The local P12/password, build files, custom Keychain identities and persistent
+lock files are preserved.
 
 ## Permissions
 
