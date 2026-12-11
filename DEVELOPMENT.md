@@ -1,7 +1,125 @@
-# tiny-switcher implementation
+# tiny-switcher development
 
-For usage and setup, see [README.md](README.md). Contributor rules live in
+For binary installation and removal, see [README.md](README.md). Contributor rules live in
 [AGENTS.md](AGENTS.md).
+
+## Local development
+
+### Prerequisites
+
+The app runs on macOS 14+; building requires a Mac that supports Xcode 26+.
+The toolchain needs Git, the macOS 26+ SDK, Swift 6, `swift-format`, stable Rust
+(edition 2024) with rustfmt and Clippy, and CMake 3.25+.
+
+With [Homebrew](https://brew.sh/) installed and your Apple Account signed into
+the Mac App Store, install the prerequisites:
+
+```bash
+brew install cmake rustup mas
+mas get 497799835 # Xcode
+export PATH="$(brew --prefix rustup)/bin:$PATH"
+rustup default stable
+rustup component add rustfmt clippy
+```
+
+Open Xcode to complete setup and accept its license. Keep the Rust PATH entry
+in your shell configuration. Select Xcode for the current shell without changing
+the system-wide selection:
+
+```bash
+export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+```
+
+Intel and Apple Silicon source builds use the host architecture.
+
+### Build, install and launch
+
+Quit any running tiny-switcher instance. From the repository root, run:
+
+```bash
+cmake -S . -B build &&
+cmake --build build --target create-signing-p12 &&
+cmake --build build --target check &&
+cmake --build build --target install &&
+cmake --build build --target run
+```
+
+`create-signing-p12` creates or reuses the local encrypted signing identity.
+No signing identity argument is needed for the default setup.
+
+The default configuration is Debug; use `-DCMAKE_BUILD_TYPE=Release` for Release.
+Installation defaults to `~/Applications/tiny-switcher.app`, requires no
+administrator privileges, and refuses to replace a running instance. Set
+`-DCMAKE_INSTALL_PREFIX="/path/to/Applications"` to choose another destination.
+CMake retains the selected build type and installation prefix in its cache.
+
+For updates, quit the app and repeat the build block. Reuse the signing identity
+and permission grants; do not uninstall or delete the key just to update.
+Unchanged bundles are verified without signing them again.
+
+`run` opens the installed app without rebuilding or reinstalling it.
+Do not launch the build-directory copy or its internal executables directly.
+Only one instance is allowed per user. Ctrl-C stops the launch command's wait,
+not the app; use **Quit tiny-switcher** in the menu to stop it.
+Build outputs and launch logs are under `build/`.
+
+These are self-signed development builds, not notarized distributions.
+Follow [README.md](README.md) for user-granted macOS permissions.
+
+### Uninstall a source build
+
+Quit tiny-switcher, then run:
+
+```bash
+cmake --build build --target uninstall
+```
+
+This disables launch at login, resets privacy permissions with
+`tccutil reset All local.tiny-switcher`, and removes the installed bundle.
+Cleanup errors stop removal. Signing credentials, build files, custom Keychain
+identities and persistent lock files are preserved.
+
+## Switching behavior
+
+- **Cmd-Tab** lists individual windows of regular apps across all Spaces,
+  including hidden, minimized and full-screen windows. Apps without accessible
+  windows retain an app-only entry. Browser tabs are not separate windows.
+- **Cmd-\`** uses the physical grave key to switch between windows of the
+  frontmost app. Shortcuts are not layout-aware.
+- Recency follows observed focus, including mouse-driven activation. The first
+  forward step selects the previous target. Shift reverses, Escape cancels,
+  and releasing Command commits once.
+- Candidate order stays fixed while cycling. Newly discovered windows replace
+  app-only placeholders or append without changing the selected target.
+- Selecting a minimized window restores it; highlighting does not. Selecting
+  an app-only entry requests reopening, like its Dock icon; the app decides
+  whether to create a window. Finder remains eligible without ordinary windows.
+- Cmd-W passes through. If its last tracked window is confirmed closed within
+  two seconds, focus moves to the most recently used remaining window of
+  another app, without reopening windowless apps. Other input, an app switch,
+  save dialogs or cancelled closes prevent the handoff.
+- Clicking a preview switches immediately. A tile's close icon requests window
+  close or, for app-only entries, normal app quit. Closing keeps the overlay
+  open after Command release; click or Return switches and Escape dismisses.
+  Tiles disappear only after macOS confirms closure.
+- The scrollable grid loads previews as tiles become visible. Confirmed
+  windowless apps show **[Closed]**, unresolved app-only entries
+  **[Application]**. Minimized and macOS full-screen badges reflect known state.
+  Failed refreshes preserve and label previous captures.
+
+Focus history before launch is unknown. Apps with incomplete Accessibility
+support may have unresolved window lists, especially across Spaces.
+Protected or unavailable windows may not be capturable.
+
+Safari favicons come from the local cache, preferring exact page matches and
+then same-origin matches. No icons are downloaded. Private browsing, alternate
+profiles, start pages and Safari Technology Preview may retain app icons.
+Same-site icons may omit page-specific details.
+
+Launch at login is off by default. A checkmark means enabled; a mixed mark
+means macOS approval is needed. The menu exposes Login Items settings only
+while approval is pending. Clicking the mixed option cancels registration.
+Installation and updates do not enable startup or reset its preference.
 
 ## Process ownership
 
@@ -118,6 +236,27 @@ preserve the installation; persistent lock inodes are never unlinked.
 
 ## Development signing
 
+The local identity is named **tiny-switcher Development**. Keep the encrypted
+P12 and its password private: anyone with both can use the signing key.
+`cmake --build build --target clean` preserves them. Deleting the build directory
+or using `git clean -dxff` does not; back up the pair securely beforehand.
+
+To select an existing Keychain identity by name or fingerprint:
+
+```bash
+cmake -S . -B build -DSIGNING_IDENTITY="<identity name or certificate hash>"
+```
+
+To select the default local P12:
+
+```bash
+cmake -S . -B build -U SIGNING_IDENTITY
+```
+
+`SIGNING_IDENTITY=-` explicitly selects ad-hoc signing, which can invalidate
+permission grants after rebuilds. Changing signing identities can also require
+renewed permission approval.
+
 The explicit `create-signing-p12` CMake target runs the Rust core in setup-only
 mode. It generates an RSA code-signing identity and an encrypted P12 using system
 OpenSSL, saving `identity.p12` and its random password in the build directory's
@@ -158,10 +297,10 @@ Create a GitHub environment named **`signing`**, restrict deployment branches to
 `master`, and optionally require reviewer approval. Add this environment
 variable and secret:
 
-| Name                   | Storage  | Value                                                   |
-| ---------------------- | -------- | ------------------------------------------------------- |
-| `SIGNING_P12_BASE64`    | Variable | Encrypted P12 (certificate + private key) in base64       |
-| `SIGNING_P12_PASSWORD`  | Secret   | Strong, unique password protecting that P12              |
+| Name                   | Storage  | Value                                             |
+| ---------------------- | -------- | ------------------------------------------------- |
+| `SIGNING_P12_BASE64`    | Variable | Encrypted P12 (certificate + private key) in base64 |
+| `SIGNING_P12_PASSWORD`  | Secret   | Strong, unique password protecting that P12        |
 
 The P12 contains both the certificate and its private key, not just a public
 certificate. Variables are not secret or automatically masked in logs:
@@ -218,9 +357,9 @@ repository.
 ### Homebrew releases
 
 This repository doubles as a Homebrew tap; no separate repository or token is
-required. `Casks/tiny-switcher.rb.in` is the source template. The first release
-fills in its version, build and ZIP checksum to create `Casks/tiny-switcher.rb`
-on `master`. The generated cask pins the release ZIP's SHA-256, supports Apple Silicon on
+required. Publishing fills in the version, build and ZIP checksum in
+`Casks/tiny-switcher.rb.in` and commits `Casks/tiny-switcher.rb` on `master`.
+The generated cask pins the release ZIP's SHA-256, supports Apple Silicon on
 macOS 14+, and unregisters launch at login during uninstall without resetting
 privacy permissions or removing lock files.
 
@@ -267,6 +406,11 @@ Git commit and tracked worktree state on every build, including after commits
 made without reconfiguring CMake. It generates the Swift build information and
 `Info.plist`, rewriting them only when their contents change so unchanged
 builds do not recompile or re-sign.
+
+The menu displays the product version, build number and Git commit hash.
+A `-dirty` suffix indicates tracked worktree changes at build time.
+Clicking the version row copies those details for bug reports; its confirmation
+disappears after two seconds.
 
 ## Development checks
 

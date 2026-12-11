@@ -1,9 +1,9 @@
 # Project instructions
 
-Read this file and `README.md` before making changes, and `IMPLEMENTATION.md`
-when changing native behavior. This file owns contributor rules; README owns
-usage, setup and user-facing limitations; IMPLEMENTATION owns architecture,
-native API dependencies and development checks.
+Read this file and `README.md` before making changes, and `DEVELOPMENT.md`
+when changing build tooling or native behavior. This file owns contributor rules;
+README owns binary installation and uninstall instructions; DEVELOPMENT owns
+source builds, architecture, native API dependencies and development checks.
 Keep implementation chronology in Git history, not in documentation.
 
 ## Architecture constraints
