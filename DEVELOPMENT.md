@@ -1,7 +1,7 @@
 # tiny-switcher development
 
-For binary installation and removal, see [README.md](README.md). Contributor rules live in
-[AGENTS.md](AGENTS.md).
+For functionality, binary installation and removal, see [README.md](README.md).
+Contributor rules live in [AGENTS.md](AGENTS.md).
 
 ## Local development
 
@@ -78,48 +78,6 @@ This disables launch at login, resets privacy permissions with
 `tccutil reset All local.tiny-switcher`, and removes the installed bundle.
 Cleanup errors stop removal. Signing credentials, build files, custom Keychain
 identities and persistent lock files are preserved.
-
-## Switching behavior
-
-- **Cmd-Tab** lists individual windows of regular apps across all Spaces,
-  including hidden, minimized and full-screen windows. Apps without accessible
-  windows retain an app-only entry. Browser tabs are not separate windows.
-- **Cmd-\`** uses the physical grave key to switch between windows of the
-  frontmost app. Shortcuts are not layout-aware.
-- Recency follows observed focus, including mouse-driven activation. The first
-  forward step selects the previous target. Shift reverses, Escape cancels,
-  and releasing Command commits once.
-- Candidate order stays fixed while cycling. Newly discovered windows replace
-  app-only placeholders or append without changing the selected target.
-- Selecting a minimized window restores it; highlighting does not. Selecting
-  an app-only entry requests reopening, like its Dock icon; the app decides
-  whether to create a window. Finder remains eligible without ordinary windows.
-- Cmd-W passes through. If its last tracked window is confirmed closed within
-  two seconds, focus moves to the most recently used remaining window of
-  another app, without reopening windowless apps. Other input, an app switch,
-  save dialogs or cancelled closes prevent the handoff.
-- Clicking a preview switches immediately. A tile's close icon requests window
-  close or, for app-only entries, normal app quit. Closing keeps the overlay
-  open after Command release; click or Return switches and Escape dismisses.
-  Tiles disappear only after macOS confirms closure.
-- The scrollable grid loads previews as tiles become visible. Confirmed
-  windowless apps show **[Closed]**, unresolved app-only entries
-  **[Application]**. Minimized and macOS full-screen badges reflect known state.
-  Failed refreshes preserve and label previous captures.
-
-Focus history before launch is unknown. Apps with incomplete Accessibility
-support may have unresolved window lists, especially across Spaces.
-Protected or unavailable windows may not be capturable.
-
-Safari favicons come from the local cache, preferring exact page matches and
-then same-origin matches. No icons are downloaded. Private browsing, alternate
-profiles, start pages and Safari Technology Preview may retain app icons.
-Same-site icons may omit page-specific details.
-
-Launch at login is off by default. A checkmark means enabled; a mixed mark
-means macOS approval is needed. The menu exposes Login Items settings only
-while approval is pending. Clicking the mixed option cancels registration.
-Installation and updates do not enable startup or reset its preference.
 
 ## Process ownership
 
@@ -250,7 +208,7 @@ cmake -S . -B build -DSIGNING_IDENTITY="<identity name or certificate hash>"
 To select the default local P12:
 
 ```bash
-cmake -S . -B build -U SIGNING_IDENTITY
+cmake -S . -B build -U SIGNING_IDENTITY -U SIGNING_KEYCHAIN
 ```
 
 `SIGNING_IDENTITY=-` explicitly selects ad-hoc signing, which can invalidate
@@ -265,9 +223,11 @@ foreign owners and permissive modes are rejected. Existing credentials are reuse
 not rotated. These persistent credentials are inputs, not CMake outputs or
 byproducts, so the clean target preserves them.
 
-An empty `SIGNING_IDENTITY` selects this local P12 by default. An explicit name,
-fingerprint or `-` retains direct Keychain/ad-hoc signing, including CI's optional
-`SIGNING_KEYCHAIN`. Existing CMake cache selections are preserved.
+An empty `SIGNING_IDENTITY` selects the local P12 and its temporary Keychain.
+An explicit identity name or fingerprint selects direct Keychain signing;
+`SIGNING_KEYCHAIN` can restrict that lookup to a specific Keychain. Without that
+override, direct signing uses the normal Keychain search list.
+`SIGNING_IDENTITY=-` selects ad-hoc signing. CMake caches these settings.
 
 CMake invokes Rust's `--sign-bundle` operation for local P12 signing. A held
 signing lock serializes setup and signing. OpenSSL reads the P12 password from
@@ -289,13 +249,17 @@ Debug/Release profile.
 ## CI signing and artifacts
 
 `.github/workflows/build-artifacts.yml` builds Release artifacts on GitHub-hosted
-Apple Silicon macOS 27 runners using Xcode 27.2. It runs on pushes to `master`
-and through **Actions > Signed macOS artifacts > Run workflow** on the default branch.
-It does not run signing jobs for pull requests or other branches.
+Apple Silicon macOS 27 runners using Xcode 27.2. Pushes to `master` and manual
+default-branch runs build and sign the application once. It does not sign pull
+requests, other branches, or tag runs. Release tags matching `vVERSION-BUILD`
+run only the Ubuntu publishing job, which downloads an existing signed artifact
+from a successful default-branch CI run for the exact tagged commit.
 
-Create a GitHub environment named **`signing`**, restrict deployment branches to
-`master`, and optionally require reviewer approval. Add this environment
-variable and secret:
+Create a GitHub environment named **`signing`** with deployment rules allowing
+the `master` branch and tags matching `v*`. Required reviewers, if configured,
+still require human approval; fully automatic publishing requires environment
+rules that permit these runs without approval. Add this environment variable
+and secret:
 
 | Name                   | Storage  | Value                                             |
 | ---------------------- | -------- | ------------------------------------------------- |
@@ -334,25 +298,25 @@ Keep a secure backup of both files outside the checkout before deleting build
 outputs. Reuse the CI identity across runs. Recipients need neither the private
 key nor its password.
 
-Each job imports the P12 into a randomly password-protected temporary keychain
-under `RUNNER_TEMP`. Access is granted to Apple's signing tools for that keychain
-only, allowing noninteractive signing. No user/system trust entry or `sudo` is
-needed. Strict signature verification checks code integrity, not Apple
-notarization or Gatekeeper approval. The workflow removes the temporary keychain
-and certificate files even after failure.
+The build job imports the P12 into a randomly password-protected temporary
+Keychain under `RUNNER_TEMP`. Access is granted to Apple's signing tools for
+that Keychain only, allowing noninteractive signing. No user/system trust entry
+or `sudo` is needed. Strict signature verification checks code integrity, not
+Apple notarization or Gatekeeper approval. The workflow removes the temporary
+Keychain and certificate files even after failure.
 
 CMake receives the certificate fingerprint as `SIGNING_IDENTITY` and the isolated
-keychain as `SIGNING_KEYCHAIN`. The latter defaults to empty for local builds,
-preserving normal Keychain lookup. The `check` target compiles and tests Rust and
-Swift and signs/verifies both the UI helper and app bundle; it does not exercise
-user permission grants, real window switching or real screen capture.
+Keychain as `SIGNING_KEYCHAIN`, selecting direct signing with the imported CI
+identity rather than local P12 setup. The `check` target compiles and tests Rust
+and Swift and signs/verifies both the UI helper and app bundle; it does not
+exercise user permission grants, real window switching or real screen capture.
 
 The `package` target uses macOS `ditto` to preserve the app bundle's metadata in
 `build/out/tiny-switcher-VERSION-BUILD-ARCH.zip`. The ZIP is uploaded after
-successful checks and key cleanup. Release runs also include the generated cask.
-Actions artifacts expire after 14 days and are not private storage: users with
-access to the repository can download them, including signed-in users of a public
-repository.
+successful checks and key cleanup. Publishing does not unpack, modify, rebuild,
+or re-sign the application ZIP. Actions artifacts expire after 14 days and are
+not private storage: users with access to the repository can download them,
+including signed-in users of a public repository.
 
 ### Homebrew releases
 
@@ -364,24 +328,50 @@ macOS 14+, and unregisters launch at login during uninstall without resetting
 privacy permissions or removing lock files.
 
 To publish, increment the version or build number in `version.cmake`, commit and
-push it, then run **Signed macOS artifacts** on `master` with **Publish a GitHub
-Release and update the Homebrew cask** checked. Ordinary pushes and unchecked
-manual runs only create Actions artifacts.
+push it to `master`, and wait for its **Signed macOS artifacts** run to succeed.
+Tag that exact commit with the matching `vVERSION-BUILD`. For example, with
+version `0.1.0` and build `2`, replace `FULL_COMMIT_SHA_FROM_CI` below with the
+full commit SHA from the successful run:
+
+```bash
+git tag v0.1.0-2 FULL_COMMIT_SHA_FROM_CI &&
+git push origin v0.1.0-2
+```
+
+Use the CI run's commit, not a later documentation or automated cask-update
+commit that has no successful application build.
+
+The tag push automatically finds the latest successful default-branch build
+for that commit and downloads its signed ZIP. It publishes that exact ZIP to
+GitHub Releases and updates the Homebrew cask with the ZIP's checksum. No macOS
+runner or signing key is needed for publishing. The ZIP's version/build filename
+must match the tag. Ordinary pushes to `master` and manual branch runs only
+create signed Actions artifacts.
+
+If no successful matching build exists, publishing fails with instructions to
+wait for CI and rerun the tag workflow. Missing or expired artifacts fail
+explicitly; publishing never starts a replacement build or selects another
+commit's artifact.
 
 The publishing job uses `GITHUB_TOKEN` with `contents: write` to create the
-`vVERSION-BUILD` release and commit the generated cask. The build job remains
-read-only. Both jobs use the `signing` environment. Repository rules must permit
-the publishing job to update `Casks/tiny-switcher.rb` on `master`; protected
-branches may require a separately approved update instead.
+`vVERSION-BUILD` release and commit the generated cask, plus `actions: read` to
+download the existing artifact. The build job remains read-only. Both jobs use
+the `signing` environment, but only the build accesses signing credentials.
+Repository rules must permit the publishing job to update
+`Casks/tiny-switcher.rb` on `master`; protected branches may require a separately
+approved update instead.
 
-Release tags are never overwritten: use a new version/build for each release.
-The job rejects a branch that advanced while the app was building. It publishes
-the ZIP before updating the cask so the tap never intentionally references an
-unpublished asset. If the cask update fails after publication, download
-`tiny-switcher.rb` from that run's Actions artifact and commit it to `Casks/`
-after reviewing it; do not rebuild or replace the published ZIP. If publication
-fails with a draft release remaining, inspect and remove that draft and any
-associated tag before retrying.
+Use a new version/build and tag for each release. The job verifies that the tag
+still identifies the built commit, and refuses to replace an existing release.
+Publishing jobs are serialized, and cask updates target the default branch,
+not the release tag. The workflow publishes the ZIP before updating the cask
+so the tap never intentionally references an unpublished asset. Publishing saves
+the generated cask in a separate `homebrew-cask-...` artifact before creating the
+release. If the cask update fails after publication, download `tiny-switcher.rb`
+from that artifact and commit it to `Casks/` after reviewing it; do not rebuild
+or replace the published ZIP. If publication fails with a draft release
+remaining, inspect and remove that draft before rerunning the workflow.
+Preserve the release tag and its original commit.
 
 The workflow does not notarize releases, approve macOS permissions, or remove
 quarantine attributes. Release assets remain available independently of Actions
@@ -406,11 +396,6 @@ Git commit and tracked worktree state on every build, including after commits
 made without reconfiguring CMake. It generates the Swift build information and
 `Info.plist`, rewriting them only when their contents change so unchanged
 builds do not recompile or re-sign.
-
-The menu displays the product version, build number and Git commit hash.
-A `-dirty` suffix indicates tracked worktree changes at build time.
-Clicking the version row copies those details for bug reports; its confirmation
-disappears after two seconds.
 
 ## Development checks
 

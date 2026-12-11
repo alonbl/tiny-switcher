@@ -2,8 +2,9 @@
 
 Read this file and `README.md` before making changes, and `DEVELOPMENT.md`
 when changing build tooling or native behavior. This file owns contributor rules;
-README owns binary installation and uninstall instructions; DEVELOPMENT owns
-source builds, architecture, native API dependencies and development checks.
+README owns user-facing functionality, binary installation and uninstall
+instructions; DEVELOPMENT owns source builds, architecture, native API
+dependencies and development checks.
 Keep implementation chronology in Git history, not in documentation.
 
 ## Architecture constraints

@@ -9,7 +9,63 @@ Binary builds support Apple Silicon on macOS 14 or newer. Source builds,
 architecture, signing, and release maintenance are documented in
 [DEVELOPMENT.md](DEVELOPMENT.md). Licensed under the [BSD 3-Clause License](LICENSE).
 
+## Switching and previews
+
+- **Cmd-Tab:** individual windows of regular running applications from every
+  Space, including hidden, minimized and full-screen windows. Multiple Safari
+  windows appear separately; browser tabs are not separate windows. Apps with
+  no accessible windows retain one application entry.
+- **Cmd-\`** (the physical grave key): windows of the frontmost application.
+- **Shift:** reverse direction. **Escape:** cancel. Release **Command** to switch.
+- Both shortcuts follow observed window recency, including mouse-driven focus.
+  The first forward step selects the previous target. Existing order stays
+  fixed while cycling; newly discovered windows replace their app-only
+  placeholder or append without changing the selection.
+- Selecting a minimized window restores it; highlighting it does not.
+  Selecting an app-only entry requests reopening, like clicking its Dock icon.
+  The app decides whether to create a window. Finder remains included even
+  when only its desktop is available.
+- **Cmd-W:** passes through to the app. If its last tracked window is confirmed
+  closed within two seconds, focus moves to the most recently used remaining
+  window of another app. It does not reopen windowless apps. Other key presses,
+  mouse clicks, or switching apps cancel the pending handoff; save dialogs and
+  cancelled closes do not cause a switch.
+- Click a preview to switch immediately. Its close icon closes only that window;
+  on an app-only tile it requests a normal app quit. Closing keeps the switcher
+  open after releasing Command: click or press Return to switch, Escape to
+  dismiss. Tiles update only when macOS confirms the change.
+  Save prompts and refused closes do not remove tiles or force-quit apps.
+
+The scrollable grid has per-tile titles and icons overlaid at the bottom-right.
+Previews load as tiles become visible. Confirmed windowless apps show
+**[Closed]**; unresolved app-only entries show **[Application]**. Minimized and
+macOS full-screen badges appear at the bottom-left, not for ordinary maximized
+windows or unknown state. Capture/permission errors appear inside the preview,
+with details on hover. Refreshes keep existing content stable until a result
+arrives; failed refreshes label retained images as previous captures.
+
+Safari tiles load local page favicons lazily, retaining the app icon until one
+is available. An exact page match is preferred, then a same-site cached icon
+(same scheme, hostname and port). No icons are downloaded. Hover over the icon
+for its source or the reason it is unavailable.
+
+## Menu and launch at login
+
+The menu header shows the product version, build number and Git commit hash.
+A `-dirty` suffix indicates tracked changes at build time. Click the version
+row to copy those details for a bug report; the confirmation disappears after
+two seconds. **Project on GitHub...** opens this repository.
+
+Automatic startup is off by default. Enable **Launch at Login** in the app menu
+to start tiny-switcher when you log in; disable it to stop automatic startup.
+A checkmark means enabled; a mixed mark means macOS approval is still needed.
+**Login Items settings...** appears while approval is pending. Clicking the
+mixed option cancels registration. Installation and updates do not enable
+automatic startup or reset its preference.
+
 ## Homebrew
+
+Homebrew installs the published release:
 
 ```bash
 brew tap alonbl/tiny-switcher https://github.com/alonbl/tiny-switcher
@@ -18,19 +74,8 @@ open /Applications/tiny-switcher.app
 ```
 
 tiny-switcher runs in the menu bar, not a regular application window.
-Keep one installed copy to avoid duplicate app registrations.
-
-Builds are self-signed, not Apple-notarized. If Gatekeeper blocks launch, dismiss
-the warning with **Done**, then open **System Settings > Privacy & Security >
-Open Anyway** and confirm **Open**. **Done** alone does not launch the app.
-Managed Macs may restrict this approval; follow your organization's policy.
-Homebrew does not bypass Gatekeeper.
-
-Grant **Accessibility** access for switching. Use **Enable window previews...**
-in the app menu to request **Screen Recording** access, then restart after
-approval. **Input Monitoring** is requested only if needed for hotkeys.
-**Full Disk Access** is optional for Safari favicons; switching and previews do
-not require it. Enable **Launch at Login** in the menu for automatic startup.
+Keep one installed copy to avoid duplicate app registrations, and complete
+[first-launch approval and permissions](#first-launch-and-permissions).
 
 Quit tiny-switcher before upgrading:
 
@@ -41,16 +86,71 @@ brew upgrade --cask alonbl/tiny-switcher/tiny-switcher
 
 ## CI downloads
 
-Open [Actions > Signed macOS artifacts](https://github.com/alonbl/tiny-switcher/actions/workflows/build-artifacts.yml),
-select a successful run, and download its `tiny-switcher-macos-arm64-...`
-artifact. Extract the artifact and the application ZIP inside it. Quit
-tiny-switcher, then copy `tiny-switcher.app` to `~/Applications` and open it.
-The same Gatekeeper approval and permissions described above apply.
-
-Actions artifacts require GitHub sign-in and expire after 14 days. Published
-application ZIPs are also available from
+For a published release without Homebrew, download the application ZIP from
 [GitHub Releases](https://github.com/alonbl/tiny-switcher/releases).
+CI artifacts are development snapshots of individual `master` commits and may
+contain changes that have not been released.
+
+Open [Actions > Signed macOS artifacts](https://github.com/alonbl/tiny-switcher/actions/workflows/build-artifacts.yml),
+select a successful **`master` build**, and download its
+`tiny-switcher-macos-arm64-...` artifact. Tag-publishing runs contain a generated
+Homebrew cask, not an application artifact.
+
+Extract the artifact and the application ZIP inside it. Quit tiny-switcher,
+then copy `tiny-switcher.app` to `~/Applications` and open it. For a Release
+download, extract just the application ZIP. Follow the same
+[first-launch approval and permissions](#first-launch-and-permissions)
+regardless of the installation method.
+
+Actions artifacts require GitHub sign-in and expire after 14 days; published
+Release assets do not expire with their source Actions artifacts.
 Installation does not require the signing key, its password, or a source checkout.
+
+## First launch and permissions
+
+Builds are self-signed, not Apple-notarized. If Gatekeeper blocks launch, dismiss
+the warning with **Done**, then open **System Settings > Privacy & Security >
+Open Anyway** and confirm **Open**. **Done** alone does not launch the app.
+Managed Macs may restrict this approval; follow your organization's policy.
+Homebrew does not bypass Gatekeeper.
+
+Grant permissions in **System Settings > Privacy & Security**:
+
+- **Accessibility:** enable tiny-switcher for window switching.
+- **Input Monitoring:** grant access only if tiny-switcher requests it for
+  hotkeys; a separate grant is not always needed.
+- **Screen Recording:** use **Enable window previews...** in the app menu
+  first, approve access in settings, then restart tiny-switcher.
+- **Full Disk Access:** optional for Safari favicons. Use **Safari favicons:
+  Full Disk Access...** in the menu, enable tiny-switcher, and restart.
+  Switching and previews do not depend on this permission.
+
+Without Screen Recording access, switching still works but previews show a
+permission message.
+
+## Troubleshooting
+
+| Symptom                        | What to check                                                                                                                          |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS blocks launch            | Follow [first-launch approval](#first-launch-and-permissions). On a managed Mac, contact your administrator if approval is restricted. |
+| App opens without a window     | Look for tiny-switcher in the menu bar. The switcher overlay appears when you use its shortcuts.                                       |
+| Menu works, hotkeys do not     | Check Accessibility and any Input Monitoring request in the app menu.                                                                  |
+| Switching works, previews fail | Enable window previews, approve Screen Recording, and restart. Hover over a tile's error for details; some windows cannot be captured. |
+
+## Compatibility and limitations
+
+- Some features depend on undocumented macOS interfaces and may break after
+  OS updates. See [native dependencies](DEVELOPMENT.md#undocumented-dependencies).
+- Focus history from before launch is unavailable; recency builds as you work.
+- Apps with limited Accessibility support may have incomplete window lists.
+  Startup discovery is progressive and can take several seconds for long-running
+  apps with windows across Spaces. Unresolved windows are not labeled closed.
+- Protected, closed, minimized or otherwise unavailable windows may not be
+  capturable. Full-screen capture routing requires readable full-screen state.
+- Cmd-\` uses a physical key code, not layout-aware shortcut configuration.
+- Safari favicons require an accessible page URL and a local cache entry.
+  Private browsing, alternate profiles, start pages and Safari Technology Preview
+  may retain app icons. Same-site icons may omit page-specific details.
 
 ## Uninstall
 
