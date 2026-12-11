@@ -150,8 +150,8 @@ Debug/Release profile.
 ## CI signing and artifacts
 
 `.github/workflows/build-artifacts.yml` builds Release artifacts on GitHub-hosted
-Apple Silicon and Intel macOS runners. It runs on pushes to `master` and through
-**Actions > Signed macOS artifacts > Run workflow** on the default branch.
+Apple Silicon macOS 27 runners using Xcode 27.2. It runs on pushes to `master`
+and through **Actions > Signed macOS artifacts > Run workflow** on the default branch.
 It does not run signing jobs for pull requests or other branches.
 
 Create a GitHub environment named **`signing`**, restrict deployment branches to
@@ -209,11 +209,44 @@ Swift and signs/verifies both the UI helper and app bundle; it does not exercise
 user permission grants, real window switching or real screen capture.
 
 The `package` target uses macOS `ditto` to preserve the app bundle's metadata in
-`build/out/tiny-switcher-VERSION-BUILD-ARCH.zip`. Only that ZIP is uploaded, after
-successful checks and key cleanup. Artifacts expire after 14 days. They are not
-GitHub Releases, Apple-notarized downloads or private storage: users with access
-to the repository can download them, including signed-in users of a public
+`build/out/tiny-switcher-VERSION-BUILD-ARCH.zip`. The ZIP is uploaded after
+successful checks and key cleanup. Release runs also include the generated cask.
+Actions artifacts expire after 14 days and are not private storage: users with
+access to the repository can download them, including signed-in users of a public
 repository.
+
+### Homebrew releases
+
+This repository doubles as a Homebrew tap; no separate repository or token is
+required. `Casks/tiny-switcher.rb.in` is the source template. The first release
+fills in its version, build and ZIP checksum to create `Casks/tiny-switcher.rb`
+on `master`. The generated cask pins the release ZIP's SHA-256, supports Apple Silicon on
+macOS 14+, and unregisters launch at login during uninstall without resetting
+privacy permissions or removing lock files.
+
+To publish, increment the version or build number in `version.cmake`, commit and
+push it, then run **Signed macOS artifacts** on `master` with **Publish a GitHub
+Release and update the Homebrew cask** checked. Ordinary pushes and unchecked
+manual runs only create Actions artifacts.
+
+The publishing job uses `GITHUB_TOKEN` with `contents: write` to create the
+`vVERSION-BUILD` release and commit the generated cask. The build job remains
+read-only. Both jobs use the `signing` environment. Repository rules must permit
+the publishing job to update `Casks/tiny-switcher.rb` on `master`; protected
+branches may require a separately approved update instead.
+
+Release tags are never overwritten: use a new version/build for each release.
+The job rejects a branch that advanced while the app was building. It publishes
+the ZIP before updating the cask so the tap never intentionally references an
+unpublished asset. If the cask update fails after publication, download
+`tiny-switcher.rb` from that run's Actions artifact and commit it to `Casks/`
+after reviewing it; do not rebuild or replace the published ZIP. If publication
+fails with a draft release remaining, inspect and remove that draft and any
+associated tag before retrying.
+
+The workflow does not notarize releases, approve macOS permissions, or remove
+quarantine attributes. Release assets remain available independently of Actions
+artifact retention.
 
 ## Versioning
 

@@ -2,6 +2,11 @@ name: Signed macOS artifacts
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a GitHub Release and update the Homebrew cask
+        type: boolean
+        default: false
   push:
     branches: [master]
 
@@ -19,6 +24,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     environment: signing
     timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      archive: ${{ steps.release.outputs.archive }}
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +109,27 @@ jobs:
           cmake --build build --target check
           cmake --build build --target package
 
+      - name: Prepare Homebrew release
+        if: inputs.publish
+        id: release
+        run: |
+          plist="build/out/tiny-switcher.app/Contents/Info.plist"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${plist}")"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${plist}")"
+          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "${build}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid application version or build number"
+            exit 1
+          fi
+          archive="tiny-switcher-${version}-${build}-arm64.zip"
+          checksum="$(shasum -a 256 "build/out/${archive}" | cut -d ' ' -f1)"
+          VERSION="${version}" BUILD="${build}" SHA256="${checksum}" ruby -e '
+            template = File.read("Casks/tiny-switcher.rb.in")
+            cask = template.gsub(/@(VERSION|BUILD|SHA256)@/) { ENV.fetch(Regexp.last_match(1)) }
+            File.write("build/out/tiny-switcher.rb", cask)
+          '
+          ruby -c build/out/tiny-switcher.rb
+          printf 'tag=v%s-%s\narchive=%s\n' "${version}" "${build}" "${archive}" >> "${GITHUB_OUTPUT}"
+
       - name: Remove signing material
         if: always()
         run: |
@@ -117,7 +146,63 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: tiny-switcher-macos-${{ matrix.arch }}-${{ github.sha }}-${{ github.run_attempt }}
-          path: build/out/tiny-switcher-*.zip
+          path: |
+            build/out/tiny-switcher-*.zip
+            build/out/tiny-switcher.rb
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    environment: signing
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Download signed application and cask
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: tiny-switcher-macos-arm64-${{ github.sha }}-${{ github.run_attempt }}
+          path: release
+
+      - name: Publish release and update tap
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: |
+          branch="${GITHUB_REF_NAME}"
+          head="$(gh api "repos/${GH_REPO}/git/ref/heads/${branch}" --jq '.object.sha')"
+          if [[ "${head}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::The branch advanced during the build. Run the release workflow on its latest commit."
+            exit 1
+          fi
+          tags="$(gh api "repos/${GH_REPO}/git/matching-refs/tags/${RELEASE_TAG}" --jq '.[].ref')"
+          if grep -Fxq "refs/tags/${RELEASE_TAG}" <<< "${tags}"; then
+            echo "::error::The release tag already exists. Increment the version or build number."
+            exit 1
+          fi
+          test -s "release/${ARCHIVE}"
+          test -s release/tiny-switcher.rb
+          gh release create "${RELEASE_TAG}" "release/${ARCHIVE}" \
+            --draft --target "${GITHUB_SHA}" --title "tiny-switcher ${RELEASE_TAG}" \
+            --notes "Signed Apple Silicon build. Install with Homebrew using the instructions in README.md. macOS permission approval is manual; this build is not Apple-notarized."
+          gh release edit "${RELEASE_TAG}" --draft=false --latest
+          content="$(base64 < release/tiny-switcher.rb | tr -d '\n')"
+          previous=()
+          if git cat-file -e HEAD:Casks/tiny-switcher.rb 2>/dev/null; then
+            previous=(-f "sha=$(git rev-parse HEAD:Casks/tiny-switcher.rb)")
+          fi
+          gh api --method PUT "repos/${GH_REPO}/contents/Casks/tiny-switcher.rb" \
+            -f "message=Update Homebrew cask to ${RELEASE_TAG}" \
+            -f "branch=${branch}" -f "content=${content}" "${previous[@]}" \
+            --jq '.commit.html_url'

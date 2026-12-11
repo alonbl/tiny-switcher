@@ -1,0 +1,28 @@
+cask "tiny-switcher" do
+  version "@VERSION@,@BUILD@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/alonbl/tiny-switcher/releases/download/v#{version.csv.first}-#{version.csv.second}/tiny-switcher-#{version.csv.first}-#{version.csv.second}-arm64.zip"
+  name "tiny-switcher"
+  desc "Window switcher with recent-window ordering across applications and Spaces"
+  homepage "https://github.com/alonbl/tiny-switcher"
+
+  depends_on arch: :arm64
+  depends_on macos: :sonoma
+
+  app "tiny-switcher.app"
+
+  uninstall quit:   "local.tiny-switcher",
+            script: {
+              executable: "#{appdir}/tiny-switcher.app/Contents/MacOS/tiny-switcher-ui",
+              args:       ["--unregister-login-item"],
+              sudo:       false,
+            }
+
+  caveats <<~EOS
+    This app is self-signed, not Apple-notarized. If macOS blocks launch,
+    review it in System Settings > Privacy & Security > Open Anyway.
+    Approve Accessibility and Screen Recording access manually.
+    Quit tiny-switcher before upgrading or uninstalling it.
+  EOS
+end

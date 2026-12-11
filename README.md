@@ -75,11 +75,33 @@ for its source or the reason it is unavailable.
 
 ## Build and run
 
+### Install with Homebrew
+
+After the first Homebrew release is published, install on Apple Silicon with
+macOS 14 or newer:
+
+```bash
+brew tap alonbl/tiny-switcher https://github.com/alonbl/tiny-switcher
+brew install --cask alonbl/tiny-switcher/tiny-switcher
+```
+
+Quit and remove any manually installed copy first, including one in
+`~/Applications`, to avoid duplicate app registrations. Homebrew installs the app
+in `/Applications` by default. Launch it and grant the
+[required permissions](#permissions). These builds are self-signed, not
+Apple-notarized; Homebrew does not bypass Gatekeeper.
+
+Quit tiny-switcher before upgrading with
+`brew upgrade --cask alonbl/tiny-switcher/tiny-switcher` or removing it with
+`brew uninstall --cask alonbl/tiny-switcher/tiny-switcher`.
+Homebrew uninstall disables launch at login but preserves privacy grants and
+persistent lock files. Intel Macs must build from source.
+
 ### Download a CI build
 
 Once CI signing is configured, open **Actions > Signed macOS artifacts**, choose
-a successful run and download the artifact for your Mac: `arm64` for Apple
-Silicon or `x86_64` for Intel. Extract the included application ZIP, quit any
+a successful run and download the `arm64` artifact for Apple Silicon.
+Extract the included application ZIP, quit any
 running tiny-switcher instance and copy `tiny-switcher.app` to `~/Applications`.
 Then open it and grant the [required permissions](#permissions).
 
