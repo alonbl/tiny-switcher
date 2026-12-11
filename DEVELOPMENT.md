@@ -251,9 +251,10 @@ Debug/Release profile.
 `.github/workflows/build-artifacts.yml` builds Release artifacts on GitHub-hosted
 Apple Silicon macOS 27 runners using Xcode 27.2. Pushes to `master` and manual
 default-branch runs build and sign the application once. It does not sign pull
-requests, other branches, or tag runs. Release tags matching `vVERSION-BUILD`
-run only the Ubuntu publishing job, which downloads an existing signed artifact
-from a successful default-branch CI run for the exact tagged commit.
+requests, other branches, or tags. The separate `.github/workflows/release.yml`
+workflow runs on release tags matching `vVERSION-BUILD`. Its Ubuntu publishing
+job downloads an existing signed artifact from a successful `build-artifacts.yml`
+default-branch run for the exact tagged commit.
 
 Create a GitHub environment named **`signing`** with deployment rules allowing
 the `master` branch and tags matching `v*`. Required reviewers, if configured,
@@ -341,8 +342,9 @@ git push origin v0.1.0-2
 Use the CI run's commit, not a later documentation or automated cask-update
 commit that has no successful application build.
 
-The tag push automatically finds the latest successful default-branch build
-for that commit and downloads its signed ZIP. It publishes that exact ZIP to
+The tag push starts **Publish release**, which automatically finds the latest
+successful default-branch build for that commit and downloads its signed ZIP.
+It publishes that exact ZIP to
 GitHub Releases and updates the Homebrew cask with the ZIP's checksum. No macOS
 runner or signing key is needed for publishing. The ZIP's version/build filename
 must match the tag. Ordinary pushes to `master` and manual branch runs only

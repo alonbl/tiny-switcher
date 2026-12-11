@@ -93,8 +93,10 @@ contain changes that have not been released.
 
 Open [Actions > Signed macOS artifacts](https://github.com/alonbl/tiny-switcher/actions/workflows/build-artifacts.yml),
 select a successful **`master` build**, and download its
-`tiny-switcher-macos-arm64-...` artifact. Tag-publishing runs contain a generated
-Homebrew cask, not an application artifact.
+`tiny-switcher-macos-arm64-...` artifact. The separate
+[Publish release workflow](https://github.com/alonbl/tiny-switcher/actions/workflows/release.yml)
+reuses these signed builds and saves only a generated Homebrew cask as its
+Actions artifact.
 
 Extract the artifact and the application ZIP inside it. Quit tiny-switcher,
 then copy `tiny-switcher.app` to `~/Applications` and open it. For a Release
