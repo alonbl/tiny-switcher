@@ -12,6 +12,9 @@ For usage and setup, see [README.md](README.md). Contributor rules live in
 - Newline-delimited JSON carries overlay snapshots and favicon updates to
   Swift; readiness and user actions return on stdout, diagnostics on stderr.
   UI EOF terminates the helper; quitting the UI stops the core.
+- Rust pumps AppKit events and explicitly registers a Quit AppleEvent handler.
+  External AppleEvent delivery is initialized before the UI starts. Quit requests
+  are acknowledged before orderly Rust shutdown, including during permission setup.
 - A held lock under `~/Library/Application Support/tiny-switcher/` enforces one
   core per user. File presence alone does not mean the app is running.
 - Rust prioritizes Accessibility setup, then attempts the actual active hotkey

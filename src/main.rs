@@ -18,7 +18,6 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use core_foundation_sys::runloop::{CFRunLoopRunInMode, kCFRunLoopDefaultMode};
 use input::Action;
 use model::{Entry, History, Mode, Session, WindowKey};
 
@@ -575,7 +574,7 @@ fn run() -> Result<()> {
     EVENTS
         .set(sender.clone())
         .map_err(|_| anyhow::anyhow!("Event channel already initialized"))?;
-    let _workspace = native::WorkspaceObserver::new()?;
+    let workspace = native::WorkspaceObserver::new()?;
     let mut app = App {
         tracker: native::Tracker::default(),
         history: History::default(),
@@ -600,6 +599,7 @@ fn run() -> Result<()> {
     let mut last_permissions = None;
     let mut retry_tap_at = Instant::now();
     let tap = loop {
+        workspace.pump_events(Duration::from_millis(100))?;
         if STOP.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -643,9 +643,6 @@ fn run() -> Result<()> {
                 _ => {}
             }
         }
-        unsafe {
-            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 1);
-        }
     };
     let outcome = (|| -> Result<()> {
         app.ui.permissions(native::Permissions::read(), false)?;
@@ -664,8 +661,9 @@ fn run() -> Result<()> {
         let mut reconciliation = Instant::now();
         while !STOP.load(Ordering::Relaxed) {
             objc::rc::autoreleasepool(|| -> Result<()> {
-                unsafe {
-                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, 1);
+                workspace.pump_events(Duration::from_millis(20))?;
+                if STOP.load(Ordering::Relaxed) {
+                    return Ok(());
                 }
                 let mut refresh = HashSet::new();
                 let mut resume_workspace = false;

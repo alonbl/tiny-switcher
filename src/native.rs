@@ -853,9 +853,17 @@ extern "C" fn workspace_notification(_: &Object, _: Sel, notification: Id) {
     }
 }
 
+extern "C" fn quit_requested(_: &Object, _: Sel, _: Id, _: Id) {
+    eprintln!("tiny-switcher: macOS requested application shutdown");
+    // Return the AppleEvent reply before Rust retires its workers and UI.
+    STOP.store(true, Ordering::Relaxed);
+}
+
 pub struct WorkspaceObserver {
     object: Id,
     center: Id,
+    event_manager: Id,
+    application: Id,
 }
 
 impl WorkspaceObserver {
@@ -871,6 +879,10 @@ impl WorkspaceObserver {
             declaration.add_method(
                 sel!(changed:),
                 workspace_notification as extern "C" fn(&Object, Sel, Id),
+            );
+            declaration.add_method(
+                sel!(quit:withReply:),
+                quit_requested as extern "C" fn(&Object, Sel, Id, Id),
             );
             let observer_class = declaration.register();
             let object: Id = msg_send![observer_class, new];
@@ -890,14 +902,54 @@ impl WorkspaceObserver {
                 let name = CFString::new(name);
                 let _: () = msg_send![center, addObserver: object selector: sel!(changed:) name: name.as_concrete_TypeRef() as Id object: ptr::null_mut::<Object>()];
             }
-            Ok(Self { object, center })
+            let event_manager: Id =
+                msg_send![class("NSAppleEventManager")?, sharedAppleEventManager];
+            let _: () = msg_send![event_manager,
+                setEventHandler: object
+                andSelector: sel!(quit:withReply:)
+                forEventClass: u32::from_be_bytes(*b"aevt")
+                andEventID: u32::from_be_bytes(*b"quit")
+            ];
+            let observer = Self {
+                object,
+                center,
+                event_manager,
+                application: app,
+            };
+            // Initialize external AppleEvent delivery before starting the UI.
+            observer.pump_events(Duration::ZERO)?;
+            Ok(observer)
         }
+    }
+
+    pub fn pump_events(&self, timeout: Duration) -> Result<()> {
+        objc::rc::autoreleasepool(|| {
+            unsafe {
+                let deadline: Id = msg_send![class("NSDate")?,
+                    dateWithTimeIntervalSinceNow: timeout.as_secs_f64()
+                ];
+                let event: Id = msg_send![self.application,
+                    nextEventMatchingMask: usize::MAX
+                    untilDate: deadline
+                    inMode: kCFRunLoopDefaultMode as Id
+                    dequeue: YES
+                ];
+                if !event.is_null() {
+                    let _: () = msg_send![self.application, sendEvent: event];
+                }
+            }
+            Ok(())
+        })
     }
 }
 
 impl Drop for WorkspaceObserver {
     fn drop(&mut self) {
         unsafe {
+            let _: () = msg_send![self.event_manager,
+                removeEventHandlerForEventClass: u32::from_be_bytes(*b"aevt")
+                andEventID: u32::from_be_bytes(*b"quit")
+            ];
             let _: () = msg_send![self.center, removeObserver: self.object];
             let _: () = msg_send![self.object, release];
         }
