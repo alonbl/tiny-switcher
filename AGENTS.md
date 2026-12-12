@@ -7,6 +7,15 @@ instructions; DEVELOPMENT owns source builds, architecture, native API
 dependencies and development checks.
 Keep implementation chronology in Git history, not in documentation.
 
+## Mandatory instruction check
+
+- Read the current `AGENTS.md` before acting on each new task, including
+  commit-only requests and after conversation compaction. Do not substitute
+  memory, conversation summaries or previously loaded excerpts for this read.
+- Before committing or amending, reread the repository hygiene rules and
+  verify the proposed commit message against them, including line lengths and
+  trailers. Do not commit until the applicable checks pass.
+
 ## Architecture constraints
 
 - Keep the project standalone and branded as **tiny-switcher**.
