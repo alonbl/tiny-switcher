@@ -144,8 +144,8 @@ extern "C" fn callback(
         unsafe { CGEventGetIntegerValueField(event, 9) },
         unsafe { CGEventGetFlags(event) },
     );
-    if kind == 10 && action.is_none() && state.sender.try_send(Event::CancelClose).is_err() {
-        eprintln!("tiny-switcher: cannot cancel pending close; stopping");
+    if kind == 10 && action.is_none() && state.sender.try_send(Event::UserInteraction).is_err() {
+        eprintln!("tiny-switcher: cannot queue user interaction; stopping");
         STOP.store(true, Ordering::Relaxed);
     }
     if let Some(action) = action

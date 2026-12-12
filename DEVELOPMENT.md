@@ -106,6 +106,19 @@ or IPC. Rust observes `NSWorkspace` and AX notifications; window recency comes
 from `AXFocusedWindowChanged`. Requested focus is verified, and transient focus
 changes during switching do not replace the intended history. Unseen targets
 use deterministic title/PID/ID ordering until focus is observed.
+The focus-transition guard also ignores intermediate activations of other apps
+(including Finder during Space changes). Rapid switching uses the last accepted
+focus, not a transient frontmost app. Mouse clicks and non-switcher key presses
+end the guard; the two-second deadline reconciles remaining transitions with
+fresh frontmost-app and focused-window reads. An earlier activation callback is
+not sufficient: if the selected window did not retain focus, the actual focus
+is recorded and the failed switch is reported.
+
+Window switching names the target WindowServer ID when fronting its process,
+rather than activating the application first and potentially visiting its
+previous Space. The process-targeted key-window event uses a paired down/up
+outside window content, followed by an Accessibility raise. Minimized windows
+are restored before this sequence.
 
 WindowServer IDs, owning PIDs and retained AX elements identify windows.
 Partial `AXWindows` lists do not delete cached windows; AX liveness distinguishes
@@ -161,6 +174,12 @@ not an automatic fallback after a capture error.
 
 - `_AXUIElementGetWindow`: maps AX elements to WindowServer IDs.
 - `_AXUIElementCreateWithRemoteToken`: resolves cross-Space AX elements.
+- `_SLPSSetFrontProcessWithOptions`: fronts a specific window and its process
+  using a user-generated switch. Resolved from the SkyLight symbols loaded by
+  AppKit; a missing symbol or failed request is an explicit switching error.
+- `SLPSPostEventRecordTo` and the private `CGSEventRecord` layout: make the
+  selected window key without clicking its content. Both event edges are posted,
+  including on error, and posting failures are surfaced.
 - `AXFullScreen`: supplies full-screen state for badges and capture routing.
   Read failures are logged and do not prevent window listing.
 - Safari's favicon database schema and icon-file layout.

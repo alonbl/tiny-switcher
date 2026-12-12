@@ -45,7 +45,6 @@ pub enum Event {
     WorkspaceSuspended,
     WorkspaceResumed,
     UserInteraction,
-    CancelClose,
     Refresh(i32),
     ApplicationsChanged,
     Terminated(i32),
@@ -220,14 +219,20 @@ impl App {
         } else {
             self.synchronize()?;
         }
-        let front = native::frontmost()?;
-        let focused = match front {
-            Some(pid) => match self.history.current_window(pid) {
-                Some(id) => Some(id),
-                None if self.history.pending_focus().is_some() => None,
-                _ => native::focused(pid)?,
-            },
-            None => None,
+        let (front, focused) = if self.history.pending_focus().is_some() {
+            self.history
+                .current_focus()
+                .map_or((None, None), |(pid, window)| (Some(pid), window))
+        } else {
+            let front = native::frontmost()?;
+            let focused = match front {
+                Some(pid) => match self.history.current_window(pid) {
+                    Some(id) => Some(id),
+                    None => native::focused(pid)?,
+                },
+                None => None,
+            };
+            (front, focused)
         };
         if let Some(pid) = front {
             self.history.observe_activation(pid, focused);
@@ -298,6 +303,8 @@ impl App {
         self.pending_close = None;
         match action {
             Action::CloseRequested => {
+                self.history.cancel_focus();
+                self.focus_deadline = None;
                 if self.session.is_none()
                     && let Some(pid) = native::frontmost()?
                     && let Some(app) = self.tracker.apps.get(&pid)
@@ -530,16 +537,6 @@ impl App {
         {
             return Ok(());
         }
-        if self.history.focus_confirmed() {
-            if native::frontmost()? == Some(target.pid) {
-                self.history.settle_focus();
-            } else {
-                self.history.cancel_focus();
-            }
-            self.focus_deadline = None;
-            return Ok(());
-        }
-        self.history.cancel_focus();
         self.focus_deadline = None;
         let observed = (|| -> Result<_> {
             let front = native::frontmost()?;
@@ -548,10 +545,7 @@ impl App {
         })();
         let message = match observed {
             Ok((front, focused)) => {
-                if let Some(pid) = front {
-                    self.history.observe(pid, focused);
-                }
-                if front == Some(target.pid) && focused == Some(target.id) {
+                if self.history.settle_focus(front.map(|pid| (pid, focused))) {
                     return Ok(());
                 }
                 format!(
@@ -559,7 +553,10 @@ impl App {
                     target.pid, target.id
                 )
             }
-            Err(error) => format!("Cannot verify selected window focus: {error:#}"),
+            Err(error) => {
+                self.history.cancel_focus();
+                format!("Cannot verify selected window focus: {error:#}")
+            }
         };
         eprintln!("tiny-switcher: {message}");
         self.ui.error(&message)
@@ -739,7 +736,6 @@ fn run() -> Result<()> {
                             app.history.cancel_focus();
                             app.focus_deadline = None;
                         }
-                        Event::CancelClose => app.pending_close = None,
                         Event::Refresh(pid) => {
                             refresh.insert(pid);
                         }

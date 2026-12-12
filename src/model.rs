@@ -27,22 +27,20 @@ pub struct History {
 struct PendingFocus {
     target: WindowKey,
     confirmed: bool,
-    last_observed: Option<u32>,
 }
 
 impl History {
     pub fn observe(&mut self, pid: i32, window: Option<u32>) -> bool {
         if let Some(pending) = self.pending.as_mut() {
             if pending.target.pid == pid {
-                pending.last_observed = window;
                 if window != Some(pending.target.id) {
                     return false;
                 }
                 pending.confirmed = true;
-            } else if self.current == Some((pid, window)) {
-                return false;
             } else {
-                self.pending = None;
+                // Space transitions can briefly activate an unrelated app.
+                // Explicit user interaction or the focus deadline ends this guard.
+                return false;
             }
         }
         if self.current == Some((pid, window)) {
@@ -72,11 +70,14 @@ impl History {
             .and_then(|(_, id)| id)
     }
 
+    pub fn current_focus(&self) -> Option<(i32, Option<u32>)> {
+        self.current
+    }
+
     pub fn expect_focus(&mut self, target: WindowKey) {
         self.pending = Some(PendingFocus {
             target,
             confirmed: false,
-            last_observed: None,
         });
     }
 
@@ -84,18 +85,21 @@ impl History {
         self.pending.as_ref().map(|pending| pending.target)
     }
 
-    pub fn focus_confirmed(&self) -> bool {
+    fn focus_confirmed(&self) -> bool {
         self.pending
             .as_ref()
             .is_some_and(|pending| pending.confirmed)
     }
 
-    pub fn settle_focus(&mut self) {
-        if let Some(pending) = self.pending.take()
-            && pending.confirmed
-        {
-            self.observe(pending.target.pid, pending.last_observed);
+    pub fn settle_focus(&mut self, observed: Option<(i32, Option<u32>)>) -> bool {
+        let pending = self.pending.take();
+        if let Some((pid, window)) = observed {
+            self.observe(pid, window);
+        } else {
+            self.current = None;
         }
+        pending
+            .is_some_and(|pending| observed == Some((pending.target.pid, Some(pending.target.id))))
     }
 
     pub fn cancel_focus(&mut self) {
@@ -484,6 +488,7 @@ mod tests {
         history.order(&mut entries, Some((2, Some(20))));
         let session = Session::new(Mode::AllWindows, entries, false, true).unwrap();
         assert_eq!(session.entries[session.selected].window_id, Some(11));
+        history.cancel_focus();
         assert!(history.observe(1, Some(10))); // A subsequent real user focus still counts.
     }
 
@@ -498,9 +503,140 @@ mod tests {
         assert_eq!(history.window_rank(1, 11), 0);
 
         history.expect_focus(WindowKey { pid: 1, id: 11 });
+        assert!(!history.observe(3, Some(30)));
+        history.cancel_focus(); // User interaction or deadline reconciliation.
         assert!(history.observe(3, Some(30)));
         assert_eq!(history.pending_focus(), None);
         assert_eq!(history.window_rank(1, 11), 0);
+    }
+
+    #[test]
+    fn cross_app_focus_bounces_do_not_enter_the_lru_round_trip() {
+        for finder_window in [None, Some(30)] {
+            let mut history = History::default();
+            history.observe(3, finder_window);
+            history.observe(2, Some(20));
+            history.observe(1, Some(10));
+            let mut finder = entry(3, 30);
+            finder.window_id = finder_window;
+            let mut entries = vec![entry(1, 10), entry(2, 20), finder];
+
+            for (target, previous) in [
+                (WindowKey { pid: 2, id: 20 }, WindowKey { pid: 1, id: 10 }),
+                (WindowKey { pid: 1, id: 10 }, WindowKey { pid: 2, id: 20 }),
+                (WindowKey { pid: 2, id: 20 }, WindowKey { pid: 1, id: 10 }),
+            ] {
+                history.expect_focus(target);
+                assert!(!history.observe_activation(3, finder_window));
+                assert!(!history.observe(3, finder_window));
+                assert_eq!(history.pending_focus(), Some(target));
+                assert!(!history.focus_confirmed());
+                assert_eq!(
+                    history.current_focus(),
+                    Some((previous.pid, Some(previous.id)))
+                );
+                assert!(history.observe(target.pid, Some(target.id)));
+                assert!(!history.observe_activation(3, finder_window));
+                assert!(!history.observe(3, finder_window));
+                assert!(history.focus_confirmed());
+                for settled in [false, true] {
+                    if settled {
+                        assert!(history.settle_focus(Some((target.pid, Some(target.id)))));
+                    }
+                    history.order(&mut entries, history.current_focus());
+                    assert_eq!(
+                        entries.iter().map(|entry| entry.pid).collect::<Vec<_>>(),
+                        [target.pid, previous.pid, 3],
+                    );
+                    let session =
+                        Session::new(Mode::AllWindows, entries.clone(), false, true).unwrap();
+                    assert_eq!(session.entries[session.selected].pid, previous.pid);
+                }
+            }
+            history.expect_focus(WindowKey { pid: 1, id: 10 });
+            history.cancel_focus();
+            assert!(history.observe_activation(3, finder_window));
+            history.order(&mut entries, history.current_focus());
+            assert_eq!(entries[0].pid, 3);
+        }
+    }
+
+    #[test]
+    fn closing_finder_then_round_tripping_keeps_its_placeholder_behind_both_windows() {
+        let mut history = History::default();
+        history.observe(1, Some(10)); // Safari
+        history.observe(2, Some(20)); // Slack
+        history.observe(3, Some(30)); // Finder
+        history.observe(3, None);
+        history.prune_windows(3, &[]);
+        let mut finder = entry(3, 30);
+        finder.window_id = None;
+        finder.closed = true;
+        let mut entries = vec![entry(1, 10), entry(2, 20), finder];
+        assert_eq!(
+            history.next_window_after_close(3, entries.clone()),
+            Some(WindowKey { pid: 2, id: 20 }),
+        );
+        history.expect_focus(WindowKey { pid: 2, id: 20 });
+        assert!(history.observe_activation(2, Some(20)));
+        assert!(history.settle_focus(Some((2, Some(20)))));
+        history.order(&mut entries, history.current_focus());
+        assert_eq!(
+            entries.iter().map(|entry| entry.pid).collect::<Vec<_>>(),
+            [2, 3, 1],
+        );
+
+        for target in [
+            WindowKey { pid: 1, id: 10 },
+            WindowKey { pid: 2, id: 20 },
+            WindowKey { pid: 1, id: 10 },
+            WindowKey { pid: 2, id: 20 },
+        ] {
+            history.expect_focus(target);
+            assert!(history.observe_activation(target.pid, Some(target.id)));
+            assert!(!history.observe_activation(3, None));
+            assert!(history.settle_focus(Some((target.pid, Some(target.id)))));
+            assert_eq!(history.pending_focus(), None);
+            history.order(&mut entries, history.current_focus());
+            assert_eq!(entries[0].pid, target.pid);
+            assert_eq!(entries[2].pid, 3);
+            let session = Session::new(Mode::AllWindows, entries.clone(), false, true).unwrap();
+            assert_ne!(session.entries[session.selected].pid, 3);
+        }
+        assert!(history.observe_activation(3, None)); // A new activation still counts.
+        history.order(&mut entries, history.current_focus());
+        assert_eq!(entries[0].pid, 3);
+    }
+
+    #[test]
+    fn final_focus_must_match_the_window_even_after_an_activation_callback() {
+        let target = WindowKey { pid: 2, id: 20 };
+        for actual in [Some((3, None)), Some((2, Some(21))), None] {
+            let mut history = History::default();
+            history.observe(1, Some(10));
+            history.expect_focus(target);
+            assert!(history.observe_activation(target.pid, Some(target.id)));
+            assert!(history.focus_confirmed());
+            assert!(!history.settle_focus(actual));
+            assert_eq!(history.pending_focus(), None);
+            assert_eq!(history.current_focus(), actual);
+            if let Some((pid, window)) = actual {
+                let mut entries = vec![entry(1, 10), entry(2, 20), entry(pid, 0)];
+                entries[2].window_id = window;
+                history.order(&mut entries, actual);
+                assert_eq!((entries[0].pid, entries[0].window_id), (pid, window));
+            }
+        }
+    }
+
+    #[test]
+    fn final_focus_can_confirm_a_switch_without_an_activation_callback() {
+        let mut history = History::default();
+        history.observe(1, Some(10));
+        history.expect_focus(WindowKey { pid: 2, id: 20 });
+        assert!(history.settle_focus(Some((2, Some(20)))));
+        assert_eq!(history.current_focus(), Some((2, Some(20))));
+        assert!(history.window_rank(2, 20) > history.window_rank(1, 10));
     }
 
     #[test]
@@ -519,7 +655,7 @@ mod tests {
         let mut entries = vec![entry(1, 10), entry(1, 11), entry(2, 20)];
         for settled in [false, true] {
             if settled {
-                history.settle_focus();
+                assert!(history.settle_focus(Some((1, Some(10)))));
             }
             history.order(&mut entries, Some((1, Some(10))));
             let session = Session::new(Mode::AllWindows, entries.clone(), false, true).unwrap();
