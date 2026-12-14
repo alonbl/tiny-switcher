@@ -210,5 +210,5 @@ pub fn start(sender: SyncSender<Event>) -> Result<Option<JoinHandle<()>>> {
 }
 
 #[cfg(test)]
-#[path = "../tests/rust/input.rs"]
+#[path = "../../tests/src/input.rs"]
 mod tests;

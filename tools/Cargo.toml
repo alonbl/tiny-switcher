@@ -4,7 +4,11 @@ publish = false
 edition = "2024"
 license = "BSD-3-Clause"
 
+[[bin]]
+name = "tiny-switcher-tools"
+path = "src/tiny-switcher-tools.rs"
+
 [dependencies]
 anyhow = "1.0"
 libc = "0.2"
-tiny-switcher = { path = ".." }
+tiny-switcher-common = { path = "../common" }

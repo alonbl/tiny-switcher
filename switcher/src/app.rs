@@ -1,20 +1,13 @@
-mod discovery;
-mod favicons;
-mod hotkeys;
-mod input;
-mod model;
-mod native;
-mod ui;
-
 use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
+use crate::input::Action;
+use crate::model::{Entry, History, Mode, Session, WindowKey};
+use crate::{discovery, favicons, hotkeys, input, native, ui};
 use anyhow::{Context, Result};
-use input::Action;
-use model::{Entry, History, Mode, Session, WindowKey};
 
 const VERSION: &str = env!(
     "TINY_SWITCHER_VERSION",
@@ -25,10 +18,10 @@ const BUILD: &str = env!(
     "Build through CMake to set the build number"
 );
 
-pub use tiny_switcher::lifecycle::{STOP, install_signal_handlers, state_lock};
+use tiny_switcher_common::{STOP, install_signal_handlers, state_lock};
 static EVENTS: OnceLock<SyncSender<Event>> = OnceLock::new();
 
-pub enum Event {
+pub(crate) enum Event {
     Input(Action),
     Mouse(ui::MouseAction),
     Focus(i32, Option<u32>),
@@ -54,7 +47,7 @@ pub enum Event {
     UiClosed,
 }
 
-pub fn emit(event: Event) {
+pub(crate) fn emit(event: Event) {
     if let Some(sender) = EVENTS.get()
         && sender.try_send(event).is_err()
     {
@@ -500,7 +493,7 @@ impl App {
     }
 }
 
-fn run() -> Result<()> {
+pub fn run() -> Result<()> {
     let _lock = state_lock("instance.lock")
         .context("tiny-switcher is already running or its instance lock is unavailable")?;
     install_signal_handlers()?;
@@ -783,17 +776,4 @@ fn run() -> Result<()> {
     tap.join()
         .map_err(|_| anyhow::anyhow!("Event tap thread panicked"))?;
     outcome
-}
-
-fn main() {
-    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    let result = match arguments.as_slice() {
-        [flag] if flag == "--guard-hotkeys" => hotkeys::guard_native_shortcuts(),
-        [] => run(),
-        _ => Err(anyhow::anyhow!("Expected no arguments or --guard-hotkeys")),
-    };
-    if let Err(error) = result {
-        eprintln!("tiny-switcher: {error:#}");
-        std::process::exit(1);
-    }
 }

@@ -1,0 +1,127 @@
+import Foundation
+
+struct Entry: Decodable, Sendable, Equatable {
+  let pid: Int32
+  let windowID: UInt32?
+  let title: String
+  let appName: String
+  let minimized: Bool
+  let closed: Bool
+  let fullscreen: Bool?
+
+  enum CodingKeys: String, CodingKey {
+    case pid, title, minimized, closed, fullscreen
+    case windowID = "window_id"
+    case appName = "app_name"
+  }
+}
+
+enum SwitcherMode: String, Decodable, Sendable {
+  case allWindows = "all_windows"
+  case appWindows = "app_windows"
+}
+
+enum Message: Decodable, Sendable {
+  case show(mode: SwitcherMode, selected: Int, entries: [Entry], generation: UInt64)
+  case hide
+  case resetPreviews
+  case permissions(inputMonitoringRequired: Bool)
+  case error(String)
+  case notice(String)
+  case favicons(generation: UInt64, icons: [Favicon])
+  case faviconAccess(available: Bool)
+
+  private enum Command: String, Decodable {
+    case show, hide, permissions, error, notice, favicons
+    case resetPreviews = "resetpreviews"
+    case faviconAccess = "faviconaccess"
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case command, mode, selected, entries, message, icons, available
+    case inputMonitoringRequired = "input_monitoring_required"
+    case generation
+  }
+
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    switch try values.decode(Command.self, forKey: .command) {
+    case .show:
+      self = .show(
+        mode: try values.decode(SwitcherMode.self, forKey: .mode),
+        selected: try values.decode(Int.self, forKey: .selected),
+        entries: try values.decode([Entry].self, forKey: .entries),
+        generation: try values.decode(UInt64.self, forKey: .generation))
+    case .hide: self = .hide
+    case .resetPreviews: self = .resetPreviews
+    case .permissions:
+      self = .permissions(
+        inputMonitoringRequired: try values.decode(Bool.self, forKey: .inputMonitoringRequired))
+    case .error: self = .error(try values.decode(String.self, forKey: .message))
+    case .notice: self = .notice(try values.decode(String.self, forKey: .message))
+    case .favicons:
+      self = .favicons(
+        generation: try values.decode(UInt64.self, forKey: .generation),
+        icons: try values.decode([Favicon].self, forKey: .icons))
+    case .faviconAccess:
+      self = .faviconAccess(available: try values.decode(Bool.self, forKey: .available))
+    }
+    try validate()
+  }
+
+  func validate() throws {
+    switch self {
+    case .show(_, let selected, let entries, let generation):
+      guard generation > 0,
+        entries.indices.contains(selected) || (entries.isEmpty && selected == 0),
+        entries.allSatisfy({
+          $0.pid > 0 && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (!$0.closed || $0.windowID == nil)
+            && ($0.windowID != nil || (!$0.minimized && $0.fullscreen != true))
+        })
+      else { throw UiError("Invalid show message") }
+    case .favicons(let generation, let icons):
+      guard generation > 0,
+        icons.allSatisfy({ $0.pid > 0 && $0.windowID > 0 })
+      else { throw UiError("Invalid favicon response") }
+    case .hide, .resetPreviews, .permissions, .error, .notice, .faviconAccess: break
+    }
+  }
+}
+
+struct Favicon: Decodable, Sendable, Equatable {
+  let pid: Int32
+  let windowID: UInt32
+  let path: String?
+  let status: String
+
+  enum CodingKeys: String, CodingKey {
+    case pid, path, status
+    case windowID = "window_id"
+  }
+}
+
+enum MouseCommand: String, Encodable {
+  case select, close
+}
+
+struct MouseAction: Encodable {
+  let command: MouseCommand
+  let generation: UInt64
+  let pid: Int32
+  let windowID: UInt32?
+
+  enum CodingKeys: String, CodingKey {
+    case command, generation, pid
+    case windowID = "window_id"
+  }
+}
+
+struct UiError: Error, CustomStringConvertible {
+  let description: String
+  init(_ description: String) { self.description = description }
+}
+
+func log(_ text: String) {
+  FileHandle.standardError.write(Data("tiny-switcher UI: \(text)\n".utf8))
+}

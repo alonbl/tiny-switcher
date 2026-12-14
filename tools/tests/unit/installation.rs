@@ -4,7 +4,7 @@ use std::os::unix::process::ExitStatusExt;
 use super::*;
 
 fn bundle_info() -> String {
-    include_str!("../../../app/Info.plist.in")
+    include_str!("../../../switcher/app/Info.plist.in")
         .replace("@VERSION@", "0.0.0")
         .replace("@BUILD@", "0")
         .replace("@GIT_REVISION@", "fixture")

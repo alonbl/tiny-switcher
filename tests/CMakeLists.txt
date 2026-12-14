@@ -1,8 +1,9 @@
-get_target_property(ui_sources app TINY_SWITCHER_UI_SOURCES)
+get_target_property(ui_sources swift-ui TINY_SWITCHER_UI_SOURCES)
 set(
 	unit_sources
 		"${CMAKE_CURRENT_SOURCE_DIR}/ui/Main.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/ui/Assertions.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/ui/ProtocolAssertions.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/ui/Fixtures.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/ui/CaptureAssertions.swift"
 )
@@ -66,8 +67,13 @@ add_custom_target(
 			${unit_sources} "${CMAKE_CURRENT_SOURCE_DIR}/ui/CaptureMain.swift"
 	VERBATIM
 )
+tiny_switcher_build_rust(
+	TARGET hotkey-guard-fixture
+	PACKAGE tiny-switcher-test-fixtures
+	BINARY tiny-switcher-guard-fixture
+)
 tiny_switcher_check_rust(TARGET rust-check)
-add_dependencies(rust-check app)
+add_dependencies(rust-check app hotkey-guard-fixture)
 add_custom_target(
 	check
 	DEPENDS

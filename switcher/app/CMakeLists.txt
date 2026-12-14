@@ -1,42 +1,8 @@
 set(bundle "${OUTPUT_ROOT}/tiny-switcher.app")
 set(executables "${bundle}/Contents/MacOS")
-set(swift_binary "${CMAKE_BINARY_DIR}/swift/tiny-switcher-ui")
-set(
-	ui_sources
-		"${CMAKE_SOURCE_DIR}/ui/src/TinySwitcherUI.swift"
-		"${CMAKE_CURRENT_BINARY_DIR}/BuildInfo.swift"
-)
-set(ui_main "${CMAKE_SOURCE_DIR}/ui/src/Main.swift")
+get_target_property(swift_binary swift-ui TINY_SWITCHER_UI_BINARY)
+get_target_property(info_plist build-info TINY_SWITCHER_INFO_PLIST)
 
-tiny_switcher_build_rust(
-	TARGET tiny-switcher-bin
-	PACKAGE tiny-switcher
-	BINARY tiny-switcher
-)
-find_package(Git REQUIRED)
-add_custom_target(
-	build-info
-	COMMAND
-		"${CMAKE_COMMAND}"
-			"-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
-			"-DSOURCE_DIRECTORY=${CMAKE_SOURCE_DIR}"
-			"-DOUTPUT_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}"
-			"-DVERSION=${TINY_SWITCHER_VERSION}"
-			"-DBUILD=${TINY_SWITCHER_BUILD}"
-			-P "${CMAKE_SOURCE_DIR}/cmake/tiny-switcher-build-info.cmake"
-	BYPRODUCTS
-		"${CMAKE_CURRENT_BINARY_DIR}/BuildInfo.swift"
-		"${CMAKE_CURRENT_BINARY_DIR}/Info.plist"
-	VERBATIM
-)
-tiny_switcher_build_swift(
-	TARGET swift-ui
-	OUTPUT_BINARY "${swift_binary}"
-	SOURCES
-		${ui_sources}
-		"${ui_main}"
-)
-add_dependencies(swift-ui build-info)
 tiny_switcher_bundle(
 	ALL
 	TARGET app
@@ -44,9 +10,11 @@ tiny_switcher_bundle(
 	EXECUTABLE "${CARGO_BINARY_DIRECTORY}/tiny-switcher"
 	HELPERS
 		"${swift_binary}"
-	INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/Info.plist"
+		"${CARGO_BINARY_DIRECTORY}/tiny-switcher-hotkey-guard"
+	INFO_PLIST "${info_plist}"
 	DEPENDENCIES
 		tiny-switcher-bin
+		tiny-switcher-hotkey-guard-bin
 		swift-ui
 		build-info
 )
@@ -55,23 +23,6 @@ set_target_properties(
 	PROPERTIES
 		TINY_SWITCHER_UI "${executables}/tiny-switcher-ui"
 		TINY_SWITCHER_BUNDLE "${bundle}"
-		TINY_SWITCHER_UI_SOURCES "${ui_sources}"
-)
-add_custom_target(
-	swift-style
-	COMMAND
-		"${XCRUN}"
-			swift-format format --in-place
-			"${CMAKE_SOURCE_DIR}/ui/src/TinySwitcherUI.swift" "${ui_main}"
-	VERBATIM
-)
-add_custom_target(
-	swift-style-check
-	COMMAND
-		"${XCRUN}"
-			swift-format lint --strict
-			"${CMAKE_SOURCE_DIR}/ui/src/TinySwitcherUI.swift" "${ui_main}"
-	VERBATIM
 )
 
 find_program(DITTO ditto REQUIRED)

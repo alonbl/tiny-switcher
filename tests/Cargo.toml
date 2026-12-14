@@ -1,0 +1,9 @@
+[package]
+name = "tiny-switcher-test-fixtures"
+publish = false
+edition = "2024"
+license = "BSD-3-Clause"
+
+[[bin]]
+name = "tiny-switcher-guard-fixture"
+path = "src/guard_fixture.rs"

@@ -15,7 +15,7 @@ tiny_switcher_build_swift_setup()
 tiny_switcher_bundle_setup()
 
 add_subdirectory(tools)
-add_subdirectory(app)
+add_subdirectory(switcher)
 add_subdirectory(tests)
 
 add_custom_target(

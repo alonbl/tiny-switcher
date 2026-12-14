@@ -83,24 +83,46 @@ identities and persistent lock files are preserved.
 
 ### Source and artifact boundaries
 
-The Cargo workspace contains the runtime `tiny-switcher` package and the
-build-only `tiny-switcher-tools` package under `tools/`. The latter owns signing,
+The root `Cargo.toml` is workspace-only, coordinating the runtime
+`tiny-switcher` package under `switcher/`, the build-only `tiny-switcher-tools`
+package under `tools/`, the shared `tiny-switcher-common` library under
+`common/`, and process test fixtures under `tests/`. Each package owns its
+manifest. The tools package owns signing,
 certificate setup and source installation/uninstallation; CMake invokes it from
 the Cargo build directory, and it is never copied into the application bundle.
-Both use the runtime library's `lifecycle` module for the same locks and signal
-handling. The runtime has no dependency on the tools package.
+Runtime and tools use the common library for the same locks and signal
+handling. Neither depends on the other; common depends only on `anyhow` and
+`libc` and is built by Cargo as a library dependency.
 
-Rust unit-test bodies live in `tests/rust/` and `tools/tests/unit/`, loaded only
-through `cfg(test)` modules. Swift runtime sources live in `ui/src/`; assertions,
-fakes and test entry points live in `tests/ui/` and compile into separate
+Runtime Rust sources live in `switcher/src/`, including thin executable entry
+points and library implementation modules. `switcher/Cargo.toml` declares
+the binary entry points; `switcher/src/lib.rs` is the conventional library root.
+Build utilities follow the same flat source layout under `tools/src/`.
+Native integration separates Accessibility handles, observers, and permissions
+into modules under `switcher/src/native/`, with window tracking in `mod.rs`.
+`switcher/CMakeLists.txt` coordinates the runtime components and shared build
+metadata. Each component owns its targets: `switcher/src/CMakeLists.txt` builds
+Rust, `switcher/ui/CMakeLists.txt` builds and formats Swift, and
+`switcher/app/CMakeLists.txt` owns bundling, signing, packaging, installation and
+launch targets. Bundle metadata templates live in `switcher/app/`; reusable
+CMake helpers remain in the top-level `cmake/` directory.
+
+Rust unit-test bodies live in `tests/src/` and `tools/tests/unit/`, loaded only
+through `cfg(test)` modules. Swift runtime sources live in `switcher/ui/`;
+protocol models, favicon decoding, window cards, capture, and login-item
+integration have separate files from the UI controller.
+Assertions, fakes and test entry points live in `tests/ui/` and compile into separate
 executables. The production UI supports IPC and installed-app login cleanup,
-not self-test or capture-test modes. The runtime core supports normal startup
-and its hotkey-restoration child, not signing or installation commands.
+not self-test or capture-test modes. The runtime core accepts no arguments;
+its hotkey-restoration child has a separate small entry point under
+`switcher/src/tiny-switcher-hotkey-guard.rs`, with no UI or switching logic.
 
-The `app` and `package` targets contain only the core and UI executables.
+The `app` and `package` targets contain the core, UI and hotkey-guard executables.
+Both helpers are signed individually before the enclosing app bundle is signed.
 `check` separately builds and runs the test targets, and builds a signed capture
 fixture bundle under `build/tests/`. Test bundles are never installed or
-included in the release ZIP.
+included in the release ZIP. The guard process fixture exercises readiness,
+EOF, and exit handling without changing native shortcuts and is not bundled.
 
 ### Runtime processes
 
@@ -110,6 +132,8 @@ included in the release ZIP.
   Screen Recording access is needed by this helper inside the signed bundle.
 - Newline-delimited JSON carries overlay snapshots and favicon updates to
   Swift; readiness and user actions return on stdout, diagnostics on stderr.
+  Swift decodes commands into an enum with command-specific required payloads
+  and a typed switching mode; invalid payloads fail before UI dispatch.
   UI EOF terminates the helper; quitting the UI stops the core.
 - Rust pumps AppKit events and explicitly registers a Quit AppleEvent handler.
   External AppleEvent delivery is initialized before the UI starts. Quit requests
@@ -133,12 +157,18 @@ state polling completes a Carbon-started selection when Command is released,
 including when release preceded callback delivery. Held shortcuts use macOS
 repeat timing. Escape and Return registrations exist only during a selection.
 
-A Rust child in `--guard-hotkeys` mode owns suppression of the two native
-application-switching shortcuts. It snapshots their enabled states, confirms
+A Rust child executable, `tiny-switcher-hotkey-guard`, owns suppression of the
+two native application-switching shortcuts. The core launches it from the same
+bundle's `Contents/MacOS` directory without arguments.
+It snapshots their enabled states, confirms
 readiness over JSON stdout, then waits for EOF on its stdin lifetime pipe.
 Shutdown or a core crash closes that pipe and restores the original states.
-The core unregisters its Carbon shortcuts before closing the pipe and joins
-the child. A separate held `hotkeys.lock` prevents overlapping guards.
+The core waits at most ten seconds for a newline-terminated readiness message
+of at most 1 KiB. Startup failures close the lifetime pipe. During shutdown it
+unregisters its Carbon shortcuts before closing that pipe and waits up to two
+seconds for the child. A timeout reports the child's PID and unconfirmed
+restoration; the helper is not force-killed and may finish restoring afterward.
+A separate held `hotkeys.lock` prevents overlapping guards.
 Secure Input itself is never disabled. Cmd-` needs no symbolic suppression.
 Forcibly killing both the core and its guard can prevent restoration; quitting
 normally is required before installing or uninstalling.
@@ -457,7 +487,7 @@ CMake injects these values into Cargo's environment; Rust embeds them with
 `env!`, which Cargo tracks for recompilation when either value changes.
 Cargo's package version defaults to `0.0.0` for this unpublished application;
 it is not the product version. Product-version changes do not require editing
-`Cargo.toml` or `Cargo.lock`.
+package manifests or `Cargo.lock`.
 
 The `build-info` target combines the same version/build values with the current
 Git commit and tracked worktree state on every build, including after commits

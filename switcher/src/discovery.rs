@@ -162,5 +162,5 @@ impl Drop for Discovery {
 }
 
 #[cfg(test)]
-#[path = "../tests/rust/discovery.rs"]
+#[path = "../../tests/src/discovery.rs"]
 mod tests;

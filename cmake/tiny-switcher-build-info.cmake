@@ -22,7 +22,7 @@ elseif(NOT changed STREQUAL "0")
 endif()
 
 configure_file(
-	"${SOURCE_DIRECTORY}/app/Info.plist.in"
+	"${SOURCE_DIRECTORY}/switcher/app/Info.plist.in"
 	"${OUTPUT_DIRECTORY}/Info.plist"
 	@ONLY
 )

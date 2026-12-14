@@ -204,12 +204,11 @@ extension SwitcherUI {
         throw UiError("Permission update did not preserve conditional menu visibility")
       }
     }
-    let incomplete = try JSONDecoder().decode(
-      Message.self, from: Data(#"{"command":"permissions"}"#.utf8))
     do {
-      try receive(incomplete)
+      _ = try JSONDecoder().decode(
+        Message.self, from: Data(#"{"command":"permissions"}"#.utf8))
       throw UiError("Missing permission state accepted")
-    } catch let error as UiError where error.description == "Missing Input Monitoring requirement" {
+    } catch DecodingError.keyNotFound {
     }
   }
 
@@ -219,7 +218,7 @@ extension SwitcherUI {
         pid: getpid(), windowID: nil, title: "Window \($0) - Test", appName: "Test",
         minimized: false, closed: false, fullscreen: nil)
     }
-    render(mode: "app_windows", entries: entries, selected: 39)
+    render(mode: .appWindows, entries: entries, selected: 39)
     guard scroll.documentVisibleRect.contains(cards[39].frame),
       rows.subviews.count == 40, !panel.canBecomeKey, panelMessage.isHidden,
       scroll.frame == panel.contentView?.bounds.insetBy(dx: 16, dy: 16)
@@ -257,9 +256,9 @@ extension SwitcherUI {
       throw UiError("Unselected tiles were not captured serially")
     }
     fixture.paused = true
-    ui.show(mode: "all_windows", entries: entries, selected: 0)
+    ui.show(mode: .allWindows, entries: entries, selected: 0)
     try await waitUntil { ui.inFlight != nil }
-    ui.show(mode: "all_windows", entries: entries, selected: 2)
+    ui.show(mode: .allWindows, entries: entries, selected: 2)
     fixture.paused = false
     try await waitUntil { !ui.capturing }
     guard ui.cards.allSatisfy({ $0.preview.image != nil }) else {
@@ -303,7 +302,7 @@ extension SwitcherUI {
     }
     ui.hide()
     fixture.paused = true
-    ui.show(mode: "all_windows", entries: entries, selected: 1)
+    ui.show(mode: .allWindows, entries: entries, selected: 1)
     try await waitUntil { ui.inFlight != nil }
     ui.hide()
     fixture.paused = false
@@ -312,7 +311,7 @@ extension SwitcherUI {
       throw UiError("A retired capture repopulated the hidden grid")
     }
     fixture.failIDs = [2]
-    ui.show(mode: "all_windows", entries: entries, selected: 1)
+    ui.show(mode: .allWindows, entries: entries, selected: 1)
     try await waitUntil { !ui.capturing }
     guard ui.cards[0].preview.image != nil, ui.cards[2].preview.image != nil,
       ui.cards[1].preview.image == nil, ui.cards[1].lastError != nil
@@ -329,7 +328,7 @@ extension SwitcherUI {
       minimized: false, closed: false, fullscreen: nil)
     fixture.failIDs = [1]
     let requestCount = fixture.requests.count
-    ui.show(mode: "all_windows", entries: [closed, unresolved, entries[0]], selected: 0)
+    ui.show(mode: .allWindows, entries: [closed, unresolved, entries[0]], selected: 0)
     try await waitUntil { !ui.capturing }
     for card in ui.cards { card.layoutSubtreeIfNeeded() }
     guard ui.cards[0].previewMessage.stringValue == "[Closed]",
@@ -343,7 +342,7 @@ extension SwitcherUI {
         "Closed, unresolved and failed previews were not distinguished inside the preview")
     }
     fixture.failIDs = []
-    ui.show(mode: "all_windows", entries: [entries[0], unresolved], selected: 0)
+    ui.show(mode: .allWindows, entries: [entries[0], unresolved], selected: 0)
     try await waitUntil { !ui.capturing }
     guard ui.cards[0].preview.image != nil, ui.cards[0].previewMessage.isHidden else {
       throw UiError("Reopened window retained its closed marker")
@@ -504,7 +503,7 @@ extension SwitcherUI {
       pid: getpid(), windowID: 42, title: "Fixture", appName: "Test", minimized: false,
       closed: false, fullscreen: nil)
     ui.sessionGeneration = 1
-    ui.show(mode: "all_windows", entries: [entry], selected: 0)
+    ui.show(mode: .allWindows, entries: [entry], selected: 0)
     defer { ui.hide() }
     let card = ui.cards[0]
     let buttonPoint = card.convert(
@@ -536,10 +535,10 @@ extension SwitcherUI {
     }
     ui.hide()
     ui.sessionGeneration = 2
-    ui.show(mode: "all_windows", entries: [entry], selected: 0)
+    ui.show(mode: .allWindows, entries: [entry], selected: 0)
     card.closeButton.performClick(nil)
     guard output.count == 2 else { throw UiError("Retired tile sent an action into a new session") }
-    ui.show(mode: "app_windows", entries: [], selected: 0)
+    ui.show(mode: .appWindows, entries: [], selected: 0)
     ui.showNotice("Fixture close refused")
     guard ui.panel.isVisible, ui.cards.isEmpty,
       ui.panelMessage.stringValue == "Fixture close refused", !ui.panelMessage.isHidden

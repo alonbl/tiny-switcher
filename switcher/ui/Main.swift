@@ -36,7 +36,6 @@ struct TinySwitcherUI {
       while let line = readLine() {
         do {
           let message = try JSONDecoder().decode(Message.self, from: Data(line.utf8))
-          try message.validate()
           DispatchQueue.main.async {
             do { try ui.receive(message) } catch {
               log("\(error)")

@@ -195,5 +195,5 @@ impl Drop for Worker {
 }
 
 #[cfg(test)]
-#[path = "../tests/rust/favicons.rs"]
+#[path = "../../tests/src/favicons.rs"]
 mod tests;

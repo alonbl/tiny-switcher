@@ -3,11 +3,11 @@ mod installation;
 mod signing;
 
 pub use command::checked_command;
-pub use tiny_switcher::lifecycle::{STOP, install_signal_handlers, state_lock};
+pub use tiny_switcher_common::{STOP, install_signal_handlers, state_lock};
 
-fn main() {
+pub fn run() -> anyhow::Result<()> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    let result = match arguments.as_slice() {
+    match arguments.as_slice() {
         [flag, directory] if flag == "--create-signing-p12" => {
             signing::create_p12(directory.as_ref())
         }
@@ -23,9 +23,5 @@ fn main() {
              --sign-bundle <directory> <bundle> [helper-name ...], \
              --install-bundle <source> <prefix>, or --uninstall-bundle <prefix>"
         )),
-    };
-    if let Err(error) = result {
-        eprintln!("tiny-switcher tools: {error:#}");
-        std::process::exit(1);
     }
 }

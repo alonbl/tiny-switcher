@@ -295,5 +295,5 @@ impl Drop for Ui {
 }
 
 #[cfg(test)]
-#[path = "../tests/rust/ui.rs"]
+#[path = "../../tests/src/ui.rs"]
 mod tests;

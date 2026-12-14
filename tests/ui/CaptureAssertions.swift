@@ -9,7 +9,7 @@ import VideoToolbox
 
 extension SwitcherUI {
   func testCapturedGrid(entries: [Entry]) async throws -> [CGImage] {
-    show(mode: "all_windows", entries: entries, selected: 1)
+    show(mode: .allWindows, entries: entries, selected: 1)
     defer { hide() }
     let deadline = ProcessInfo.processInfo.systemUptime + 15
     while cards.contains(where: { $0.preview.image == nil }) {

@@ -251,5 +251,5 @@ impl Session {
 }
 
 #[cfg(test)]
-#[path = "../tests/rust/model.rs"]
+#[path = "../../tests/src/model.rs"]
 mod tests;

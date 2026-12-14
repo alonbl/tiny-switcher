@@ -1,13 +1,11 @@
 use std::ffi::c_void;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
 use std::ptr;
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
+use crate::hotkey_process::Guard;
 use anyhow::{Context, Result, ensure};
 use objc::{class, msg_send, sel, sel_impl};
-use serde::{Deserialize, Serialize};
 
 use crate::{Event, STOP, input::Action, model::Mode};
 use std::sync::atomic::Ordering;
@@ -247,10 +245,7 @@ impl Hotkeys {
     }
 
     pub fn poll(&mut self, overlay_open: bool) -> Result<()> {
-        ensure!(
-            self.guard.child.try_wait()?.is_none(),
-            "Native shortcut restoration helper exited unexpectedly"
-        );
+        self.guard.check_running()?;
         let state = self
             .state
             .as_mut()
@@ -337,140 +332,6 @@ impl Drop for Hotkeys {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-enum GuardMessage {
-    Ready,
-}
-
-struct Guard {
-    child: Child,
-}
-
-impl Guard {
-    fn start() -> Result<Self> {
-        let child = Command::new(std::env::current_exe()?)
-            .arg("--guard-hotkeys")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .context("Cannot start native shortcut restoration helper")?;
-        let mut guard = Self { child };
-        let stdout = guard
-            .child
-            .stdout
-            .take()
-            .context("Shortcut guard stdout missing")?;
-        let mut line = String::new();
-        BufReader::new(stdout).read_line(&mut line)?;
-        let _: GuardMessage = serde_json::from_str(&line)
-            .context("Native shortcut restoration helper did not become ready")?;
-        Ok(guard)
-    }
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        drop(self.child.stdin.take());
-        match self.child.wait() {
-            Ok(status) if status.success() => {}
-            Ok(status) => eprintln!("tiny-switcher: shortcut restoration helper failed: {status}"),
-            Err(error) => {
-                eprintln!("tiny-switcher: cannot join shortcut restoration helper: {error}")
-            }
-        }
-    }
-}
-
-type SetSymbolicHotkey = unsafe extern "C" fn(i32, bool) -> i32;
-type IsSymbolicHotkeyEnabled = unsafe extern "C" fn(i32) -> bool;
-
-struct NativeShortcuts {
-    set: SetSymbolicHotkey,
-    original: Vec<(i32, bool)>,
-}
-
-impl NativeShortcuts {
-    fn suppress() -> Result<Self> {
-        let set =
-            unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGSSetSymbolicHotKeyEnabled".as_ptr()) };
-        let get =
-            unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGSIsSymbolicHotKeyEnabled".as_ptr()) };
-        ensure!(
-            !set.is_null() && !get.is_null(),
-            "macOS native shortcut APIs are unavailable"
-        );
-        let set: SetSymbolicHotkey = unsafe { std::mem::transmute(set) };
-        let get: IsSymbolicHotkeyEnabled = unsafe { std::mem::transmute(get) };
-        let mut guard = Self {
-            set,
-            original: Vec::new(),
-        };
-        // Only Dock's forward/backward app switchers. Cmd-` is handled by AppKit,
-        // after Carbon hotkeys, and needs no symbolic-hotkey suppression.
-        for id in [1, 2] {
-            let enabled = unsafe { get(id) };
-            guard.original.push((id, enabled));
-            let status = unsafe { set(id, false) };
-            ensure!(
-                status == 0,
-                "Cannot suppress native shortcut {id}: CGError {status}"
-            );
-        }
-        Ok(guard)
-    }
-
-    fn restore(&mut self) -> Result<()> {
-        let mut failures = Vec::new();
-        self.original.retain(|&(id, enabled)| {
-            let status = unsafe { (self.set)(id, enabled) };
-            if status == 0 {
-                false
-            } else {
-                failures.push(format!("{id}: CGError {status}"));
-                true
-            }
-        });
-        ensure!(
-            failures.is_empty(),
-            "Cannot restore native shortcuts: {}",
-            failures.join(", ")
-        );
-        Ok(())
-    }
-}
-
-impl Drop for NativeShortcuts {
-    fn drop(&mut self) {
-        if let Err(error) = self.restore() {
-            eprintln!("tiny-switcher: {error:#}");
-        }
-    }
-}
-
-pub fn guard_native_shortcuts() -> Result<()> {
-    // The pipe, not a shared terminal signal, defines the parent's lifetime.
-    for signal in [libc::SIGINT, libc::SIGTERM] {
-        ensure!(
-            unsafe { libc::signal(signal, libc::SIG_IGN) } != libc::SIG_ERR,
-            "Cannot protect native shortcut restoration helper from signal {signal}"
-        );
-    }
-    let _lock = crate::state_lock("hotkeys.lock")?;
-    let mut native = NativeShortcuts::suppress()?;
-    serde_json::to_writer(std::io::stdout(), &GuardMessage::Ready)?;
-    writeln!(std::io::stdout())?;
-    std::io::stdout().flush()?;
-    let mut byte = [0];
-    let result = std::io::stdin().read(&mut byte);
-    native.restore()?;
-    ensure!(
-        result? == 0,
-        "Unexpected data on shortcut guard lifetime pipe"
-    );
-    Ok(())
-}
-
 #[cfg(test)]
-#[path = "../tests/rust/hotkeys.rs"]
+#[path = "../../tests/src/hotkeys.rs"]
 mod tests;

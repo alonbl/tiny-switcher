@@ -20,18 +20,18 @@ struct Main {
           #"{"command":"show","generation":1,"mode":"all_windows","selected":0,"entries":[{"pid":1,"window_id":12,"title":"日本語\nTabbed\twindow","app_name":"Test","minimized":false,"closed":false}]}"#
             .utf8)
         let message = try JSONDecoder().decode(Message.self, from: data)
-        try message.validate()
-        guard message.entries?.first?.title == "日本語\nTabbed\twindow" else {
+        guard case .show(.allWindows, 0, let entries, 1) = message,
+          entries.first?.title == "日本語\nTabbed\twindow"
+        else {
           throw UiError("UTF-8/JSON round trip failed")
         }
-        let invalid = Message(
-          command: "show", mode: "all_windows", selected: 3, entries: message.entries,
-          message: nil,
-          inputMonitoringRequired: nil, sessionGeneration: 1, icons: nil, available: nil)
+        let invalid = Message.show(
+          mode: .allWindows, selected: 3, entries: entries, generation: 1)
         do {
           try invalid.validate()
           throw UiError("Out-of-range selection accepted")
         } catch let error as UiError where error.description == "Invalid show message" {}
+        try Message.testDecoding()
         try await ui.testCopyVersionInformation()
         try ui.testProjectPage()
         try ui.testPermissionMenu()
@@ -44,7 +44,7 @@ struct Main {
         guard
           let imageData = NSBitmapImageRep(cgImage: image).representation(
             using: .png, properties: [:]),
-          let entry = message.entries?.first
+          let entry = entries.first
         else { throw UiError("Cannot construct favicon fixture") }
         let favicon = try FaviconImages.decode(imageData)
         guard favicon.width == image.width, favicon.height == image.height else {
