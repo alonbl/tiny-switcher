@@ -53,11 +53,9 @@ unsafe extern "C" fn ax_notification(
     if name == "AXFocusedWindowChanged" {
         match frontmost() {
             Ok(Some(front)) if front == pid => {
-                let element = Element(OwnedCf(unsafe { CFRetain(element.cast()) }));
-                emit(Event::Focus(
-                    pid,
-                    focused_window_id(pid, element.window_id()),
-                ));
+                let identity = Element::new(OwnedCf(unsafe { CFRetain(element.cast()) }))
+                    .and_then(|element| element.window_id());
+                emit(Event::Focus(pid, focused_window_id(pid, identity)));
             }
             Ok(_) => {}
             Err(error) => eprintln!("tiny-switcher: {error:#}"),

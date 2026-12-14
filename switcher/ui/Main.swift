@@ -10,13 +10,14 @@ import VideoToolbox
 @main
 struct TinySwitcherUI {
   @MainActor static func main() {
+    signal(SIGPIPE, SIG_IGN)
     if CommandLine.arguments.dropFirst().first == "--unregister-login-item" {
       do {
         guard CommandLine.arguments.count == 2,
           Bundle.main.bundleIdentifier == "local.tiny-switcher"
         else { throw UiError("Login-item cleanup requires the signed app bundle.") }
         try LoginItem().disable()
-        print("LOGIN_ITEM_UNREGISTERED")
+        try FileHandle.standardOutput.write(contentsOf: UiResponse.loginItemUnregistered.encoded())
         return
       } catch {
         log("Cannot unregister launch at login: \(error)")

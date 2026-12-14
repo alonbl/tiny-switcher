@@ -9,7 +9,7 @@ pub use observers::WorkspaceObserver;
 use observers::{Observer, observer};
 pub use permissions::{Permission, Permissions};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::Ordering;
@@ -139,7 +139,7 @@ pub fn focused(pid: i32) -> Result<Option<u32>> {
         unsafe { CFGetTypeID(value.0) == AXUIElementGetTypeID() },
         "AXFocusedWindow has unexpected type"
     );
-    Ok(focused_window_id(pid, Element(value).window_id()))
+    Ok(focused_window_id(pid, Element::new(value)?.window_id()))
 }
 
 fn focused_window_id(pid: i32, identity: Result<u32>) -> Option<u32> {
@@ -200,7 +200,7 @@ fn windows(app: &Element, info: &AppInfo) -> Result<Vec<Window>> {
                 !raw.is_null() && unsafe { CFGetTypeID(raw) == AXUIElementGetTypeID() },
                 "AXWindows contains a non-element"
             );
-            elements.push(Element(OwnedCf(unsafe { CFRetain(raw) })));
+            elements.push(Element::new(OwnedCf(unsafe { CFRetain(raw) }))?);
         }
     }
     // Some applications omit the focused full-screen window from AXWindows.
@@ -210,7 +210,7 @@ fn windows(app: &Element, info: &AppInfo) -> Result<Vec<Window>> {
                 unsafe { CFGetTypeID(value.0) == AXUIElementGetTypeID() },
                 "{name} is not an AX element"
             );
-            elements.push(Element(value));
+            elements.push(Element::new(value)?);
         }
     }
     let mut result: Vec<Window> = Vec::new();
@@ -279,13 +279,9 @@ pub fn scan_windows(
         cursor = cursor
             .checked_add(1)
             .context("AX element ID space exhausted")?;
-        let Some(element) = Element::remote(pid, id) else {
+        let Some(element) = Element::remote(pid, id, 0.01)? else {
             continue;
         };
-        ax_result(
-            unsafe { AXUIElementSetMessagingTimeout(element.raw(), 0.01) },
-            "set discovery AX timeout",
-        )?;
         let mut window_id = 0;
         let status = unsafe { _AXUIElementGetWindow(element.raw(), &mut window_id) };
         if status == kAXErrorInvalidUIElement || status == kAXErrorIllegalArgument {
@@ -350,6 +346,20 @@ fn retain_live_windows(
         }
     });
     closed
+}
+
+fn reconcile_batch(
+    pending: &mut VecDeque<WindowKey>,
+    budget: Duration,
+    mut check: impl FnMut(WindowKey),
+) {
+    let started = Instant::now();
+    while started.elapsed() < budget {
+        let Some(key) = pending.pop_front() else {
+            break;
+        };
+        check(key);
+    }
 }
 
 fn activate_window(key: WindowKey) -> Result<()> {
@@ -520,7 +530,7 @@ impl Window {
             unsafe { CFGetTypeID(button.0) == AXUIElementGetTypeID() },
             "AXCloseButton is not an Accessibility element"
         );
-        let button = Element(button);
+        let button = Element::new(button)?;
         let action = CFString::new("AXPress");
         ax_result(
             unsafe { AXUIElementPerformAction(button.raw(), action.as_concrete_TypeRef()) },
@@ -557,6 +567,7 @@ pub struct Tracker {
     inventory: Inventory,
     recovering: bool,
     closed_windows: HashSet<WindowKey>,
+    reconciliation: VecDeque<WindowKey>,
 }
 
 impl Tracker {
@@ -599,18 +610,6 @@ impl Tracker {
         for info in infos {
             if let Some(tracked) = self.apps.get_mut(&info.pid) {
                 tracked.info = info;
-                self.closed_windows.extend(retain_live_windows(
-                    &mut tracked.windows,
-                    self.recovering,
-                    |window| {
-                        if !window.element.is_live_window()? {
-                            return Ok(false);
-                        }
-                        window.minimized = window.element.flag("AXMinimized")?;
-                        window.refresh_fullscreen();
-                        Ok(true)
-                    },
-                ));
             } else {
                 let app = Element::application(info.pid)?;
                 let observer = observer(info.pid, &app)?;
@@ -634,12 +633,48 @@ impl Tracker {
                     .get(&key.pid)
                     .is_some_and(|app| !app.windows.iter().any(|window| window.key == *key))
         });
-        self.recovering = false;
+        if self.reconciliation.is_empty() {
+            self.reconciliation = self
+                .apps
+                .values()
+                .flat_map(|app| app.windows.iter().map(|window| window.key))
+                .collect();
+        }
         Ok(removed)
+    }
+
+    pub fn reconcile(&mut self) {
+        reconcile_batch(&mut self.reconciliation, Duration::from_millis(10), |key| {
+            if let Some(app) = self.apps.get_mut(&key.pid) {
+                self.closed_windows.extend(retain_live_windows(
+                    &mut app.windows,
+                    self.recovering,
+                    |window| {
+                        if window.key != key {
+                            return Ok(true);
+                        }
+                        if !window.element.is_live_window()? {
+                            return Ok(false);
+                        }
+                        window.minimized = window.element.flag("AXMinimized")?;
+                        window.refresh_fullscreen();
+                        Ok(true)
+                    },
+                ));
+            }
+        });
+        if self.reconciliation.is_empty() {
+            self.recovering = false;
+        }
+    }
+
+    pub fn is_reconciling(&self) -> bool {
+        !self.reconciliation.is_empty()
     }
 
     pub fn resume(&mut self) {
         self.closed_windows.clear();
+        self.reconciliation.clear();
         self.recovering = true;
     }
 
@@ -706,7 +741,7 @@ impl Tracker {
         let Some(app) = self.apps.get_mut(&remote.pid) else {
             return Ok(());
         };
-        let element = Element::remote(remote.pid, remote.element_id)
+        let element = Element::remote(remote.pid, remote.element_id, 0.2)?
             .context("Discovered AX element disappeared")?;
         ensure!(
             element.window_id()? == remote.id,
@@ -716,10 +751,6 @@ impl Tracker {
             element.text("AXRole")? == "AXWindow",
             "Discovered element is not a window root"
         );
-        ax_result(
-            unsafe { AXUIElementSetMessagingTimeout(element.raw(), 0.2) },
-            "set discovered-window AX timeout",
-        )?;
         let window = window(element, &app.info)?;
         app.adopt(vec![window]);
         eprintln!(

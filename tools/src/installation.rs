@@ -31,6 +31,8 @@ impl Stage {
     }
 
     fn clean(&self) -> Result<()> {
+        crate::command::ensure_children_stopped()
+            .with_context(|| format!("Preserving {}", self.0.display()))?;
         match fs::remove_dir_all(&self.0) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -70,7 +72,7 @@ fn verify_identity(bundle: &Path) -> Result<()> {
     Ok(())
 }
 
-fn replace(staged: &Path, destination: &Path, replacing: bool) -> Result<()> {
+pub(crate) fn replace(staged: &Path, destination: &Path, replacing: bool) -> Result<()> {
     let source = CString::new(staged.as_os_str().as_bytes())?;
     let destination = CString::new(destination.as_os_str().as_bytes())?;
     // Swap keeps the previous bundle intact in staging until replacement succeeds.

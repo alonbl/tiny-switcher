@@ -7,6 +7,15 @@ use anyhow::{Context, Result, ensure};
 
 pub static STOP: AtomicBool = AtomicBool::new(false);
 
+pub fn nonblocking(pipe: &impl AsRawFd) -> Result<()> {
+    let fd = pipe.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error()).context("Cannot make pipe nonblocking");
+    }
+    Ok(())
+}
+
 extern "C" fn stop(_: i32) {
     STOP.store(true, Ordering::Relaxed);
 }

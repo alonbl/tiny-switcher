@@ -10,6 +10,7 @@ import VideoToolbox
 @main
 struct Main {
   @MainActor static func main() {
+    signal(SIGPIPE, SIG_IGN)
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let ui = SwitcherUI(capture: Capture())
@@ -42,6 +43,8 @@ struct Main {
         try WindowCard.testWindowStates()
         try ui.testLayout()
         try ui.testMouseActions()
+        try ui.testResponseOutput()
+        try await ui.testIncrementalCards()
         let image = try await FixtureCapture().image(pid: getpid(), id: 1, fullscreen: nil)
         guard
           let imageData = NSBitmapImageRep(cgImage: image).representation(

@@ -87,7 +87,7 @@ The root `Cargo.toml` is workspace-only, coordinating the runtime
 `tiny-switcher` package under `switcher/`, the build-only `tiny-switcher-tools`
 package under `tools/`, the shared `tiny-switcher-common` library under
 `common/`, and process test fixtures under `tests/`. Each package owns its
-manifest. The tools package owns signing,
+manifest. The tools package owns bundle staging, signing,
 certificate setup and source installation/uninstallation; CMake invokes it from
 the Cargo build directory, and it is never copied into the application bundle.
 Runtime and tools use the common library for the same locks and signal
@@ -100,6 +100,8 @@ the binary entry points; `switcher/src/lib.rs` is the conventional library root.
 Build utilities follow the same flat source layout under `tools/src/`.
 Native integration separates Accessibility handles, observers, and permissions
 into modules under `switcher/src/native/`, with window tracking in `mod.rs`.
+Every adopted AX element receives its messaging timeout before its first query;
+timeouts are object-local, not inherited from the application's element.
 `switcher/CMakeLists.txt` coordinates the runtime components and shared build
 metadata. Each component owns its targets: `switcher/src/CMakeLists.txt` builds
 Rust, `switcher/ui/CMakeLists.txt` builds and formats Swift, and
@@ -203,6 +205,12 @@ outside window content, followed by an Accessibility raise. Minimized windows
 are restored before this sequence.
 
 WindowServer IDs, owning PIDs and retained AX elements identify windows.
+New switching sessions open from cached candidates without a full liveness
+sweep. Reconciliation retains a window cursor and yields after a 10 ms work
+budget between windows; an individual window's AX reads can exceed that budget,
+but each read has a 200 ms timeout. Input is processed between batches.
+Periodic and sticky-overlay sweeps are scheduled after completion, not from
+the beginning of a potentially slow sweep.
 Partial `AXWindows` lists do not delete cached windows; AX liveness distinguishes
 closed handles from retained live windows, even when WindowServer temporarily
 omits their surfaces during a lock or Space transition. A bounded background worker
@@ -254,6 +262,10 @@ and the selection, at up to 512 by 320 pixels. Images are released when tiles
 scroll out of view or the overlay closes; retired results are rejected.
 If the cached shareable-content snapshot omits a requested window, the next
 capture attempt reloads it instead of repeatedly using an incomplete inventory.
+Within an overlay session, cards are reconciled by PID/window ID. Metadata
+updates and additions retain other cards' previews and favicons; removed cards
+release their images. Per-card revisions reject captures started before a
+metadata update, removal or visibility change without resetting the entire grid.
 
 On macOS 26+, ordinary windows use `captureScreenshot`; full-screen windows use
 `captureSampleBuffer` to avoid error `-3811` on inactive Spaces. Older systems
@@ -304,6 +316,13 @@ running its UI helper in a setup-only login-item cleanup mode. The helper must
 confirm that registration is absent before the utility runs the app-scoped
 `tccutil reset All local.tiny-switcher` and removes the bundle. Cleanup failures
 preserve the installation; persistent lock inodes are never unlinked.
+
+Build-utility subprocesses use nonblocking stdout/stderr with a 1 MiB limit
+per stream and a two-minute deadline. Cancellation or timeout requests SIGTERM
+and waits up to two seconds for confirmed exit, without force-killing.
+Unconfirmed exit reports the owned PID and preserves temporary files and
+Keychains; wait for that process to exit before retrying. Keychain cleanup
+still runs after cancellation, with its own 30-second deadline.
 
 ## Development signing
 
@@ -359,6 +378,12 @@ build configuration as inputs. Unchanged bundles are not re-signed; the `app`
 target still verifies their signatures on every build. Swift configuration
 changes also invalidate its compiled output, and Rust checks use the selected
 Debug/Release profile.
+Rebuilds assemble a fresh staging bundle, sign and verify it, then atomically
+replace the output bundle. Removed helpers/resources cannot survive a rebuild,
+and a failed staging/signing operation preserves the previous output.
+Generated bundles, including `OUTPUT_ROOT`, must remain under the configured
+build directory; staging rejects symlinked paths. Use installation targets for
+destinations outside the build directory.
 
 ## CI signing and artifacts
 

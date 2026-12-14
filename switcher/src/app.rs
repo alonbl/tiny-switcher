@@ -146,8 +146,6 @@ impl App {
             // After unlock, loginwindow may remain frontmost until an app activates.
             self.awaiting_workspace_activation = false;
             self.resume_workspace()?;
-        } else {
-            self.synchronize()?;
         }
         let (front, focused) = if self.history.pending_focus().is_some() {
             self.history
@@ -166,7 +164,6 @@ impl App {
         };
         if let Some(pid) = front {
             self.history.observe_activation(pid, focused);
-            self.tracker.refresh(pid)?;
         }
         let mut entries = self.entries(mode, front);
         self.history
@@ -334,9 +331,8 @@ impl App {
         if Instant::now() < self.overlay_refresh {
             return Ok(());
         }
-        self.overlay_refresh = Instant::now() + Duration::from_millis(500);
         let (mode, scope, sticky) = (session.mode, session.scope_pid, session.sticky);
-        if sticky {
+        if sticky && !self.tracker.is_reconciling() {
             self.synchronize()?;
         }
         let mut entries = self.entries(mode, scope);
@@ -346,6 +342,7 @@ impl App {
         {
             self.ui.show(session)?;
         }
+        self.overlay_refresh = Instant::now() + Duration::from_millis(500);
         Ok(())
     }
 
@@ -738,6 +735,13 @@ pub fn run() -> Result<()> {
                 }
                 app.check_focus_transition()?;
                 if !app.awaiting_workspace_activation {
+                    let was_reconciling = app.tracker.is_reconciling();
+                    app.tracker.reconcile();
+                    if was_reconciling && !app.tracker.is_reconciling() {
+                        reconciliation = Instant::now();
+                        app.overlay_refresh = Instant::now() + Duration::from_millis(500);
+                        app.discover()?;
+                    }
                     for pid in refresh {
                         if let Err(error) = app.tracker.refresh(pid) {
                             eprintln!("tiny-switcher: refresh PID {pid}: {error:#}");
@@ -758,7 +762,9 @@ pub fn run() -> Result<()> {
                 }
                 app.request_favicons()?;
                 // Reconcile application lifecycle only, not a substitute for focus notifications.
-                if reconciliation.elapsed() >= Duration::from_secs(2) {
+                if !app.tracker.is_reconciling()
+                    && reconciliation.elapsed() >= Duration::from_secs(2)
+                {
                     let permissions = native::Permissions::read();
                     if last_permissions != Some(permissions) {
                         app.ui.permissions(permissions, false)?;

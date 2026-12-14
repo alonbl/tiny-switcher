@@ -13,6 +13,11 @@ extension SwitcherUI {
     defer { hide() }
     let deadline = ProcessInfo.processInfo.systemUptime + 15
     while cards.contains(where: { $0.preview.image == nil }) {
+      guard capture.allowed else {
+        throw UiError(
+          "Screen Recording permission is required for the tiny-switcher capture-test app; its grant is separate from the installed app."
+        )
+      }
       if let error = cards.compactMap(\.lastError).first { throw UiError(error) }
       guard ProcessInfo.processInfo.systemUptime < deadline else {
         throw UiError("Not every grid tile received a preview")

@@ -27,6 +27,7 @@ extension Message {
       #"{"command":"favicons","generation":1}"#,
       #"{"command":"favicons","generation":0,"icons":[]}"#,
       #"{"command":"faviconaccess"}"#,
+      #"{"command":"show","mode":"all_windows","generation":1,"selected":0,"entries":[{"pid":1,"window_id":1,"title":"A","app_name":"Test","minimized":false,"closed":false},{"pid":1,"window_id":1,"title":"B","app_name":"Test","minimized":false,"closed":false}]}"#,
     ] {
       var rejected = false
       do {

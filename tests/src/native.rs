@@ -3,6 +3,35 @@ use crate::model::{Entry, History, Mode, Session};
 use anyhow::bail;
 
 #[test]
+fn adopting_an_ax_element_requires_a_successfully_configured_timeout() {
+    let raw = unsafe { AXUIElementCreateApplication(std::process::id() as i32) };
+    assert!(!raw.is_null());
+    assert!(
+        Element::with_timeout(OwnedCf(raw.cast()), -1.0)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("set AX timeout")
+    );
+}
+
+#[test]
+fn slow_reconciliation_yields_and_resumes_without_repeating_windows() {
+    let keys: Vec<_> = (1..=3).map(|id| WindowKey { pid: 1, id }).collect();
+    let mut pending = keys.iter().copied().collect();
+    let mut checked = Vec::new();
+    for expected in 1..=3 {
+        reconcile_batch(&mut pending, Duration::from_millis(1), |key| {
+            checked.push(key);
+            std::thread::sleep(Duration::from_millis(5));
+        });
+        assert_eq!(checked.len(), expected);
+        assert_eq!(pending.len(), 3 - expected);
+    }
+    assert_eq!(checked, keys);
+}
+
+#[test]
 fn key_window_events_are_paired_and_do_not_click_window_content() {
     let key = WindowKey { pid: 1, id: 456 };
     let mut records = Vec::new();

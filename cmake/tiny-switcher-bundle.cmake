@@ -23,7 +23,18 @@ function(tiny_switcher_bundle)
 	if(NOT ARG_TARGET OR NOT ARG_BUNDLE OR NOT ARG_EXECUTABLE OR NOT ARG_INFO_PLIST OR ARG_UNPARSED_ARGUMENTS)
 		message(FATAL_ERROR "tiny_switcher_bundle requires TARGET, BUNDLE, EXECUTABLE and INFO_PLIST")
 	endif()
+	cmake_path(IS_PREFIX CMAKE_BINARY_DIR "${ARG_BUNDLE}" NORMALIZE inside_build)
+	if(NOT inside_build)
+		message(FATAL_ERROR "Generated bundles must stay inside the build directory")
+	endif()
 	set(executables "${ARG_BUNDLE}/Contents/MacOS")
+	get_filename_component(bundle_name "${ARG_BUNDLE}" NAME)
+	set(staged "${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}-stage/${bundle_name}")
+	set_property(
+		DIRECTORY
+		APPEND PROPERTY ADDITIONAL_CLEAN_FILES
+			"${staged}"
+	)
 	set(stamp "${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}.stamp")
 	set(
 		outputs
@@ -46,14 +57,12 @@ function(tiny_switcher_bundle)
 			signing_dependencies
 				"${SIGNING_DIRECTORY}/identity.p12"
 				"${SIGNING_DIRECTORY}/password"
-				tiny-switcher-tools-bin
-				"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
 		)
 		set(
 			signing_commands
 			COMMAND
 				"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
-					--sign-bundle "${SIGNING_DIRECTORY}" "${ARG_BUNDLE}" ${helper_names}
+					--sign-bundle "${SIGNING_DIRECTORY}" "${staged}" ${helper_names}
 		)
 	else()
 		set(signing_options)
@@ -69,14 +78,14 @@ function(tiny_switcher_bundle)
 				APPEND signing_commands
 				COMMAND
 					"${CODESIGN}"
-						--force ${signing_options} --sign "${SIGNING_IDENTITY}" "${executables}/${name}"
+						--force ${signing_options} --sign "${SIGNING_IDENTITY}" "${staged}/Contents/MacOS/${name}"
 			)
 		endforeach()
 		list(
 			APPEND signing_commands
 			COMMAND
 				"${CODESIGN}"
-					--force ${signing_options} --sign "${SIGNING_IDENTITY}" "${ARG_BUNDLE}"
+					--force ${signing_options} --sign "${SIGNING_IDENTITY}" "${staged}"
 		)
 	endif()
 	file(
@@ -91,23 +100,23 @@ function(tiny_switcher_bundle)
 			"${CMAKE_COMMAND}"
 				-E rm -f "${stamp}"
 		COMMAND
-			"${CMAKE_COMMAND}"
-				-E make_directory "${executables}"
-		COMMAND
-			"${CMAKE_COMMAND}"
-				-E copy_if_different "${ARG_EXECUTABLE}" ${ARG_HELPERS} "${executables}"
-		COMMAND
-			"${CMAKE_COMMAND}"
-				-E copy_if_different "${ARG_INFO_PLIST}" "${ARG_BUNDLE}/Contents/Info.plist"
+			"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
+				--prepare-bundle "${CMAKE_BINARY_DIR}" "${staged}"
+				"${ARG_EXECUTABLE}" "${ARG_INFO_PLIST}" ${ARG_HELPERS}
 		${signing_commands}
 		COMMAND
 			"${CODESIGN}"
-				--verify --deep --strict "${ARG_BUNDLE}"
+				--verify --deep --strict "${staged}"
+		COMMAND
+			"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
+				--publish-bundle "${CMAKE_BINARY_DIR}" "${staged}" "${ARG_BUNDLE}"
 		COMMAND
 			"${CMAKE_COMMAND}"
 				-E touch "${stamp}"
 		DEPENDS
 			${ARG_DEPENDENCIES}
+			tiny-switcher-tools-bin
+			"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
 			"${ARG_EXECUTABLE}"
 			${ARG_HELPERS}
 			"${ARG_INFO_PLIST}"

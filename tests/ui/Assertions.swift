@@ -126,6 +126,151 @@ extension WindowCard {
 }
 
 extension SwitcherUI {
+  func testResponseOutput() throws {
+    var output: [Data] = []
+    var fail = false
+    var settings: [URL] = []
+    let ui = SwitcherUI(
+      capture: FixtureCapture(),
+      openURL: {
+        settings.append($0)
+        return true
+      },
+      responseOutput: {
+        if fail { throw UiError("Fixture broken pipe") }
+        output.append($0)
+      })
+    let notification = Notification(name: NSApplication.didFinishLaunchingNotification)
+    ui.applicationDidFinishLaunching(notification)
+    ui.applicationDidFinishLaunching(notification)
+    guard output == [Data("READY\n".utf8)] else {
+      throw UiError("Readiness bypassed the shared output or was sent twice")
+    }
+    guard let menu = ui.status.menu else { throw UiError("Menu missing") }
+    for (title, expected) in [
+      ("Accessibility settings...", "REQUEST_ACCESSIBILITY\n"),
+      ("Input Monitoring settings...", "REQUEST_INPUT_MONITORING\n"),
+      ("Safari favicons: Full Disk Access...", "REQUEST_FAVICON_ACCESS\n"),
+    ] {
+      guard let item = menu.item(withTitle: title) else { throw UiError("Missing permission menu") }
+      item.isHidden = false
+      menu.performActionForItem(at: menu.index(of: item))
+      guard output.last == Data(expected.utf8) else {
+        throw UiError("Permission request bypassed shared output")
+      }
+      fail = true
+      let count = output.count
+      let opened = settings.count
+      menu.performActionForItem(at: menu.index(of: item))
+      guard output.count == count, settings.count == opened,
+        ui.notice.toolTip?.contains("Fixture broken pipe") == true
+      else { throw UiError("Failed permission output was presented as success") }
+      fail = false
+    }
+    guard ui.send(.quit), output.last == Data("QUIT\n".utf8) else {
+      throw UiError("Quit response did not use shared output")
+    }
+    let broken = SwitcherUI(
+      capture: FixtureCapture(), responseOutput: { _ in throw UiError("Fixture broken pipe") })
+    broken.applicationDidFinishLaunching(notification)
+    guard broken.notice.toolTip?.contains("Fixture broken pipe") == true else {
+      throw UiError("Failed readiness write was not reported")
+    }
+    let pipe = Pipe()
+    try pipe.fileHandleForReading.close()
+    let closed = SwitcherUI(
+      capture: FixtureCapture(),
+      responseOutput: { try pipe.fileHandleForWriting.write(contentsOf: $0) })
+    guard !closed.send(.quit), closed.notice.toolTip?.contains("Cannot send UI response") == true
+    else { throw UiError("Broken output pipe was not surfaced") }
+    try pipe.fileHandleForWriting.close()
+  }
+
+  func testIncrementalCards() async throws {
+    let fixture = FixtureCapture()
+    var output: [Data] = []
+    let ui = SwitcherUI(capture: fixture, responseOutput: { output.append($0) })
+    defer { ui.hide() }
+    let entries = (1...3).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    ui.sessionGeneration = 1
+    ui.render(mode: .allWindows, entries: Array(entries.prefix(2)), selected: 0)
+    let first = ui.cards[0]
+    let second = ui.cards[1]
+    let image = try await fixture.image(pid: getpid(), id: 1, fullscreen: nil)
+    first.preview.image = NSImage(cgImage: image, size: .zero)
+    first.showFavicon(image)
+    let preview = first.preview.image
+    let icon = first.icon.image
+    let clears = fixture.clears
+    let renamed = Entry(
+      pid: getpid(), windowID: 1, title: "Renamed", appName: "Test",
+      minimized: true, closed: false, fullscreen: nil)
+    ui.render(mode: .allWindows, entries: [entries[1], renamed, entries[2]], selected: 1)
+    guard ui.cards[0] === second, ui.cards[1] === first,
+      first.preview.image === preview, first.icon.image === icon, !first.safariBadge.isHidden,
+      first.title.stringValue == "Test: Renamed", first.stateBadge.toolTip == "Minimized",
+      fixture.clears == clears
+    else { throw UiError("Metadata updates or insertion discarded retained cards and images") }
+    ui.visible = true
+    first.closeButton.performClick(nil)
+    guard output.count == 1 else { throw UiError("Updated card lost its mouse action") }
+    fixture.paused = true
+    ui.selectedIndex = 1
+    ui.requestPreviews()
+    let deadline = ProcessInfo.processInfo.systemUptime + 3
+    while ui.inFlight == nil {
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        throw UiError("Capture did not start")
+      }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    guard ui.inFlight === first else { throw UiError("Selected updated card was not captured") }
+    ui.render(mode: .allWindows, entries: [entries[1], entries[0], entries[2]], selected: 1)
+    fixture.paused = false
+    while ui.capturing {
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        throw UiError("Metadata-retired capture did not finish")
+      }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    guard first.preview.image === preview, first.stateBadge.isHidden else {
+      throw UiError("A pre-update capture replaced the retained preview or left a stale badge")
+    }
+    fixture.paused = true
+    ui.requestPreviews()
+    while ui.inFlight == nil {
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        throw UiError("Updated card did not retry capture")
+      }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    ui.render(mode: .allWindows, entries: [entries[1], entries[2]], selected: 0)
+    first.closeButton.performClick(nil)
+    guard output.count == 1, first.preview.image == nil, first.icon.image === first.appIcon else {
+      throw UiError("Retired card retained images or emitted an action")
+    }
+    fixture.paused = false
+    while ui.capturing {
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        throw UiError("Retired capture did not finish")
+      }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    guard first.preview.image == nil, ui.cards[0] === second else {
+      throw UiError("Retired capture repopulated a removed card")
+    }
+    ui.render(mode: .allWindows, entries: entries, selected: 0)
+    guard ui.cards[0] !== first, ui.cards[1] === second else {
+      throw UiError("Reinserted window reused a retired card")
+    }
+    first.closeButton.performClick(nil)
+    guard output.count == 1 else { throw UiError("Retired identity selected its replacement") }
+  }
+
   func testProjectPage() throws {
     var opened: [URL] = []
     var succeeds = true
@@ -215,7 +360,7 @@ extension SwitcherUI {
   func testLayout() throws {
     let entries = (0..<40).map {
       Entry(
-        pid: getpid(), windowID: nil, title: "Window \($0) - Test", appName: "Test",
+        pid: getpid(), windowID: UInt32($0 + 1), title: "Window \($0) - Test", appName: "Test",
         minimized: false, closed: false, fullscreen: nil)
     }
     render(mode: .appWindows, entries: entries, selected: 39)
@@ -324,7 +469,7 @@ extension SwitcherUI {
       pid: getpid(), windowID: nil, title: "Closed app", appName: "Test",
       minimized: false, closed: true, fullscreen: nil)
     let unresolved = Entry(
-      pid: getpid(), windowID: nil, title: "Unresolved app", appName: "Test",
+      pid: getpid() + 1, windowID: nil, title: "Unresolved app", appName: "Test",
       minimized: false, closed: false, fullscreen: nil)
     fixture.failIDs = [1]
     let requestCount = fixture.requests.count
@@ -341,6 +486,7 @@ extension SwitcherUI {
       throw UiError(
         "Closed, unresolved and failed previews were not distinguished inside the preview")
     }
+    ui.show(mode: .allWindows, entries: [closed, unresolved], selected: 0)
     fixture.failIDs = []
     ui.show(mode: .allWindows, entries: [entries[0], unresolved], selected: 0)
     try await waitUntil { !ui.capturing }
@@ -498,7 +644,7 @@ extension SwitcherUI {
 
   func testMouseActions() throws {
     var output: [Data] = []
-    let ui = SwitcherUI(capture: FixtureCapture(), actionOutput: { output.append($0) })
+    let ui = SwitcherUI(capture: FixtureCapture(), responseOutput: { output.append($0) })
     let entry = Entry(
       pid: getpid(), windowID: 42, title: "Fixture", appName: "Test", minimized: false,
       closed: false, fullscreen: nil)

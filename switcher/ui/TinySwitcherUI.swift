@@ -44,7 +44,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var readinessSent = false
   var sessionGeneration: UInt64 = 0
   private var renderedSessionGeneration: UInt64 = 0
-  let actionOutput: (Data) throws -> Void
+  let responseOutput: (Data) throws -> Void
   private let faviconImages = FaviconImages()
   private var faviconResults: [Favicon] = []
 
@@ -53,7 +53,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     loginItem: any LoginItemManaging = LoginItem(),
     pasteboard: NSPasteboard = .general,
     openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
-    actionOutput: @escaping (Data) throws -> Void = {
+    responseOutput: @escaping (Data) throws -> Void = {
       try FileHandle.standardOutput.write(contentsOf: $0)
     }
   ) {
@@ -61,7 +61,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     self.loginItem = loginItem
     self.pasteboard = pasteboard
     self.openURL = openURL
-    self.actionOutput = actionOutput
+    self.responseOutput = responseOutput
     panel = OverlayPanel(
       contentRect: NSRect(x: 0, y: 0, width: 820, height: 470),
       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -223,8 +223,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     if !readinessSent {
-      FileHandle.standardOutput.write(Data("READY\n".utf8))
-      readinessSent = true
+      readinessSent = send(.ready)
     }
   }
 
@@ -248,17 +247,17 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @objc private func openAccessibility() {
-    FileHandle.standardOutput.write(Data("REQUEST_ACCESSIBILITY\n".utf8))
+    guard send(.requestAccessibility) else { return }
     openPrivacy("Privacy_Accessibility")
   }
 
   @objc private func openInputMonitoring() {
-    FileHandle.standardOutput.write(Data("REQUEST_INPUT_MONITORING\n".utf8))
+    guard send(.requestInputMonitoring) else { return }
     openPrivacy("Privacy_ListenEvent")
   }
 
   @objc private func openFaviconAccess() {
-    FileHandle.standardOutput.write(Data("REQUEST_FAVICON_ACCESS\n".utf8))
+    guard send(.requestFaviconAccess) else { return }
     showNotice("Checking Safari favicon cache access...")
   }
 
@@ -273,7 +272,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @objc private func quit() {
-    FileHandle.standardOutput.write(Data("QUIT\n".utf8))
+    send(.quit)
     NSApplication.shared.terminate(nil)
   }
 
@@ -316,18 +315,25 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
   }
 
-  private func sendMouseAction(_ command: MouseCommand, entry: Entry, generation: UInt64) {
-    guard visible, generation == sessionGeneration, cards.contains(where: { $0.entry == entry })
-    else { return }
+  @discardableResult
+  func send(_ response: UiResponse) -> Bool {
     do {
-      var data = try JSONEncoder().encode(
-        MouseAction(
-          command: command, generation: generation, pid: entry.pid, windowID: entry.windowID))
-      data.append(10)
-      try actionOutput(data)
+      try responseOutput(response.encoded())
+      return true
     } catch {
-      showNotice("Cannot send mouse action: \(error)")
+      showNotice("Cannot send UI response: \(error)")
+      return false
     }
+  }
+
+  private func sendMouseAction(_ command: MouseCommand, card: WindowCard, generation: UInt64) {
+    guard visible, generation == sessionGeneration, cards.contains(where: { $0 === card })
+    else { return }
+    send(
+      .mouse(
+        MouseAction(
+          command: command, generation: generation, pid: card.entry.pid,
+          windowID: card.entry.windowID)))
   }
 
   private func layoutPanel() {
@@ -348,30 +354,44 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     if renderedSessionGeneration != sessionGeneration { faviconResults.removeAll() }
     layoutPanel()
     panelMessage.isHidden = true
-    if cards.map(\.entry) != entries || self.mode != mode
-      || renderedSessionGeneration != sessionGeneration
-    {
+    if self.mode != mode || renderedSessionGeneration != sessionGeneration {
       generation &+= 1
       pending.removeAll()
       capture.clear()
       for card in cards {
+        card.clearPreview()
         card.clearFavicon()
         card.removeFromSuperview()
       }
-      let token = sessionGeneration
-      cards = entries.map { entry in
+      cards.removeAll()
+    }
+    var previous = Dictionary(uniqueKeysWithValues: cards.map { ($0.entry.identity, $0) })
+    let token = sessionGeneration
+    cards = entries.map { entry in
+      if let card = previous.removeValue(forKey: entry.identity) {
+        card.update(entry)
+        return card
+      } else {
         let card = WindowCard(entry: entry)
-        card.onSelect = { [weak self] in
-          self?.sendMouseAction(.select, entry: entry, generation: token)
+        card.onSelect = { [weak self, weak card] in
+          guard let card else { return }
+          self?.sendMouseAction(.select, card: card, generation: token)
         }
-        card.onClose = { [weak self] in
-          self?.sendMouseAction(.close, entry: entry, generation: token)
+        card.onClose = { [weak self, weak card] in
+          guard let card else { return }
+          self?.sendMouseAction(.close, card: card, generation: token)
         }
+        rows.addSubview(card)
         return card
       }
-      for card in cards { rows.addSubview(card) }
-      applyFavicons()
     }
+    for card in previous.values {
+      card.clearPreview()
+      card.clearFavicon()
+      card.removeFromSuperview()
+    }
+    pending.removeAll { candidate in !cards.contains(where: { $0 === candidate }) }
+    applyFavicons()
     renderedSessionGeneration = sessionGeneration
     self.mode = mode
     selectedIndex = selected
@@ -450,6 +470,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let card = pending.removeFirst()
         guard visible, let id = card.entry.windowID else { continue }
         let token = generation
+        let revision = card.previewRevision
         inFlight = card
         defer { inFlight = nil }
         card.lastAttempt = ProcessInfo.processInfo.systemUptime
@@ -459,13 +480,17 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do {
           let image = try await capture.image(
             pid: card.entry.pid, id: id, fullscreen: card.entry.fullscreen)
-          guard visible, generation == token, scroll.documentVisibleRect.intersects(card.frame)
+          guard visible, generation == token, card.previewRevision == revision,
+            cards.contains(where: { $0 === card }),
+            scroll.documentVisibleRect.intersects(card.frame)
           else { continue }
           card.preview.image = NSImage(cgImage: image, size: .zero)
           card.lastError = nil
           card.status(nil)
         } catch {
-          guard visible, generation == token, scroll.documentVisibleRect.intersects(card.frame)
+          guard visible, generation == token, card.previewRevision == revision,
+            cards.contains(where: { $0 === card }),
+            scroll.documentVisibleRect.intersects(card.frame)
           else { continue }
           let message = "Preview unavailable: \(error)"
           if card.lastError != message { log("Capture \(card.entry.pid)/\(id): \(error)") }

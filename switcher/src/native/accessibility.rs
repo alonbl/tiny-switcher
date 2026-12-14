@@ -23,10 +23,26 @@ impl Drop for OwnedCf {
     }
 }
 
-pub(super) struct Element(pub(super) OwnedCf);
+pub(super) struct Element(OwnedCf);
 
 impl Element {
-    pub(super) fn remote(pid: i32, id: u64) -> Option<Self> {
+    pub(super) fn new(value: OwnedCf) -> Result<Self> {
+        Self::with_timeout(value, 0.2)
+    }
+
+    pub(super) fn with_timeout(value: OwnedCf, seconds: f32) -> Result<Self> {
+        ensure!(
+            !value.0.is_null() && unsafe { CFGetTypeID(value.0) == AXUIElementGetTypeID() },
+            "Expected an Accessibility element"
+        );
+        ax_result(
+            unsafe { AXUIElementSetMessagingTimeout(value.0.cast_mut().cast(), seconds) },
+            "set AX timeout",
+        )?;
+        Ok(Self(value))
+    }
+
+    pub(super) fn remote(pid: i32, id: u64, timeout: f32) -> Result<Option<Self>> {
         // Private AX remote-token layout for cross-Space lookup.
         let mut token = [0u8; 20];
         token[..4].copy_from_slice(&pid.to_le_bytes());
@@ -34,18 +50,15 @@ impl Element {
         token[12..].copy_from_slice(&id.to_le_bytes());
         let data = CFData::from_buffer(&token);
         let raw = unsafe { _AXUIElementCreateWithRemoteToken(data.as_concrete_TypeRef()) };
-        (!raw.is_null()).then(|| Self(OwnedCf(raw.cast())))
+        (!raw.is_null())
+            .then(|| Self::with_timeout(OwnedCf(raw.cast()), timeout))
+            .transpose()
     }
 
     pub(super) fn application(pid: i32) -> Result<Self> {
         let raw = unsafe { AXUIElementCreateApplication(pid) };
         ensure!(!raw.is_null(), "Cannot create AX application for PID {pid}");
-        let element = Self(OwnedCf(raw.cast()));
-        ax_result(
-            unsafe { AXUIElementSetMessagingTimeout(raw, 0.2) },
-            "set AX timeout",
-        )?;
-        Ok(element)
+        Self::new(OwnedCf(raw.cast()))
     }
 
     pub(super) fn is_live_window(&self) -> Result<bool> {
@@ -120,7 +133,7 @@ impl Element {
                     !raw.is_null() && unsafe { CFGetTypeID(raw) == AXUIElementGetTypeID() },
                     "AXChildren contains a non-element"
                 );
-                children.push(Self(OwnedCf(unsafe { CFRetain(raw) })));
+                children.push(Self::new(OwnedCf(unsafe { CFRetain(raw) }))?);
             }
             Ok(PageNode::Children(children))
         })

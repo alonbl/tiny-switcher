@@ -1,3 +1,4 @@
+mod bundling;
 mod command;
 mod installation;
 mod signing;
@@ -18,10 +19,24 @@ pub fn run() -> anyhow::Result<()> {
             installation::install(source.as_ref(), prefix.as_ref())
         }
         [flag, prefix] if flag == "--uninstall-bundle" => installation::uninstall(prefix.as_ref()),
+        [flag, root, bundle, executable, plist, helpers @ ..] if flag == "--prepare-bundle" => {
+            bundling::prepare(
+                root.as_ref(),
+                bundle.as_ref(),
+                executable.as_ref(),
+                plist.as_ref(),
+                helpers,
+            )
+        }
+        [flag, root, staged, destination] if flag == "--publish-bundle" => {
+            bundling::publish(root.as_ref(), staged.as_ref(), destination.as_ref())
+        }
         _ => Err(anyhow::anyhow!(
             "Expected --create-signing-p12 <directory>, \
              --sign-bundle <directory> <bundle> [helper-name ...], \
-             --install-bundle <source> <prefix>, or --uninstall-bundle <prefix>"
+             --install-bundle <source> <prefix>, --uninstall-bundle <prefix>, \
+             --prepare-bundle <build-root> <staged.app> <executable> <plist> [helper ...], or \
+             --publish-bundle <build-root> <staged.app> <destination.app>"
         )),
     }
 }

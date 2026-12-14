@@ -1,6 +1,11 @@
 import Foundation
 
 struct Entry: Decodable, Sendable, Equatable {
+  struct Identity: Hashable, Sendable {
+    let pid: Int32
+    let windowID: UInt32?
+  }
+
   let pid: Int32
   let windowID: UInt32?
   let title: String
@@ -8,6 +13,8 @@ struct Entry: Decodable, Sendable, Equatable {
   let minimized: Bool
   let closed: Bool
   let fullscreen: Bool?
+
+  var identity: Identity { Identity(pid: pid, windowID: windowID) }
 
   enum CodingKeys: String, CodingKey {
     case pid, title, minimized, closed, fullscreen
@@ -74,6 +81,7 @@ enum Message: Decodable, Sendable {
     case .show(_, let selected, let entries, let generation):
       guard generation > 0,
         entries.indices.contains(selected) || (entries.isEmpty && selected == 0),
+        Set(entries.map(\.identity)).count == entries.count,
         entries.allSatisfy({
           $0.pid > 0 && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (!$0.closed || $0.windowID == nil)
@@ -114,6 +122,27 @@ struct MouseAction: Encodable {
   enum CodingKeys: String, CodingKey {
     case command, generation, pid
     case windowID = "window_id"
+  }
+}
+
+enum UiResponse {
+  case ready, requestAccessibility, requestInputMonitoring, requestFaviconAccess, quit
+  case loginItemUnregistered
+  case mouse(MouseAction)
+
+  func encoded() throws -> Data {
+    var data: Data
+    switch self {
+    case .ready: data = Data("READY".utf8)
+    case .requestAccessibility: data = Data("REQUEST_ACCESSIBILITY".utf8)
+    case .requestInputMonitoring: data = Data("REQUEST_INPUT_MONITORING".utf8)
+    case .requestFaviconAccess: data = Data("REQUEST_FAVICON_ACCESS".utf8)
+    case .quit: data = Data("QUIT".utf8)
+    case .loginItemUnregistered: data = Data("LOGIN_ITEM_UNREGISTERED".utf8)
+    case .mouse(let action): data = try JSONEncoder().encode(action)
+    }
+    data.append(10)
+    return data
   }
 }
 

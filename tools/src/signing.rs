@@ -116,6 +116,8 @@ impl Material {
     }
 
     fn clean(&self) -> Result<()> {
+        crate::command::ensure_children_stopped()
+            .with_context(|| format!("Preserving {}", self.directory.display()))?;
         let mut errors = Vec::new();
         for name in [
             "identity.key",
@@ -337,19 +339,16 @@ impl TemporaryKeychain {
     }
 
     fn clean(&mut self) -> Result<()> {
+        crate::command::ensure_children_stopped()
+            .with_context(|| format!("Preserving {}", self.path.display()))?;
         if self.active && self.path.try_exists()? {
             // Cleanup must still run after a termination signal.
-            let output = Command::new(SECURITY)
-                .arg("delete-keychain")
-                .arg(&self.path)
-                .output()
-                .context("Cannot delete the temporary signing Keychain")?;
-            ensure!(
-                output.status.success(),
-                "Cannot delete temporary signing Keychain {}: {}",
-                self.path.display(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+            crate::command::checked_cleanup(
+                Command::new(SECURITY)
+                    .arg("delete-keychain")
+                    .arg(&self.path),
+            )
+            .context("Cannot delete the temporary signing Keychain")?;
         }
         self.active = false;
         Ok(())

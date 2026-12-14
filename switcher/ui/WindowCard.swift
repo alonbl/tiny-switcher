@@ -8,7 +8,8 @@ final class CloseButton: NSButton {
 @MainActor
 final class WindowCard: NSView {
   static let iconSide: CGFloat = 48
-  let entry: Entry
+  private(set) var entry: Entry
+  private(set) var previewRevision: UInt64 = 0
   let preview = NSImageView()
   let previewMessage = NSTextField(wrappingLabelWithString: "")
   let closedSymbol = NSImageView()
@@ -52,29 +53,14 @@ final class WindowCard: NSView {
     closedSymbol.image = NSImage(
       systemSymbolName: "xmark.rectangle", accessibilityDescription: "Closed")
     closedSymbol.contentTintColor = .secondaryLabelColor
-    closedSymbol.isHidden = !entry.closed
-    stateBadge.isHidden = true
-    if entry.windowID != nil,
-      let state = entry.minimized ? "Minimized" : entry.fullscreen == true ? "Full-screen" : nil
-    {
-      stateBadge.image = NSImage(
-        systemSymbolName: entry.minimized
-          ? "minus.rectangle" : "arrow.up.left.and.arrow.down.right",
-        accessibilityDescription: state)
-      stateBadge.contentTintColor = .labelColor
-      stateBadge.imageScaling = .scaleProportionallyDown
-      stateBadge.toolTip = state
-      stateBadge.setAccessibilityLabel(state)
-      stateBadge.wantsLayer = true
-      stateBadge.layer?.backgroundColor =
-        NSColor.windowBackgroundColor.withAlphaComponent(0.9).cgColor
-      stateBadge.layer?.cornerRadius = 4
-      stateBadge.isHidden = false
-    }
-    title.stringValue = entry.windowID == nil ? entry.title : "\(entry.appName): \(entry.title)"
+    stateBadge.contentTintColor = .labelColor
+    stateBadge.imageScaling = .scaleProportionallyDown
+    stateBadge.wantsLayer = true
+    stateBadge.layer?.backgroundColor =
+      NSColor.windowBackgroundColor.withAlphaComponent(0.9).cgColor
+    stateBadge.layer?.cornerRadius = 4
     title.maximumNumberOfLines = 3
     title.font = .systemFont(ofSize: 12, weight: .medium)
-    title.toolTip = title.stringValue
     previewMessage.font = .systemFont(ofSize: 11, weight: .medium)
     previewMessage.textColor = .secondaryLabelColor
     previewMessage.alignment = .center
@@ -96,13 +82,43 @@ final class WindowCard: NSView {
       systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")
     closeButton.contentTintColor = .systemRed
     closeButton.isBordered = false
-    closeButton.toolTip = entry.windowID == nil ? "Quit \(entry.appName)" : "Close window"
-    closeButton.setAccessibilityLabel(closeButton.toolTip)
     closeButton.target = self
     closeButton.action = #selector(closeClicked)
     closeButton.sendAction(on: .leftMouseDown)
     addSubview(closeButton)
+    update(entry)
     clearPreview()
+  }
+
+  func update(_ entry: Entry) {
+    precondition(self.entry.identity == entry.identity)
+    if self.entry != entry {
+      previewRevision &+= 1
+      lastAttempt = nil
+    }
+    self.entry = entry
+    closedSymbol.isHidden = !entry.closed
+    let state =
+      entry.windowID == nil
+      ? nil
+      : entry.minimized
+        ? "Minimized"
+        : entry.fullscreen == true ? "Full-screen" : nil
+    stateBadge.isHidden = state == nil
+    stateBadge.toolTip = state
+    stateBadge.setAccessibilityLabel(state)
+    stateBadge.image = state.flatMap {
+      NSImage(
+        systemSymbolName: entry.minimized
+          ? "minus.rectangle" : "arrow.up.left.and.arrow.down.right",
+        accessibilityDescription: $0)
+    }
+    title.stringValue = entry.windowID == nil ? entry.title : "\(entry.appName): \(entry.title)"
+    title.toolTip = title.stringValue
+    closeButton.toolTip = entry.windowID == nil ? "Quit \(entry.appName)" : "Close window"
+    closeButton.setAccessibilityLabel(closeButton.toolTip)
+    if entry.windowID == nil { clearPreview() }
+    needsLayout = true
   }
 
   required init?(coder: NSCoder) { fatalError("WindowCard is created programmatically") }
@@ -205,6 +221,7 @@ final class WindowCard: NSView {
   }
 
   func clearPreview() {
+    previewRevision &+= 1
     preview.image = nil
     lastAttempt = nil
     lastError = nil
