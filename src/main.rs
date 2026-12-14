@@ -2,23 +2,17 @@ mod discovery;
 mod favicons;
 mod hotkeys;
 mod input;
-mod installation;
 mod model;
 mod native;
-mod signing;
 mod ui;
 
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::process::{Command, Output};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use input::Action;
 use model::{Entry, History, Mode, Session, WindowKey};
 
@@ -31,7 +25,7 @@ const BUILD: &str = env!(
     "Build through CMake to set the build number"
 );
 
-pub static STOP: AtomicBool = AtomicBool::new(false);
+pub use tiny_switcher::lifecycle::{STOP, install_signal_handlers, state_lock};
 static EVENTS: OnceLock<SyncSender<Event>> = OnceLock::new();
 
 pub enum Event {
@@ -67,64 +61,6 @@ pub fn emit(event: Event) {
         eprintln!("tiny-switcher: native event queue full or closed; stopping");
         STOP.store(true, Ordering::Relaxed);
     }
-}
-
-extern "C" fn stop(_: i32) {
-    STOP.store(true, Ordering::Relaxed);
-}
-
-fn install_signal_handlers() -> Result<()> {
-    for signal in [libc::SIGINT, libc::SIGTERM] {
-        ensure!(
-            unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) }
-                != libc::SIG_ERR,
-            "Cannot install signal handler for {signal}: {}",
-            std::io::Error::last_os_error()
-        );
-    }
-    Ok(())
-}
-
-fn checked_command(command: &mut Command) -> Result<Output> {
-    ensure!(!STOP.load(Ordering::Relaxed), "Operation interrupted");
-    let program = command.get_program().to_string_lossy().into_owned();
-    let output = command
-        .output()
-        .with_context(|| format!("Cannot execute {program}"))?;
-    ensure!(
-        output.status.success(),
-        "{program} failed ({}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    ensure!(!STOP.load(Ordering::Relaxed), "Operation interrupted");
-    Ok(output)
-}
-
-fn state_lock(name: &str) -> Result<File> {
-    let home = std::env::var_os("HOME").context("HOME is missing")?;
-    let directory =
-        std::path::PathBuf::from(home).join("Library/Application Support/tiny-switcher");
-    std::fs::create_dir_all(&directory)?;
-    let path = directory.join(name);
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&path)?;
-    ensure!(
-        file.metadata()?.uid() == unsafe { libc::getuid() },
-        "State lock has a different owner"
-    );
-    ensure!(
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-        "{name} is already locked or unavailable"
-    );
-    // Never unlink a held lock: another process could otherwise lock a new inode.
-    Ok(file)
 }
 
 struct App {
@@ -853,26 +789,8 @@ fn main() {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match arguments.as_slice() {
         [flag] if flag == "--guard-hotkeys" => hotkeys::guard_native_shortcuts(),
-        [flag, directory] if flag == "--create-signing-p12" => {
-            signing::create_p12(directory.as_ref())
-        }
-        [flag, directory, bundle] if flag == "--sign-bundle" => {
-            signing::sign_bundle(directory.as_ref(), bundle.as_ref())
-        }
-        [flag, source, prefix] if flag == "--install-bundle" => {
-            installation::install(source.as_ref(), prefix.as_ref())
-        }
-        [flag, prefix] if flag == "--uninstall-bundle" => installation::uninstall(prefix.as_ref()),
-        [] => match std::env::var_os("TINY_SWITCHER_CAPTURE_TEST") {
-            Some(value) if value == "1" => ui::capture_fixture(),
-            Some(_) => Err(anyhow::anyhow!("Invalid capture fixture launch value")),
-            None => run(),
-        },
-        _ => Err(anyhow::anyhow!(
-            "Expected no arguments, --guard-hotkeys, --create-signing-p12 <directory>, \
-             --sign-bundle <directory> <bundle>, --install-bundle <source> <prefix>, \
-             or --uninstall-bundle <prefix>"
-        )),
+        [] => run(),
+        _ => Err(anyhow::anyhow!("Expected no arguments or --guard-hotkeys")),
     };
     if let Err(error) = result {
         eprintln!("tiny-switcher: {error:#}");

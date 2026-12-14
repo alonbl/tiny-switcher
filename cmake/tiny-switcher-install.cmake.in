@@ -1,6 +1,6 @@
 execute_process(
 	COMMAND
-		"@CARGO_BINARY_DIRECTORY@/tiny-switcher"
+		"@CARGO_BINARY_DIRECTORY@/tiny-switcher-tools"
 			--install-bundle
 			"@bundle@"
 			"$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}"

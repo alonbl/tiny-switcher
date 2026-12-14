@@ -4,6 +4,10 @@ publish = false
 edition = "2024"
 license = "BSD-3-Clause"
 
+[workspace]
+members = ["tools"]
+resolver = "3"
+
 [lints.rust]
 # objc 0.2 expands this legacy cfg in the destination crate.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }

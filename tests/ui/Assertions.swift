@@ -1,0 +1,548 @@
+import AppKit
+import CoreGraphics
+import CoreMedia
+import Foundation
+import ImageIO
+import ScreenCaptureKit
+import ServiceManagement
+import VideoToolbox
+
+extension FaviconImages {
+  static func testRepresentations() throws {
+    let data = NSMutableData()
+    guard
+      let destination = CGImageDestinationCreateWithData(data, "public.tiff" as CFString, 2, nil)
+    else { throw UiError("Cannot create multi-resolution favicon fixture") }
+    for side in [16, 64] {
+      guard
+        let context = CGContext(
+          data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+          space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+        let image = context.makeImage()
+      else { throw UiError("Cannot create favicon representation") }
+      CGImageDestinationAddImage(destination, image, nil)
+    }
+    guard CGImageDestinationFinalize(destination) else {
+      throw UiError("Cannot encode multi-resolution favicon fixture")
+    }
+    let decoded = try decode(data as Data)
+    guard decoded.width == 64, decoded.height == 64 else {
+      throw UiError("Favicon decoder did not select the highest-resolution image")
+    }
+  }
+}
+
+extension WindowCard {
+  func testFavicon(_ image: CGImage) throws {
+    frame = NSRect(x: 0, y: 0, width: 200, height: 180)
+    showFavicon(image)
+    guard !safariBadge.isHidden, icon.image !== appIcon else {
+      throw UiError("Favicon did not replace the icon with a Safari badge")
+    }
+    for crop in [
+      CGRect(x: 0, y: 0, width: image.width, height: max(1, image.height / 2)),
+      CGRect(x: 0, y: 0, width: max(1, image.width / 2), height: image.height),
+    ] {
+      guard let nonSquare = image.cropping(to: crop) else {
+        throw UiError("Cannot create non-square favicon fixture")
+      }
+      showFavicon(nonSquare)
+      layoutSubtreeIfNeeded()
+      guard let size = icon.image?.size,
+        abs(size.width / size.height - CGFloat(nonSquare.width) / CGFloat(nonSquare.height))
+          < 0.001,
+        max(size.width, size.height) < Self.iconSide,
+        size.width <= CGFloat(nonSquare.width), size.height <= CGFloat(nonSquare.height),
+        safariBadge.frame.width <= min(size.width, size.height) / 2,
+        icon.imageScaling == .scaleProportionallyDown
+      else { throw UiError("Favicon was stretched or lost its inset") }
+    }
+    favicon(
+      Favicon(pid: entry.pid, windowID: 42, path: nil, status: "No cached favicon"),
+      images: FaviconImages())
+    guard safariBadge.isHidden, icon.image === appIcon, icon.toolTip == "No cached favicon",
+      icon.imageScaling == .scaleProportionallyUpOrDown
+    else {
+      throw UiError("Missing favicon left a stale page icon")
+    }
+  }
+
+  func testIconOverlayLayout() throws {
+    guard preview.frame.intersects(iconBacking.frame), icon.frame.contains(iconBacking.frame),
+      bounds.contains(safariBadge.frame), icon.frame.intersects(safariBadge.frame),
+      icon.frame.midX > preview.frame.midX, icon.frame.minY < preview.frame.minY,
+      bounds.contains(iconBacking.frame), icon.frame.maxX > preview.frame.maxX,
+      iconBacking.frame.maxX > preview.frame.maxX, iconBacking.frame.minY < preview.frame.minY,
+      abs((icon.frame.maxX - preview.frame.maxX) - (preview.frame.minY - icon.frame.minY)) < 0.001,
+      title.frame.minX == preview.frame.minX, title.frame.width == bounds.width - 20,
+      preview.frame.contains(closeButton.frame),
+      preview.frame.contains(previewMessage.frame), !previewMessage.frame.intersects(title.frame),
+      title.frame.maxY < min(iconBacking.frame.minY, safariBadge.frame.minY),
+      subviews.first === preview
+    else {
+      throw UiError("Icon overlay obscures the title or does not straddle the bottom-right edge")
+    }
+    let iconPoint = convert(NSPoint(x: icon.frame.midX, y: icon.frame.midY), to: superview)
+    guard hitTest(iconPoint) === self else {
+      throw UiError("Overlaid icon does not select its window card")
+    }
+  }
+
+  static func testWindowStates() throws {
+    let states: [(Bool, Bool?, String?)] = [
+      (false, nil, nil), (false, false, nil),
+      (true, false, "Minimized"), (false, true, "Full-screen"), (true, true, "Minimized"),
+    ]
+    for (minimized, fullscreen, expected) in states {
+      let entry = Entry(
+        pid: getpid(), windowID: 42, title: "Fixture", appName: "Test",
+        minimized: minimized, closed: false, fullscreen: fullscreen)
+      let card = WindowCard(entry: entry)
+      card.frame = NSRect(x: 0, y: 0, width: 200, height: 180)
+      card.layoutSubtreeIfNeeded()
+      guard card.stateBadge.isHidden == (expected == nil), card.stateBadge.toolTip == expected
+      else {
+        throw UiError("Window state badge does not reflect the reported state")
+      }
+      if expected != nil {
+        guard card.stateBadge.image != nil, card.preview.frame.contains(card.stateBadge.frame),
+          card.stateBadge.frame.maxX < card.preview.frame.midX,
+          card.stateBadge.frame.maxY < card.preview.frame.midY,
+          !card.stateBadge.frame.intersects(card.previewMessage.frame)
+        else {
+          throw UiError("Window state badge is not clearly placed at the preview's bottom-left")
+        }
+      }
+    }
+    let closed = WindowCard(
+      entry: Entry(
+        pid: getpid(), windowID: nil, title: "Closed", appName: "Test",
+        minimized: false, closed: true, fullscreen: nil))
+    guard !closed.closedSymbol.isHidden, closed.closedSymbol.image != nil,
+      closed.previewMessage.stringValue == "[Closed]", closed.stateBadge.isHidden
+    else { throw UiError("Windowless app did not display a neutral closed marker") }
+  }
+}
+
+extension SwitcherUI {
+  func testProjectPage() throws {
+    var opened: [URL] = []
+    var succeeds = true
+    let ui = SwitcherUI(
+      capture: FixtureCapture(),
+      openURL: { url in
+        opened.append(url)
+        return succeeds
+      })
+    guard let menu = ui.status.menu,
+      let item = menu.item(withTitle: "Project on GitHub..."), item.isEnabled
+    else { throw UiError("Project page is not available in the menu") }
+    menu.performActionForItem(at: menu.index(of: item))
+    guard opened.map(\.absoluteString) == ["https://github.com/alonbl/tiny-switcher"] else {
+      throw UiError("Project menu action did not open the repository URL")
+    }
+    succeeds = false
+    menu.performActionForItem(at: menu.index(of: item))
+    guard ui.notice.toolTip == "Cannot open the GitHub project page." else {
+      throw UiError("Project page failure was not reported")
+    }
+  }
+
+  func testCopyVersionInformation() async throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    guard pasteboard.setString("<p>Previous clipboard contents</p>", forType: .html) else {
+      throw UiError("Cannot prepare the version clipboard fixture")
+    }
+    let ui = SwitcherUI(capture: FixtureCapture(), pasteboard: pasteboard)
+    guard let menu = ui.status.menu,
+      let item = menu.item(withTitle: ui.versionDescription), item.isEnabled,
+      item.image != nil, menu.item(withTitle: "Copy Version Information") == nil,
+      ui.notice.isHidden
+    else { throw UiError("Version row is not the copy action with an inline icon") }
+    menu.performActionForItem(at: menu.index(of: item))
+    guard pasteboard.string(forType: .string) == menu.items.first?.title,
+      pasteboard.string(forType: .html) == nil,
+      ui.notice.toolTip == "Version information copied.", !ui.notice.isHidden
+    else { throw UiError("Menu action did not copy the displayed version as plain text") }
+    guard let firstDismissal = ui.noticeDismissalTask else {
+      throw UiError("Copy confirmation has no timeout")
+    }
+    menu.performActionForItem(at: menu.index(of: item))
+    await firstDismissal.value
+    guard !ui.notice.isHidden, let dismissal = ui.noticeDismissalTask else {
+      throw UiError("An earlier copy timeout cleared a newer confirmation")
+    }
+    await dismissal.value
+    guard ui.notice.isHidden, ui.notice.toolTip == nil,
+      ui.status.button?.toolTip == "tiny-switcher",
+      pasteboard.string(forType: .string) == ui.versionDescription
+    else { throw UiError("Copy confirmation did not expire or cleared the copied text") }
+    menu.performActionForItem(at: menu.index(of: item))
+    guard let retiredDismissal = ui.noticeDismissalTask else {
+      throw UiError("Repeated copy confirmation has no timeout")
+    }
+    ui.showNotice("Fixture permission notice")
+    await retiredDismissal.value
+    guard !ui.notice.isHidden, ui.notice.toolTip == "Fixture permission notice" else {
+      throw UiError("Copy timeout cleared a newer permission notice")
+    }
+    ui.hide()
+  }
+
+  func testPermissionMenu() throws {
+    guard inputPermission.isHidden else {
+      throw UiError("Input Monitoring is shown before the core reports it is required")
+    }
+    for required in [false, true, false, true] {
+      let data = Data(
+        "{\"command\":\"permissions\",\"input_monitoring_required\":\(required)}".utf8)
+      try receive(JSONDecoder().decode(Message.self, from: data))
+      hide()
+      guard inputPermission.isHidden == !required, !panel.isVisible else {
+        throw UiError("Permission update did not preserve conditional menu visibility")
+      }
+    }
+    let incomplete = try JSONDecoder().decode(
+      Message.self, from: Data(#"{"command":"permissions"}"#.utf8))
+    do {
+      try receive(incomplete)
+      throw UiError("Missing permission state accepted")
+    } catch let error as UiError where error.description == "Missing Input Monitoring requirement" {
+    }
+  }
+
+  func testLayout() throws {
+    let entries = (0..<40).map {
+      Entry(
+        pid: getpid(), windowID: nil, title: "Window \($0) - Test", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    render(mode: "app_windows", entries: entries, selected: 39)
+    guard scroll.documentVisibleRect.contains(cards[39].frame),
+      rows.subviews.count == 40, !panel.canBecomeKey, panelMessage.isHidden,
+      scroll.frame == panel.contentView?.bounds.insetBy(dx: 16, dy: 16)
+    else {
+      throw UiError("Selected row is not visible or panel steals keyboard focus")
+    }
+    panel.orderFrontRegardless()
+    try cards[39].testIconOverlayLayout()
+    showError("Fixture permission notice")
+    guard !panel.isVisible, notice.toolTip == "Fixture permission notice" else {
+      throw UiError("Permission/error notice left the switcher overlay visible")
+    }
+  }
+
+  func testPreviewScheduling() async throws {
+    @MainActor func waitUntil(_ condition: () -> Bool) async throws {
+      let deadline = ProcessInfo.processInfo.systemUptime + 3
+      while !condition() {
+        guard ProcessInfo.processInfo.systemUptime < deadline else {
+          throw UiError("Preview scheduler did not reach the expected state")
+        }
+        try await Task.sleep(for: .milliseconds(5))
+      }
+    }
+    let fixture = FixtureCapture()
+    let ui = SwitcherUI(capture: fixture)
+    let entries = (1...3).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    let images = try await ui.testCapturedGrid(entries: entries)
+    guard images.count == 3, Set(fixture.requests) == Set([1, 2, 3]), fixture.maximumActive == 1
+    else {
+      throw UiError("Unselected tiles were not captured serially")
+    }
+    fixture.paused = true
+    ui.show(mode: "all_windows", entries: entries, selected: 0)
+    try await waitUntil { ui.inFlight != nil }
+    ui.show(mode: "all_windows", entries: entries, selected: 2)
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards.allSatisfy({ $0.preview.image != nil }) else {
+      throw UiError("Changing selection discarded other tiles' captures")
+    }
+    let previousImages = ui.cards.map(\.preview.image)
+    fixture.paused = true
+    fixture.failIDs = [2]
+    for card in ui.cards { card.lastAttempt = nil }
+    ui.requestPreviews()
+    try await waitUntil { ui.inFlight != nil }
+    guard
+      zip(ui.cards, previousImages).allSatisfy({
+        $0.preview.image === $1 && $0.previewMessage.isHidden
+      })
+    else {
+      throw UiError("Refreshing disturbed an existing preview")
+    }
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[1].preview.image === previousImages[1],
+      ui.cards[1].previewMessage.stringValue == "Previous capture\nFixture capture unavailable"
+    else {
+      throw UiError("A refresh failure discarded the previous image or hid its error")
+    }
+    fixture.paused = true
+    fixture.failIDs = []
+    for card in ui.cards { card.lastAttempt = nil }
+    ui.selectedIndex = 1
+    ui.requestPreviews()
+    try await waitUntil { ui.inFlight != nil }
+    guard ui.cards[1].preview.image === previousImages[1],
+      ui.cards[1].previewMessage.stringValue == "Previous capture\nFixture capture unavailable"
+    else {
+      throw UiError("Retrying a failed refresh toggled its existing preview message")
+    }
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards.allSatisfy({ $0.previewMessage.isHidden && $0.lastError == nil }) else {
+      throw UiError("Successful refresh retained an obsolete error")
+    }
+    ui.hide()
+    fixture.paused = true
+    ui.show(mode: "all_windows", entries: entries, selected: 1)
+    try await waitUntil { ui.inFlight != nil }
+    ui.hide()
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards.allSatisfy({ $0.preview.image == nil }), ui.pending.isEmpty, !ui.capturing else {
+      throw UiError("A retired capture repopulated the hidden grid")
+    }
+    fixture.failIDs = [2]
+    ui.show(mode: "all_windows", entries: entries, selected: 1)
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[0].preview.image != nil, ui.cards[2].preview.image != nil,
+      ui.cards[1].preview.image == nil, ui.cards[1].lastError != nil
+    else {
+      throw UiError("One failed capture blocked or misrepresented other tiles")
+    }
+    ui.hide()
+
+    let closed = Entry(
+      pid: getpid(), windowID: nil, title: "Closed app", appName: "Test",
+      minimized: false, closed: true, fullscreen: nil)
+    let unresolved = Entry(
+      pid: getpid(), windowID: nil, title: "Unresolved app", appName: "Test",
+      minimized: false, closed: false, fullscreen: nil)
+    fixture.failIDs = [1]
+    let requestCount = fixture.requests.count
+    ui.show(mode: "all_windows", entries: [closed, unresolved, entries[0]], selected: 0)
+    try await waitUntil { !ui.capturing }
+    for card in ui.cards { card.layoutSubtreeIfNeeded() }
+    guard ui.cards[0].previewMessage.stringValue == "[Closed]",
+      ui.cards[1].previewMessage.stringValue == "[Application]",
+      ui.cards[2].previewMessage.stringValue == "Preview unavailable\nFixture capture unavailable",
+      ui.cards[2].previewMessage.toolTip?.contains("Fixture capture unavailable") == true,
+      ui.cards.allSatisfy({ $0.preview.frame.contains($0.previewMessage.frame) }),
+      Array(fixture.requests.dropFirst(requestCount)) == [1]
+    else {
+      throw UiError(
+        "Closed, unresolved and failed previews were not distinguished inside the preview")
+    }
+    fixture.failIDs = []
+    ui.show(mode: "all_windows", entries: [entries[0], unresolved], selected: 0)
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[0].preview.image != nil, ui.cards[0].previewMessage.isHidden else {
+      throw UiError("Reopened window retained its closed marker")
+    }
+    let reset = try JSONDecoder().decode(
+      Message.self, from: Data(#"{"command":"resetpreviews"}"#.utf8))
+    let previousImage = ui.cards[0].preview.image
+    let previousGeneration = ui.generation
+    let previousSession = ui.sessionGeneration
+    let previousClears = fixture.clears
+    fixture.paused = true
+    try ui.receive(reset)
+    try await waitUntil { ui.inFlight != nil }
+    try ui.receive(reset)
+    guard ui.visible, ui.sessionGeneration == previousSession,
+      ui.generation != previousGeneration, fixture.clears == previousClears + 2,
+      ui.cards[0].preview.image === previousImage
+    else {
+      throw UiError("Workspace recovery failed to retire capture state or disturbed the overlay")
+    }
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[0].preview.image === previousImage else {
+      throw UiError("A pre-recovery capture replaced a valid preview")
+    }
+    ui.requestPreviews()
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[0].preview.image != nil, ui.cards[0].preview.image !== previousImage,
+      fixture.maximumActive == 1
+    else {
+      throw UiError("Workspace recovery did not refresh previews serially")
+    }
+    ui.hide()
+  }
+
+  func testPreviewPermissionRequest() async throws {
+    let fixture = FixtureCapture()
+    fixture.allowed = false
+    var settings: [URL] = []
+    var openedBeforeRequestCompleted = false
+    let ui = SwitcherUI(
+      capture: fixture,
+      openURL: { url in
+        openedBeforeRequestCompleted =
+          openedBeforeRequestCompleted || !fixture.accessRequestCompleted
+        settings.append(url)
+        return true
+      })
+    ui.enablePreviews()
+    ui.enablePreviews()
+    await ui.previewPermissionTask?.value
+    guard fixture.accessRequests == 1, settings.count == 1,
+      settings[0].query == "Privacy_ScreenCapture", !openedBeforeRequestCompleted,
+      ui.notice.toolTip?.contains("then restart") == true
+    else { throw UiError("Preview settings opened before a single completed access request") }
+
+    fixture.accessRequestFails = true
+    ui.enablePreviews()
+    await ui.previewPermissionTask?.value
+    guard settings.count == 2, !openedBeforeRequestCompleted,
+      ui.notice.toolTip?.contains("Fixture Screen Recording denied") == true
+    else { throw UiError("Denied preview access was hidden or prevented opening settings") }
+
+    fixture.accessRequestFails = false
+    fixture.allowed = true
+    ui.enablePreviews()
+    await ui.previewPermissionTask?.value
+    guard settings.count == 3, fixture.requests.isEmpty,
+      ui.notice.toolTip == "Screen Recording access is available."
+    else { throw UiError("Preview permission setup captured content or misreported access") }
+  }
+
+  func testLoginItem() throws {
+    let fixture = FixtureLoginItem()
+    try fixture.disable()
+    let ui = SwitcherUI(capture: FixtureCapture(), loginItem: fixture)
+    guard fixture.registrations == 0, fixture.removals == 0,
+      ui.launchAtLogin.state == .off, ui.loginSettings.isHidden
+    else { throw UiError("Launch at login was changed without opting in") }
+    ui.toggleLaunchAtLogin()
+    guard fixture.registrations == 1, ui.launchAtLogin.state == .on,
+      ui.loginSettings.isHidden
+    else {
+      throw UiError("Opting in did not enable launch at login")
+    }
+    fixture.fail = true
+    ui.toggleLaunchAtLogin()
+    guard ui.launchAtLogin.state == .on,
+      ui.notice.toolTip?.contains("Fixture login-item error") == true
+    else { throw UiError("Failed unregistration was presented as success") }
+    fixture.fail = false
+    ui.toggleLaunchAtLogin()
+    guard fixture.removals == 1, ui.launchAtLogin.state == .off else {
+      throw UiError("Opting out did not disable launch at login")
+    }
+    fixture.registrationStatus = .requiresApproval
+    ui.toggleLaunchAtLogin()
+    guard ui.launchAtLogin.state == .mixed, fixture.settingsOpened == 1,
+      !ui.loginSettings.isHidden
+    else {
+      throw UiError("Pending approval was presented as enabled")
+    }
+    ui.toggleLaunchAtLogin()
+    guard ui.launchAtLogin.state == .off, fixture.removals == 2,
+      ui.loginSettings.isHidden
+    else {
+      throw UiError("Pending login registration could not be disabled")
+    }
+    fixture.fail = true
+    ui.toggleLaunchAtLogin()
+    guard ui.launchAtLogin.state == .off,
+      ui.notice.toolTip?.contains("Fixture login-item error") == true
+    else { throw UiError("Failed registration was presented as success") }
+    fixture.status = .requiresApproval
+    ui.menuWillOpen(NSMenu())
+    guard ui.launchAtLogin.state == .mixed, !ui.loginSettings.isHidden else {
+      throw UiError("Menu did not expose settings for external pending approval")
+    }
+    fixture.status = .enabled
+    ui.menuWillOpen(NSMenu())
+    guard ui.launchAtLogin.state == .on, ui.loginSettings.isHidden else {
+      throw UiError("Menu did not reflect an external login-item change")
+    }
+    fixture.status = .notFound
+    ui.menuWillOpen(NSMenu())
+    guard ui.launchAtLogin.isEnabled, ui.launchAtLogin.state == .off,
+      ui.loginSettings.isHidden
+    else {
+      throw UiError("Missing login-item registration prevented opting in")
+    }
+    fixture.fail = false
+    fixture.registrationStatus = .enabled
+    ui.toggleLaunchAtLogin()
+    guard ui.launchAtLogin.state == .on else {
+      throw UiError("First login-item registration failed")
+    }
+    fixture.status = .notFound
+    fixture.fail = true
+    try fixture.disable()
+    guard fixture.removals == 2 else {
+      throw UiError("Cleanup tried to unregister a nonexistent login item")
+    }
+    fixture.status = .enabled
+    fixture.fail = false
+    fixture.refuseRemoval = true
+    do {
+      try fixture.disable()
+      throw UiError("Unconfirmed login-item removal was accepted")
+    } catch let error as UiError
+      where error.description == "macOS has not disabled launch at login."
+    {}
+  }
+
+  func testMouseActions() throws {
+    var output: [Data] = []
+    let ui = SwitcherUI(capture: FixtureCapture(), actionOutput: { output.append($0) })
+    let entry = Entry(
+      pid: getpid(), windowID: 42, title: "Fixture", appName: "Test", minimized: false,
+      closed: false, fullscreen: nil)
+    ui.sessionGeneration = 1
+    ui.show(mode: "all_windows", entries: [entry], selected: 0)
+    defer { ui.hide() }
+    let card = ui.cards[0]
+    let buttonPoint = card.convert(
+      NSPoint(x: card.closeButton.frame.midX, y: card.closeButton.frame.midY), to: card.superview)
+    guard card.hitTest(buttonPoint) === card.closeButton, !ui.panel.ignoresMouseEvents else {
+      throw UiError("Close button is not independently clickable")
+    }
+    card.closeButton.performClick(nil)
+    guard output.count == 1, ui.panel.isVisible, ui.cards.count == 1 else {
+      throw UiError("Closing a tile selected it or optimistically removed it")
+    }
+    let close = try JSONSerialization.jsonObject(with: output[0]) as? [String: Any]
+    guard close?["command"] as? String == "close", close?["window_id"] as? Int == 42,
+      close?["generation"] as? Int == 1, output[0].last == 10
+    else { throw UiError("Close action lost its identity or JSON line framing") }
+    let previewPoint = card.convert(
+      NSPoint(x: card.preview.frame.midX, y: card.preview.frame.midY), to: card.superview)
+    guard let body = card.hitTest(previewPoint), body === card,
+      let click = NSEvent.mouseEvent(
+        with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: ui.panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+        pressure: 1)
+    else { throw UiError("Preview body is not clickable") }
+    body.mouseDown(with: click)
+    guard output.count == 2 else { throw UiError("Preview click did not send exactly one action") }
+    let select = try JSONSerialization.jsonObject(with: output[1]) as? [String: Any]
+    guard select?["command"] as? String == "select" else {
+      throw UiError("Preview click did not select its target")
+    }
+    ui.hide()
+    ui.sessionGeneration = 2
+    ui.show(mode: "all_windows", entries: [entry], selected: 0)
+    card.closeButton.performClick(nil)
+    guard output.count == 2 else { throw UiError("Retired tile sent an action into a new session") }
+    ui.show(mode: "app_windows", entries: [], selected: 0)
+    ui.showNotice("Fixture close refused")
+    guard ui.panel.isVisible, ui.cards.isEmpty,
+      ui.panelMessage.stringValue == "Fixture close refused", !ui.panelMessage.isHidden
+    else { throw UiError("Empty grid or action error dismissed the switcher") }
+  }
+}

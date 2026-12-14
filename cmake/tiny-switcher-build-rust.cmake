@@ -51,11 +51,11 @@ function(tiny_switcher_check_rust)
 		PARSE_ARGV 0
 		ARG
 		""
-		"TARGET;PACKAGE"
+		"TARGET"
 		""
 	)
-	if(NOT ARG_TARGET OR NOT ARG_PACKAGE OR ARG_UNPARSED_ARGUMENTS)
-		message(FATAL_ERROR "tiny_switcher_check_rust requires TARGET and PACKAGE")
+	if(NOT ARG_TARGET OR ARG_UNPARSED_ARGUMENTS)
+		message(FATAL_ERROR "tiny_switcher_check_rust requires TARGET")
 	endif()
 	add_custom_target(
 		${ARG_TARGET}
@@ -77,7 +77,7 @@ function(tiny_switcher_check_rust)
 			"${CARGO}"
 				check
 				--locked
-				--package "${ARG_PACKAGE}"
+				--workspace --all-targets
 				--profile "${CARGO_PROFILE}"
 				--target-dir "${CARGO_TARGET_DIRECTORY}"
 		COMMAND
@@ -91,7 +91,7 @@ function(tiny_switcher_check_rust)
 				clippy
 				--locked
 				--all-targets
-				--package "${ARG_PACKAGE}"
+				--workspace
 				--profile "${CARGO_PROFILE}"
 				--target-dir "${CARGO_TARGET_DIRECTORY}"
 				-- -D warnings
@@ -102,11 +102,12 @@ function(tiny_switcher_check_rust)
 				--unset=CARGO_MAKEFLAGS
 				"MACOSX_DEPLOYMENT_TARGET=14.0"
 				"TINY_SWITCHER_TEST_UI=$<TARGET_PROPERTY:app,TINY_SWITCHER_UI>"
+				"TINY_SWITCHER_TEST_DIRECTORY=${CMAKE_BINARY_DIR}"
 				--
 			"${CARGO}"
 				test
 				--locked
-				--package "${ARG_PACKAGE}"
+				--workspace
 				--profile "${CARGO_PROFILE}"
 				--target-dir "${CARGO_TARGET_DIRECTORY}"
 		WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

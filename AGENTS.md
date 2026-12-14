@@ -22,6 +22,9 @@ Keep implementation chronology in Git history, not in documentation.
 - Rust owns hotkeys, native window tracking, selection, recency and lifecycle
   policy. Swift/AppKit owns the overlay and platform UI/capture integration.
   Do not introduce another GUI toolkit.
+- Keep build utilities and test fixtures in separate source modules and targets.
+  Do not compile signing, installation tooling, self-tests or capture fixtures
+  into shipped executables. Runtime lifecycle helpers stay with the app.
 - Keep commands and IPC typed through execution. Use newline-delimited JSON
   over stdin with explicit validation, not interpolated shell commands or
   delimiter-sensitive labels. Preserve Unicode and partial-read framing;

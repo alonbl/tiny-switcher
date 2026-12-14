@@ -1,0 +1,374 @@
+use super::*;
+use crate::model::{Entry, History, Mode, Session};
+use anyhow::bail;
+
+#[test]
+fn key_window_events_are_paired_and_do_not_click_window_content() {
+    let key = WindowKey { pid: 1, id: 456 };
+    let mut records = Vec::new();
+    make_key_window(key, |record| {
+        records.push(*record);
+        0
+    })
+    .unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!((records[0][0x08], records[1][0x08]), (1, 2));
+    for record in &records {
+        assert_eq!(
+            u32::from_ne_bytes(record[0x3c..0x40].try_into().unwrap()),
+            key.id,
+        );
+        for offset in [0x10, 0x18, 0x20, 0x28] {
+            let coordinate = f64::from_ne_bytes(record[offset..offset + 8].try_into().unwrap());
+            assert!(coordinate.is_finite() && coordinate > 100_000.0);
+        }
+        assert!(record[0xf8..].iter().all(|byte| *byte == 0));
+    }
+    records[0][0x08] = records[1][0x08];
+    assert_eq!(records[0], records[1]);
+}
+
+#[test]
+fn key_window_post_errors_still_release_the_click_and_fail_explicitly() {
+    for statuses in [[1, 0], [0, 1], [1, 2]] {
+        let mut events = Vec::new();
+        let result = make_key_window(WindowKey { pid: 1, id: 456 }, |record| {
+            events.push(record[0x08]);
+            statuses[events.len() - 1]
+        });
+        assert_eq!(events, [1, 2]);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("PID 1 window 456"));
+        assert!(error.contains(&format!("down={}, up={}", statuses[0], statuses[1])));
+    }
+}
+
+#[test]
+fn accessibility_setup_precedes_optional_input_monitoring() {
+    for (accessibility, listen_access, tap_unavailable, expected) in [
+        (false, false, false, Some(Permission::Accessibility)),
+        (false, true, false, Some(Permission::Accessibility)),
+        (true, false, false, None),
+        (true, true, false, None),
+        (true, false, true, Some(Permission::InputMonitoring)),
+        (true, true, true, None),
+    ] {
+        let permissions = Permissions {
+            accessibility,
+            listen_access,
+        };
+        assert_eq!(permissions.missing_permission(tap_unavailable), expected);
+        assert_eq!(
+            permissions.missing_message(tap_unavailable).is_some(),
+            expected.is_some()
+        );
+    }
+}
+
+#[test]
+fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
+    let mut history = History::default();
+    history.observe(2, Some(20));
+    history.observe(1, Some(10));
+    let desktop = focused_window_id(
+        1,
+        Err(anyhow::anyhow!(
+            "resolve WindowServer ID: Accessibility error {kAXErrorFailure}"
+        )),
+    );
+    history.observe(1, desktop);
+    assert_eq!(history.current_window(1), None);
+    let mut entries = vec![
+        Entry {
+            pid: 1,
+            window_id: None,
+            title: "Finder".into(),
+            app_name: "Finder".into(),
+            minimized: false,
+            closed: false,
+            fullscreen: None,
+        },
+        Entry {
+            pid: 2,
+            window_id: Some(20),
+            title: "Previous window".into(),
+            app_name: "Other app".into(),
+            minimized: false,
+            closed: false,
+            fullscreen: None,
+        },
+    ];
+    history.order(&mut entries, Some((1, desktop)));
+    let session = Session::new(Mode::AllWindows, entries, false, true).unwrap();
+    assert_eq!(session.entries[session.selected].window_id, Some(20));
+
+    let reopened = focused_window_id(1, Ok(11));
+    history.observe(1, reopened);
+    assert_eq!(history.current_window(1), Some(11));
+}
+
+fn cached_window(id: u32, title: &str) -> Window {
+    let pid = std::process::id() as i32;
+    Window {
+        key: WindowKey { pid, id },
+        title: title.into(),
+        minimized: false,
+        fullscreen: None,
+        document_url: None,
+        document_retry_at: None,
+        // This test exercises cache reconciliation, not AX operations on the element.
+        element: Element::application(pid).unwrap(),
+    }
+}
+
+#[test]
+fn closed_marker_requires_confirmed_absence_not_discovery_or_access_failure() {
+    let mut windows = vec![cached_window(10, "Closed")];
+    let key = windows[0].key;
+    let candidates = HashSet::from([10, 11]);
+    let closed: HashSet<_> = retain_live_windows(&mut windows, false, |_| Ok(false))
+        .into_iter()
+        .collect();
+    assert!(!confirmed_windowless(
+        &windows,
+        true,
+        key.pid,
+        Some(&candidates),
+        &closed
+    ));
+    assert!(confirmed_windowless(
+        &windows,
+        true,
+        key.pid,
+        Some(&HashSet::from([10])),
+        &closed
+    ));
+    assert!(!confirmed_windowless(
+        &windows, false, key.pid, None, &closed
+    ));
+    assert!(confirmed_windowless(&windows, true, key.pid, None, &closed));
+
+    let mut minimized = cached_window(12, "Minimized");
+    minimized.minimized = true;
+    let mut windows = vec![minimized];
+    assert!(retain_live_windows(&mut windows, false, |_| Ok(true)).is_empty());
+    assert!(!confirmed_windowless(
+        &windows, true, key.pid, None, &closed
+    ));
+}
+
+#[test]
+fn missing_safari_urls_retry_one_at_a_time_and_stop_after_recovery() {
+    let now = Instant::now();
+    let mut windows = [cached_window(10, "Loading"), cached_window(11, "Timed out")];
+    windows[0].update_document(Ok(None), now);
+    windows[1].update_document(Err(anyhow::anyhow!("Fixture AX timeout")), now);
+    retry_document(windows.iter_mut(), now + Duration::from_secs(1), |_| {
+        panic!("Retry ran before its deadline")
+    });
+    let due = now + Duration::from_secs(2);
+    retry_document(windows.iter_mut(), due, |window| {
+        assert_eq!(window.key.id, 10);
+        Ok(None)
+    });
+    retry_document(windows.iter_mut(), due, |window| {
+        assert_eq!(window.key.id, 11);
+        Ok(Some("https://example.test/recovered".into()))
+    });
+    assert!(windows[0].document_url.is_none());
+    assert_eq!(
+        windows[1].document_url.as_deref(),
+        Some("https://example.test/recovered")
+    );
+    assert!(windows[1].document_retry_at.is_none());
+    retry_document(windows.iter_mut(), due, |_| {
+        panic!("Successful or postponed reads must not retry immediately")
+    });
+    retry_document(windows.iter_mut(), due + Duration::from_secs(2), |window| {
+        assert_eq!(window.key.id, 10);
+        Ok(Some("https://example.test/loaded".into()))
+    });
+    assert!(
+        windows
+            .iter()
+            .all(|window| window.document_retry_at.is_none())
+    );
+}
+
+#[test]
+fn window_refresh_preserves_cached_urls_until_lazy_refresh_and_clears_changed_titles() {
+    let now = Instant::now();
+    let mut cached = vec![cached_window(10, "Same page")];
+    cached[0].update_document(Ok(Some("https://example.test/old".into())), now);
+    let mut update = cached_window(10, "Same page");
+    update.document_retry_at = Some(now);
+    merge_windows(&mut cached, vec![update]);
+    assert_eq!(
+        cached[0].document_url.as_deref(),
+        Some("https://example.test/old")
+    );
+    assert_eq!(cached[0].document_retry_at, Some(now));
+
+    retry_document(cached.iter_mut(), now, |_| {
+        Err(anyhow::anyhow!("Fixture timeout"))
+    });
+    let deadline = cached[0].document_retry_at;
+    let mut update = cached_window(10, "Same page");
+    update.document_retry_at = Some(now + Duration::from_millis(100));
+    merge_windows(&mut cached, vec![update]);
+    assert_eq!(cached[0].document_retry_at, deadline);
+
+    cached[0].update_document(Ok(Some("https://example.test/old".into())), now);
+    let mut update = cached_window(10, "New page");
+    update.document_retry_at = Some(now);
+    merge_windows(&mut cached, vec![update]);
+    assert!(cached[0].document_url.is_none());
+    retry_document(cached.iter_mut(), now, |_| {
+        Ok(Some("https://example.test/new".into()))
+    });
+    assert_eq!(
+        cached[0].document_url.as_deref(),
+        Some("https://example.test/new")
+    );
+}
+
+#[test]
+fn safari_url_comes_from_the_page_view_not_the_window_or_page_contents() {
+    let mut visited = Vec::new();
+    let url = find_page_url(0, |node, _| {
+        visited.push(node);
+        Ok(match node {
+            0 => PageNode::Children(vec![1, 2]),
+            1 => PageNode::Children(Vec::new()),
+            2 => PageNode::Children(vec![3]),
+            3 => PageNode::Page(Some("https://example.test/active".into())),
+            _ => panic!("Search entered page contents"),
+        })
+    })
+    .unwrap();
+    assert_eq!(url.as_deref(), Some("https://example.test/active"));
+    assert_eq!(visited, [0, 1, 2, 3]);
+    assert_eq!(
+        find_page_url(0, |_, _| Ok(PageNode::<i32>::Page(None))).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn safari_page_search_rejects_ambiguous_and_unbounded_trees() {
+    assert!(
+        find_page_url(0, |node, _| Ok(match node {
+            0 => PageNode::Children(vec![1, 2]),
+            _ => PageNode::Page(Some("https://example.test/".into())),
+        }))
+        .unwrap_err()
+        .to_string()
+        .contains("multiple page views")
+    );
+    assert!(
+        find_page_url(0, |_, _| Ok(PageNode::Children(vec![0; 128])))
+            .unwrap_err()
+            .to_string()
+            .contains("node limit")
+    );
+    assert!(
+        find_page_url(0, |node, _| Ok(PageNode::Children(vec![node + 1])))
+            .unwrap_err()
+            .to_string()
+            .contains("depth limit")
+    );
+}
+
+#[test]
+fn partial_space_refresh_preserves_other_windows_and_updates_existing_ones() {
+    let mut cached = vec![cached_window(10, "A"), cached_window(11, "B")];
+    merge_windows(&mut cached, vec![cached_window(11, "Renamed")]);
+    assert_eq!(cached.len(), 2);
+    assert_eq!(cached[0].title, "A");
+    assert_eq!(cached[1].title, "Renamed");
+    merge_windows(&mut cached, Vec::new());
+    assert!(retain_live_windows(&mut cached, false, |_| Ok(true)).is_empty());
+    assert_eq!(cached.len(), 2);
+    merge_windows(&mut cached, vec![cached_window(12, "C")]);
+    assert!(retain_live_windows(&mut cached, false, |_| Ok(true)).is_empty());
+    assert_eq!(
+        cached
+            .iter()
+            .map(|window| window.key.id)
+            .collect::<Vec<_>>(),
+        [10, 11, 12]
+    );
+}
+#[test]
+fn absent_surface_does_not_remove_a_live_minimized_window_or_its_metadata() {
+    let mut cached = vec![
+        cached_window(10, "A"),
+        cached_window(11, "B"),
+        cached_window(12, "C"),
+    ];
+    retain_live_windows(&mut cached, false, |window| {
+        window.minimized = window.key.id == 11;
+        Ok(window.key.id != 12)
+    });
+    assert_eq!(
+        cached
+            .iter()
+            .map(|window| window.key.id)
+            .collect::<Vec<_>>(),
+        [10, 11]
+    );
+    assert!(cached[1].minimized);
+    assert_eq!(cached[1].title, "B");
+}
+
+#[test]
+fn closed_ax_window_is_removed_even_when_windowserver_retains_its_surface() {
+    let mut cached = vec![cached_window(10, "Closed"), cached_window(11, "Open")];
+    retain_live_windows(&mut cached, false, |window| Ok(window.key.id != 10));
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].key.id, 11);
+}
+
+#[test]
+fn unresponsive_window_is_not_mistaken_for_a_closed_window() {
+    let mut cached = vec![cached_window(10, "Busy")];
+    retain_live_windows(&mut cached, false, |_| {
+        bail!("Accessibility request timed out")
+    });
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].key.id, 10);
+}
+
+#[test]
+fn workspace_recovery_retires_stale_handles_without_excluding_their_surfaces() {
+    let mut tracker = Tracker::default();
+    let mut cached = vec![
+        cached_window(10, "Other Space"),
+        cached_window(11, "Current"),
+    ];
+    let previous = cached[0].key;
+    tracker.closed_windows.insert(previous);
+    tracker.resume();
+    tracker.closed_windows.extend(retain_live_windows(
+        &mut cached,
+        tracker.recovering,
+        |window| Ok(window.key.id == 11),
+    ));
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].key.id, 11);
+    assert!(!tracker.closed_windows.contains(&previous));
+    assert!(!confirmed_windowless(
+        &[],
+        true,
+        previous.pid,
+        Some(&HashSet::from([10])),
+        &tracker.closed_windows
+    ));
+    assert!(confirmed_windowless(
+        &[],
+        true,
+        previous.pid,
+        None,
+        &tracker.closed_windows
+    ));
+}

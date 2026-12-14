@@ -7,12 +7,16 @@ project(TinySwitcher VERSION "${TINY_SWITCHER_VERSION}" LANGUAGES NONE)
 include(cmake/tiny-switcher-build-config.cmake)
 include(cmake/tiny-switcher-build-rust.cmake)
 include(cmake/tiny-switcher-build-swift.cmake)
+include(cmake/tiny-switcher-bundle.cmake)
 
 tiny_switcher_build_config_setup()
 tiny_switcher_build_rust_setup()
 tiny_switcher_build_swift_setup()
+tiny_switcher_bundle_setup()
 
+add_subdirectory(tools)
 add_subdirectory(app)
+add_subdirectory(tests)
 
 add_custom_target(
 	style
@@ -24,19 +28,16 @@ add_custom_target(
 			--
 		"${CARGO}"
 			fmt --all
-	COMMAND
-		"${XCRUN}"
-			swift-format format --in-place
-			"${CMAKE_SOURCE_DIR}/ui/src/TinySwitcherUI.swift"
+	DEPENDS
+		swift-style
+		test-style
 	WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 	VERBATIM
 )
 
 add_custom_target(
 	style-check
-	COMMAND
-		"${XCRUN}"
-			swift-format lint --strict
-			"${CMAKE_SOURCE_DIR}/ui/src/TinySwitcherUI.swift"
-	VERBATIM
+	DEPENDS
+		swift-style-check
+		test-style-check
 )

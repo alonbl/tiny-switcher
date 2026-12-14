@@ -1,0 +1,76 @@
+import AppKit
+import CoreGraphics
+import CoreMedia
+import Foundation
+import ImageIO
+import ScreenCaptureKit
+import ServiceManagement
+import VideoToolbox
+
+@main
+struct Main {
+  @MainActor static func main() {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let ui = SwitcherUI(capture: Capture())
+    app.delegate = ui
+    Task { @MainActor in
+      do {
+        let data = Data(
+          #"{"command":"show","generation":1,"mode":"all_windows","selected":0,"entries":[{"pid":1,"window_id":12,"title":"日本語\nTabbed\twindow","app_name":"Test","minimized":false,"closed":false}]}"#
+            .utf8)
+        let message = try JSONDecoder().decode(Message.self, from: data)
+        try message.validate()
+        guard message.entries?.first?.title == "日本語\nTabbed\twindow" else {
+          throw UiError("UTF-8/JSON round trip failed")
+        }
+        let invalid = Message(
+          command: "show", mode: "all_windows", selected: 3, entries: message.entries,
+          message: nil,
+          inputMonitoringRequired: nil, sessionGeneration: 1, icons: nil, available: nil)
+        do {
+          try invalid.validate()
+          throw UiError("Out-of-range selection accepted")
+        } catch let error as UiError where error.description == "Invalid show message" {}
+        try await ui.testCopyVersionInformation()
+        try ui.testProjectPage()
+        try ui.testPermissionMenu()
+        try await ui.testPreviewPermissionRequest()
+        try ui.testLoginItem()
+        try WindowCard.testWindowStates()
+        try ui.testLayout()
+        try ui.testMouseActions()
+        let image = try await FixtureCapture().image(pid: getpid(), id: 1, fullscreen: nil)
+        guard
+          let imageData = NSBitmapImageRep(cgImage: image).representation(
+            using: .png, properties: [:]),
+          let entry = message.entries?.first
+        else { throw UiError("Cannot construct favicon fixture") }
+        let favicon = try FaviconImages.decode(imageData)
+        guard favicon.width == image.width, favicon.height == image.height else {
+          throw UiError("Favicon decoder enlarged a tiny bitmap")
+        }
+        try FaviconImages.testRepresentations()
+        let faviconCard = WindowCard(entry: entry)
+        try faviconCard.testFavicon(favicon)
+        withExtendedLifetime(faviconCard) {}
+        do {
+          _ = try FaviconImages.decode(Data(repeating: 0, count: 256 * 1024 + 1))
+          throw UiError("Oversized favicon accepted")
+        } catch let error as UiError
+          where error.description == "Safari favicon is invalid or exceeds image limits"
+        {}
+        try await ui.testPreviewScheduling()
+        print(
+          "Swift protocol, permission menu, thumbnail scheduling and 40-tile layout checks passed"
+        )
+        app.terminate(nil)
+      } catch {
+        log("\(error)")
+        exit(1)
+      }
+    }
+    app.run()
+    withExtendedLifetime(ui) {}
+  }
+}

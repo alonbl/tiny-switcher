@@ -41,7 +41,7 @@ function(tiny_switcher_build_swift)
 	file(
 		GENERATE
 		OUTPUT "${ARG_OUTPUT_BINARY}.config"
-		CONTENT "${SWIFTC}\n${MACOS_SDK}\n${SWIFT_OPTIMIZATION}\n${CMAKE_HOST_SYSTEM_PROCESSOR}\n"
+		CONTENT "${SWIFTC}\n${MACOS_SDK}\n${SWIFT_OPTIMIZATION}\n${CMAKE_HOST_SYSTEM_PROCESSOR}\n${ARG_SOURCES}\n"
 	)
 	add_custom_command(
 		OUTPUT

@@ -1,0 +1,133 @@
+function(tiny_switcher_bundle_setup)
+	find_program(CODESIGN codesign REQUIRED)
+	set(CODESIGN "${CODESIGN}" PARENT_SCOPE)
+	set(
+		SIGNING_IDENTITY "" CACHE STRING
+		"Empty uses the local P12; a name/hash uses Keychain signing; '-' opts into ad-hoc signing"
+	)
+	set(SIGNING_KEYCHAIN "" CACHE FILEPATH "Optional keychain containing the signing identity")
+	if(SIGNING_KEYCHAIN AND SIGNING_IDENTITY STREQUAL "")
+		message(FATAL_ERROR "SIGNING_KEYCHAIN requires an explicit SIGNING_IDENTITY")
+	endif()
+	set(SIGNING_DIRECTORY "${CMAKE_BINARY_DIR}/signing" PARENT_SCOPE)
+endfunction()
+
+function(tiny_switcher_bundle)
+	cmake_parse_arguments(
+		PARSE_ARGV 0
+		ARG
+		"ALL"
+		"TARGET;BUNDLE;EXECUTABLE;INFO_PLIST"
+		"HELPERS;DEPENDENCIES"
+	)
+	if(NOT ARG_TARGET OR NOT ARG_BUNDLE OR NOT ARG_EXECUTABLE OR NOT ARG_INFO_PLIST OR ARG_UNPARSED_ARGUMENTS)
+		message(FATAL_ERROR "tiny_switcher_bundle requires TARGET, BUNDLE, EXECUTABLE and INFO_PLIST")
+	endif()
+	set(executables "${ARG_BUNDLE}/Contents/MacOS")
+	set(stamp "${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}.stamp")
+	set(
+		outputs
+			"${stamp}"
+			"${ARG_BUNDLE}/Contents/Info.plist"
+			"${ARG_BUNDLE}/Contents/_CodeSignature/CodeResources"
+	)
+	foreach(source IN ITEMS "${ARG_EXECUTABLE}" ${ARG_HELPERS})
+		get_filename_component(name "${source}" NAME)
+		list(APPEND outputs "${executables}/${name}")
+	endforeach()
+	set(helper_names)
+	foreach(helper IN LISTS ARG_HELPERS)
+		get_filename_component(name "${helper}" NAME)
+		list(APPEND helper_names "${name}")
+	endforeach()
+	set(signing_dependencies)
+	if(SIGNING_IDENTITY STREQUAL "")
+		set(
+			signing_dependencies
+				"${SIGNING_DIRECTORY}/identity.p12"
+				"${SIGNING_DIRECTORY}/password"
+				tiny-switcher-tools-bin
+				"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
+		)
+		set(
+			signing_commands
+			COMMAND
+				"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
+					--sign-bundle "${SIGNING_DIRECTORY}" "${ARG_BUNDLE}" ${helper_names}
+		)
+	else()
+		set(signing_options)
+		if(SIGNING_KEYCHAIN)
+			list(
+				APPEND signing_options
+					--keychain "${SIGNING_KEYCHAIN}"
+			)
+		endif()
+		set(signing_commands)
+		foreach(name IN LISTS helper_names)
+			list(
+				APPEND signing_commands
+				COMMAND
+					"${CODESIGN}"
+						--force ${signing_options} --sign "${SIGNING_IDENTITY}" "${executables}/${name}"
+			)
+		endforeach()
+		list(
+			APPEND signing_commands
+			COMMAND
+				"${CODESIGN}"
+					--force ${signing_options} --sign "${SIGNING_IDENTITY}" "${ARG_BUNDLE}"
+		)
+	endif()
+	file(
+		GENERATE
+		OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}.config"
+		CONTENT "${ARG_BUNDLE}\n${ARG_EXECUTABLE}\n${ARG_HELPERS}\n${ARG_INFO_PLIST}\n${SIGNING_IDENTITY}\n${SIGNING_KEYCHAIN}\n${SIGNING_DIRECTORY}\n${CODESIGN}\n"
+	)
+	add_custom_command(
+		OUTPUT
+			${outputs}
+		COMMAND
+			"${CMAKE_COMMAND}"
+				-E rm -f "${stamp}"
+		COMMAND
+			"${CMAKE_COMMAND}"
+				-E make_directory "${executables}"
+		COMMAND
+			"${CMAKE_COMMAND}"
+				-E copy_if_different "${ARG_EXECUTABLE}" ${ARG_HELPERS} "${executables}"
+		COMMAND
+			"${CMAKE_COMMAND}"
+				-E copy_if_different "${ARG_INFO_PLIST}" "${ARG_BUNDLE}/Contents/Info.plist"
+		${signing_commands}
+		COMMAND
+			"${CODESIGN}"
+				--verify --deep --strict "${ARG_BUNDLE}"
+		COMMAND
+			"${CMAKE_COMMAND}"
+				-E touch "${stamp}"
+		DEPENDS
+			${ARG_DEPENDENCIES}
+			"${ARG_EXECUTABLE}"
+			${ARG_HELPERS}
+			"${ARG_INFO_PLIST}"
+			"${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}.config"
+			"${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
+			"${CODESIGN}"
+			${signing_dependencies}
+		VERBATIM
+	)
+	set(default_target)
+	if(ARG_ALL)
+		set(default_target ALL)
+	endif()
+	add_custom_target(
+		${ARG_TARGET} ${default_target}
+		COMMAND
+			"${CODESIGN}"
+				--verify --deep --strict "${ARG_BUNDLE}"
+		DEPENDS
+			${outputs}
+		VERBATIM
+	)
+endfunction()

@@ -81,6 +81,29 @@ identities and persistent lock files are preserved.
 
 ## Process ownership
 
+### Source and artifact boundaries
+
+The Cargo workspace contains the runtime `tiny-switcher` package and the
+build-only `tiny-switcher-tools` package under `tools/`. The latter owns signing,
+certificate setup and source installation/uninstallation; CMake invokes it from
+the Cargo build directory, and it is never copied into the application bundle.
+Both use the runtime library's `lifecycle` module for the same locks and signal
+handling. The runtime has no dependency on the tools package.
+
+Rust unit-test bodies live in `tests/rust/` and `tools/tests/unit/`, loaded only
+through `cfg(test)` modules. Swift runtime sources live in `ui/src/`; assertions,
+fakes and test entry points live in `tests/ui/` and compile into separate
+executables. The production UI supports IPC and installed-app login cleanup,
+not self-test or capture-test modes. The runtime core supports normal startup
+and its hotkey-restoration child, not signing or installation commands.
+
+The `app` and `package` targets contain only the core and UI executables.
+`check` separately builds and runs the test targets, and builds a signed capture
+fixture bundle under `build/tests/`. Test bundles are never installed or
+included in the release ZIP.
+
+### Runtime processes
+
 - **Rust** owns the event tap, native window tracking, selection, recency and
   lifecycle policy. The core requests Accessibility and keyboard-event access.
 - **Swift/AppKit** owns the menu bar, overlay and ScreenCaptureKit integration.
@@ -230,7 +253,7 @@ it permits an explicit first registration and requires no unregistration.
 
 `uninstall` holds the instance lock and verifies the installed bundle before
 running its UI helper in a setup-only login-item cleanup mode. The helper must
-confirm that registration is absent before the core runs the app-scoped
+confirm that registration is absent before the utility runs the app-scoped
 `tccutil reset All local.tiny-switcher` and removes the bundle. Cleanup failures
 preserve the installation; persistent lock inodes are never unlinked.
 
@@ -257,8 +280,8 @@ cmake -S . -B build -U SIGNING_IDENTITY -U SIGNING_KEYCHAIN
 permission grants after rebuilds. Changing signing identities can also require
 renewed permission approval.
 
-The explicit `create-signing-p12` CMake target runs the Rust core in setup-only
-mode. It generates an RSA code-signing identity and an encrypted P12 using system
+The explicit `create-signing-p12` CMake target runs the build-only Rust utility.
+It generates an RSA code-signing identity and an encrypted P12 using system
 OpenSSL, saving `identity.p12` and its random password in the build directory's
 owner-only `signing/` directory. Both files are `0600`; symlinks, hard-linked files,
 foreign owners and permissive modes are rejected. Existing credentials are reused,
@@ -271,7 +294,8 @@ An explicit identity name or fingerprint selects direct Keychain signing;
 override, direct signing uses the normal Keychain search list.
 `SIGNING_IDENTITY=-` selects ad-hoc signing. CMake caches these settings.
 
-CMake invokes Rust's `--sign-bundle` operation for local P12 signing. A held
+CMake invokes `tiny-switcher-tools --sign-bundle` for local P12 signing, passing
+the bundle and any nested helper executables explicitly. A held
 signing lock serializes setup and signing. OpenSSL reads the P12 password from
 its protected file, not argv. Decrypted keys exist only in a private temporary
 directory outside the checkout. Each operation creates a randomly passworded
@@ -280,7 +304,7 @@ tools and deletes the Keychain afterward, including on failure. Setup and builds
 never modify user/system trust or invoke `sudo`. Identity selection does not use
 `find-identity -v`: self-signed certificates need not be trusted to sign or verify
 code integrity. Expired certificates are rejected. Setup depends only on the
-unsigned Rust executable and needs no app permissions.
+unsigned build utility and needs no app permissions.
 
 Packaging tracks the Rust/Swift binaries, bundle metadata, signing identity and
 build configuration as inputs. Unchanged bundles are not re-signed; the `app`
@@ -443,21 +467,25 @@ builds do not recompile or re-sign.
 
 ## Development checks
 
-`cmake --build build --target check` runs Rust formatting, compile checks,
-Clippy with warnings denied, selection/input tests, a fragmented-UTF-8
-Rust-to-Swift pipe/EOF test, Swift protocol/grid/capture-scheduling checks,
-Swift strict compilation and app packaging.
+`cmake --build build --target check` runs Rust formatting, workspace-wide
+compile checks and Clippy with warnings denied, runtime and build-utility tests,
+a fragmented-UTF-8 Rust-to-Swift pipe/EOF test, and the separate Swift
+protocol/grid/capture-scheduling test executable. It also compiles and signs
+the production app and the separate capture-test bundle.
 
 ```bash
 cmake --build build --target style
 cmake --build build --target capture-check
 ```
 
-`style` applies Rust and Swift formatting. `capture-check` launches the signed
-app and checks pixels from **three project-owned windows**, including unselected
+`style` applies Rust and Swift formatting to runtime, tools and tests.
+`capture-check` launches `build/tests/tiny-switcher-capture-tests.app` and checks
+pixels from **three project-owned windows**, including unselected
 tiles and active/inactive full-screen Spaces. It temporarily changes Spaces,
 closes its fixtures afterward, and fails explicitly without capture permission.
-It does not capture other applications.
+It does not capture other applications. This fixture has its own stable bundle
+ID, `local.tiny-switcher.capture-tests`, and requires its own user-approved Screen
+Recording permission; it does not inherit or reset the production app's grants.
 
 For switching changes, also check actual apps across Spaces, full-screen and
 minimized windows, mouse-driven focus, rapid release, reverse cycling,
