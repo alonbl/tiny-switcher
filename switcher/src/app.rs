@@ -348,7 +348,6 @@ impl App {
     }
 
     fn request_favicons(&mut self) -> Result<()> {
-        self.ui.flush_favicons()?;
         if self.favicon_access_pending {
             if self.favicons.submit(favicons::Request {
                 generation: 0,
@@ -724,7 +723,7 @@ pub fn run() -> Result<()> {
                             if app.ui.accepts(loaded.request.generation)
                                 && app.favicon_request.as_ref() == Some(&loaded.request)
                             {
-                                app.ui.favicons(loaded.request.generation, &loaded.icons)?;
+                                app.ui.favicons(loaded.request.generation, loaded.icons)?;
                                 app.favicon_reload_at = loaded
                                     .retry
                                     .then(|| Instant::now() + Duration::from_millis(500));

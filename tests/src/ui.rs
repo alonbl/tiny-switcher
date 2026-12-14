@@ -184,19 +184,14 @@ fn bounded_lines_preserve_fragmented_utf8_and_exact_limit() {
 fn inline_favicons_split_into_bounded_frames_without_losing_targets() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let data = STANDARD.encode(vec![0xab; 256 * 1024]);
-    let mut icons: Vec<_> = (1..=5)
-        .map(|id| crate::favicons::Icon {
-            pid: 42,
-            window_id: id,
-            path: None,
-            data: Some(data.clone()),
-            status: "Firefox page favicon".into(),
-        })
-        .collect();
-    let frames = favicon_messages(7, &icons).unwrap();
-    assert_eq!(frames.len(), 3);
+    let mut batch = favicon_batch(7, 5);
+    for icon in &mut batch.icons {
+        icon.data = Some(data.clone());
+    }
+    let queue = FaviconQueue::default();
+    queue.replace(Some(batch)).unwrap();
     let mut ids = Vec::new();
-    for frame in frames {
+    while let Some(frame) = queue.next_frame().unwrap() {
         assert!(frame.len() <= MAX_MESSAGE_BYTES + 1);
         assert_eq!(frame.last(), Some(&b'\n'));
         let json: serde_json::Value = serde_json::from_slice(&frame).unwrap();
@@ -207,26 +202,115 @@ fn inline_favicons_split_into_bounded_frames_without_losing_targets() {
         }
     }
     assert_eq!(ids, [1, 2, 3, 4, 5]);
-    icons[0].status = "x".repeat(MAX_MESSAGE_BYTES);
-    assert!(favicon_messages(7, &icons).is_err());
+    let mut oversized = favicon_batch(7, 1);
+    oversized.icons[0].status = "x".repeat(MAX_MESSAGE_BYTES);
+    queue.replace(Some(oversized)).unwrap();
+    let (_sender, messages) = sync_channel(16);
+    assert!(write_messages(&mut Vec::new(), messages, &queue, &AtomicBool::new(false)).is_err());
+}
+
+fn favicon_batch(generation: u64, count: u32) -> FaviconBatch {
+    FaviconBatch {
+        generation,
+        icons: (1..=count)
+            .map(|id| crate::favicons::Icon {
+                pid: 42,
+                window_id: id,
+                path: None,
+                data: Some("AQID".into()),
+                status: "Firefox page favicon".into(),
+            })
+            .collect(),
+    }
 }
 
 #[test]
-fn favicon_backpressure_retains_frames_in_order_and_reports_disconnection() {
-    let (sender, receiver) = sync_channel(1);
-    sender.send(vec![0]).unwrap();
-    let mut pending = VecDeque::from([vec![1], vec![2]]);
-    flush_favicon_frame(&mut pending, &sender).unwrap();
-    assert_eq!(pending.len(), 2);
-    assert_eq!(receiver.recv().unwrap(), [0]);
-    flush_favicon_frame(&mut pending, &sender).unwrap();
-    assert_eq!(receiver.recv().unwrap(), [1]);
-    flush_favicon_frame(&mut pending, &sender).unwrap();
-    assert_eq!(receiver.recv().unwrap(), [2]);
-    assert!(pending.is_empty());
-    pending.push_back(vec![3]);
-    drop(receiver);
-    assert!(flush_favicon_frame(&mut pending, &sender).is_err());
+fn favicon_updates_replace_unwritten_batches_and_can_be_retired() {
+    let queue = FaviconQueue::default();
+    queue.replace(Some(favicon_batch(1, 3))).unwrap();
+    assert!(queue.next_frame().unwrap().is_some());
+    queue.replace(Some(favicon_batch(2, 1))).unwrap();
+    let frame = queue.next_frame().unwrap().unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+    assert_eq!(json["generation"], 2);
+    assert_eq!(json["icons"][0]["window_id"], 1);
+    assert!(queue.next_frame().unwrap().is_none());
+    queue.replace(Some(favicon_batch(2, 3))).unwrap();
+    queue.replace(None).unwrap();
+    assert!(queue.next_frame().unwrap().is_none());
+}
+
+#[test]
+fn blocked_favicons_leave_control_capacity_and_yield_between_frames() {
+    struct PausedWriter {
+        output: SyncSender<Vec<u8>>,
+        advance: Receiver<()>,
+    }
+    impl Write for PausedWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.output
+                .send(bytes.to_vec())
+                .map_err(std::io::Error::other)?;
+            self.advance
+                .recv_timeout(Duration::from_secs(3))
+                .map_err(std::io::Error::other)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let queue = Arc::new(FaviconQueue::default());
+    queue.replace(Some(favicon_batch(1, 32))).unwrap();
+    let (sender, messages) = sync_channel(16);
+    let (output, observed) = sync_channel(1);
+    let (advance, resume) = sync_channel(1);
+    let worker_queue = Arc::clone(&queue);
+    let worker = std::thread::spawn(move || {
+        write_messages(
+            &mut PausedWriter {
+                output,
+                advance: resume,
+            },
+            messages,
+            &worker_queue,
+            &AtomicBool::new(false),
+        )
+    });
+    let first = observed.recv_timeout(Duration::from_secs(3)).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(json["command"], "favicons");
+    for _ in 0..32 {
+        queue.replace(Some(favicon_batch(1, 32))).unwrap();
+    }
+    let controls: Vec<_> = (0..16)
+        .map(|index| {
+            encode(if index == 0 {
+                Message::Hide
+            } else {
+                Message::Notice {
+                    message: "Fixture control",
+                }
+            })
+            .unwrap()
+        })
+        .collect();
+    for bytes in &controls {
+        sender.try_send(bytes.clone()).unwrap();
+    }
+    advance.send(()).unwrap();
+    for expected in controls {
+        assert_eq!(
+            observed.recv_timeout(Duration::from_secs(3)).unwrap(),
+            expected
+        );
+        // Retire the rest only after proving that control traffic overtook it.
+        queue.replace(None).unwrap();
+        advance.send(()).unwrap();
+    }
+    drop(sender);
+    worker.join().unwrap().unwrap();
+    assert!(observed.try_recv().is_err());
 }
 
 #[test]

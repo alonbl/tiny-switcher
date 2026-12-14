@@ -274,8 +274,13 @@ the same deadline/cancellation handling as Safari. Exact page matches across
 profiles precede same-origin fallbacks, including root `/favicon.ico` records
 that Firefox does not associate with individual pages. Raster icons travel as
 base64 image data over IPC, limited to 256 KiB per image and 16 MiB of raw image
-data per lookup batch. Updates split into frames below the 1 MiB protocol limit
-and drain incrementally without blocking input. Swift merges frames by window
+data per lookup batch. A separate single-batch queue keeps only the latest
+pending favicon update; it cannot consume control-message queue capacity.
+The pipe writer prioritizes control messages between frames and serializes
+one icon per frame, once, off the core event-processing thread. Each frame stays
+below the 1 MiB protocol limit. Hiding the overlay discards pending icons; an
+already-started frame must finish before the next command to preserve framing.
+Swift merges frames by window
 identity, rejects retired sessions, and bounds its shared decoded-image cache
 to 128 entries. Safari retains its existing cache-file paths.
 SVG-only records are not passed to the raster decoder. No intermediate icon
