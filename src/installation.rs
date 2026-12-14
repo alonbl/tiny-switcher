@@ -91,6 +91,8 @@ pub fn install(source: &Path, prefix: &Path) -> Result<()> {
     crate::install_signal_handlers()?;
     let _lock = crate::state_lock("instance.lock")
         .context("Quit tiny-switcher before installing; the running app will not be replaced")?;
+    let _hotkeys = crate::state_lock("hotkeys.lock")
+        .context("Wait for tiny-switcher's native shortcut restoration before installing")?;
     verify_identity(source).context("Invalid installation source")?;
     let source = source.canonicalize()?;
     fs::create_dir_all(prefix).context("Cannot create the installation directory")?;
@@ -129,6 +131,8 @@ pub fn uninstall(prefix: &Path) -> Result<()> {
     crate::install_signal_handlers()?;
     let _lock = crate::state_lock("instance.lock")
         .context("Quit tiny-switcher before uninstalling; the running app will not be removed")?;
+    let _hotkeys = crate::state_lock("hotkeys.lock")
+        .context("Wait for tiny-switcher's native shortcut restoration before uninstalling")?;
     uninstall_with(prefix, checked)
 }
 

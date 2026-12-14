@@ -101,6 +101,25 @@ identities and persistent lock files are preserved.
 
 ## Input, focus and discovery
 
+Carbon `RegisterEventHotKey` registrations back the event tap for Cmd-Tab,
+Cmd-Shift-Tab, Cmd-` and Cmd-Shift-`. During Secure Input, macOS dispatches these
+registered shortcuts without exposing protected typing to the event tap.
+The normal tap consumes switching chords before Carbon dispatch, avoiding
+duplicate steps. Carbon callbacks stay on the AppKit main thread; modifier
+state polling completes a Carbon-started selection when Command is released,
+including when release preceded callback delivery. Held shortcuts use macOS
+repeat timing. Escape and Return registrations exist only during a selection.
+
+A Rust child in `--guard-hotkeys` mode owns suppression of the two native
+application-switching shortcuts. It snapshots their enabled states, confirms
+readiness over JSON stdout, then waits for EOF on its stdin lifetime pipe.
+Shutdown or a core crash closes that pipe and restores the original states.
+The core unregisters its Carbon shortcuts before closing the pipe and joins
+the child. A separate held `hotkeys.lock` prevents overlapping guards.
+Secure Input itself is never disabled. Cmd-` needs no symbolic suppression.
+Forcibly killing both the core and its guard can prevent restoration; quitting
+normally is required before installing or uninstalling.
+
 An event-tap thread queues input without blocking on Accessibility (AX) calls
 or IPC. Rust observes `NSWorkspace` and AX notifications; window recency comes
 from `AXFocusedWindowChanged`. Requested focus is verified, and transient focus
@@ -172,6 +191,10 @@ not an automatic fallback after a capture error.
 
 ## Undocumented dependencies
 
+- `CGSIsSymbolicHotKeyEnabled` and `CGSSetSymbolicHotKeyEnabled`: preserve and
+  temporarily suppress native app-switching shortcuts (IDs 1 and 2) while
+  registered hotkeys own those chords. The restoration child owns these calls;
+  missing symbols, suppression errors and registration errors stop startup.
 - `_AXUIElementGetWindow`: maps AX elements to WindowServer IDs.
 - `_AXUIElementCreateWithRemoteToken`: resolves cross-Space AX elements.
 - `_SLPSSetFrontProcessWithOptions`: fronts a specific window and its process

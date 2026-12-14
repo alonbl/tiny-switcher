@@ -150,6 +150,12 @@ permission message.
 - Protected, closed, minimized or otherwise unavailable windows may not be
   capturable. Full-screen capture routing requires readable full-screen state.
 - Cmd-\` uses a physical key code, not layout-aware shortcut configuration.
+- Password fields can enable macOS Secure Input. Switching shortcuts use
+  registered hotkeys in that mode without reading protected typing. Ordinary
+  key observation, including the Cmd-W handoff, remains unavailable.
+- Quit tiny-switcher normally before replacing it. A restoration helper
+  restores Apple's shortcuts if the core crashes; forcibly killing both
+  processes can prevent that restoration.
 - Safari favicons require an accessible page URL and a local cache entry.
   Private browsing, alternate profiles, start pages and Safari Technology Preview
   may retain app icons. Same-site icons may omit page-specific details.

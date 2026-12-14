@@ -1,5 +1,6 @@
 mod discovery;
 mod favicons;
+mod hotkeys;
 mod input;
 mod installation;
 mod model;
@@ -642,6 +643,7 @@ fn run() -> Result<()> {
         }
     };
     let outcome = (|| -> Result<()> {
+        let mut hotkeys = hotkeys::Hotkeys::start(sender.clone())?;
         app.ui.permissions(native::Permissions::read(), false)?;
         app.ui.hide()?;
         objc::rc::autoreleasepool(|| -> Result<()> {
@@ -659,6 +661,7 @@ fn run() -> Result<()> {
         while !STOP.load(Ordering::Relaxed) {
             objc::rc::autoreleasepool(|| -> Result<()> {
                 workspace.pump_events(Duration::from_millis(20))?;
+                hotkeys.poll(app.session.is_some())?;
                 if STOP.load(Ordering::Relaxed) {
                     return Ok(());
                 }
@@ -667,6 +670,9 @@ fn run() -> Result<()> {
                 for event in receiver.try_iter().take(256) {
                     match event {
                         Event::Input(action) => {
+                            if matches!(action, Action::Cancel | Action::Confirm) {
+                                hotkeys.cancel();
+                            }
                             if resume_workspace && !app.awaiting_workspace_activation {
                                 app.resume_workspace()?;
                                 resume_workspace = false;
@@ -722,6 +728,7 @@ fn run() -> Result<()> {
                             refresh.insert(pid);
                         }
                         Event::WorkspaceSuspended => {
+                            hotkeys.cancel();
                             app.awaiting_workspace_activation = true;
                             app.discovery_restart = true;
                             app.discovery_retry_at = None;
@@ -845,6 +852,7 @@ fn run() -> Result<()> {
 fn main() {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match arguments.as_slice() {
+        [flag] if flag == "--guard-hotkeys" => hotkeys::guard_native_shortcuts(),
         [flag, directory] if flag == "--create-signing-p12" => {
             signing::create_p12(directory.as_ref())
         }
@@ -861,7 +869,7 @@ fn main() {
             None => run(),
         },
         _ => Err(anyhow::anyhow!(
-            "Expected no arguments, --create-signing-p12 <directory>, \
+            "Expected no arguments, --guard-hotkeys, --create-signing-p12 <directory>, \
              --sign-bundle <directory> <bundle>, --install-bundle <source> <prefix>, \
              or --uninstall-bundle <prefix>"
         )),
