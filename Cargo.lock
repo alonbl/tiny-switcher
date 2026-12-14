@@ -493,6 +493,9 @@ dependencies = [
 [[package]]
 name = "tiny-switcher-test-fixtures"
 version = "0.0.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "tiny-switcher-tools"

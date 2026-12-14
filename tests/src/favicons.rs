@@ -102,3 +102,100 @@ fn incompatible_database_is_an_error_not_a_cached_miss() {
     let db = Connection::open_in_memory().unwrap();
     assert!(lookup(&db, Path::new("/fixture"), "https://example.test/").is_err());
 }
+
+fn expensive_query(db: &Connection) -> Result<i64> {
+    Ok(db.query_row(
+        "WITH RECURSIVE numbers(n) AS (
+            VALUES(0) UNION ALL SELECT n + 1 FROM numbers WHERE n < 100000000
+         ) SELECT sum(n) FROM numbers",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+#[test]
+fn query_deadline_interrupts_sqlite_and_does_not_poison_later_queries() {
+    let db = Connection::open_in_memory().unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let start = Instant::now();
+    let error = query(&db, &cancelled, Duration::from_millis(20), expensive_query).unwrap_err();
+    assert!(
+        error.to_string().contains("execution deadline"),
+        "{error:#}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(
+        query(&db, &cancelled, QUERY_TIMEOUT, |db| {
+            Ok(db.query_row("SELECT 42", [], |row| row.get::<_, i64>(0))?)
+        })
+        .unwrap(),
+        42
+    );
+}
+
+#[test]
+fn dropping_worker_cancels_active_query_and_discards_queued_batches() {
+    let (events, results) = sync_channel(8);
+    let (started, start) = sync_channel(1);
+    let (finished, finish) = sync_channel(1);
+    let worker = Worker::start_with_load(events, move |_, cancelled| {
+        let db = Connection::open_in_memory().unwrap();
+        let result = query(&db, cancelled, Duration::from_secs(2), |db| {
+            started.send(()).unwrap();
+            expensive_query(db)
+        });
+        finished
+            .send(result.map_err(|error| error.to_string()))
+            .unwrap();
+        None
+    });
+    let request = Request {
+        generation: 1,
+        windows: vec![],
+    };
+    assert!(worker.submit(request.clone()).unwrap());
+    start.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(worker.submit(request).unwrap());
+    let begin = Instant::now();
+    drop(worker);
+    assert!(begin.elapsed() < Duration::from_secs(1));
+    let error = finish
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    assert!(
+        start.try_recv().is_err(),
+        "Queued batch ran after cancellation"
+    );
+    assert!(
+        results.try_recv().is_err(),
+        "Cancelled results were delivered"
+    );
+}
+
+#[test]
+fn diagnostics_report_transitions_and_prune_retired_windows() {
+    let first = WindowKey { pid: 10, id: 20 };
+    let second = WindowKey { pid: 10, id: 21 };
+    let mut diagnostics = Diagnostics::default();
+    assert!(diagnostics.changed(None, "Cache available"));
+    assert!(diagnostics.changed(Some(first), "No cached favicon"));
+    assert!(diagnostics.changed(Some(second), "No cached favicon"));
+    assert!(!diagnostics.changed(None, "Cache available"));
+    assert!(!diagnostics.changed(Some(first), "No cached favicon"));
+    assert!(diagnostics.changed(Some(first), "Lookup failed: interrupted"));
+    assert!(!diagnostics.changed(Some(first), "Lookup failed: interrupted"));
+    assert!(diagnostics.changed(Some(first), "Lookup failed: missing table"));
+    assert!(diagnostics.changed(Some(first), "Safari page favicon"));
+    assert!(diagnostics.changed(None, "Cache unavailable"));
+    assert!(!diagnostics.changed(None, "Cache unavailable"));
+    assert!(diagnostics.changed(None, "Cache available"));
+    diagnostics.retain_windows(&Request {
+        generation: 2,
+        windows: vec![(first, None)],
+    });
+    assert!(!diagnostics.changed(Some(first), "Safari page favicon"));
+    assert!(diagnostics.changed(Some(second), "No cached favicon"));
+    assert!(!diagnostics.changed(None, "Cache available"));
+}

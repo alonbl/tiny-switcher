@@ -1,0 +1,46 @@
+name: Pull request checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: macOS PR checks
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      RUSTUP_TOOLCHAIN: stable
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare toolchain
+        run: |
+          if [[ "$(uname -m)" != "arm64" ]]; then
+            echo "::error::Runner architecture does not match arm64"
+            exit 1
+          fi
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          xcrun --find swift-format
+          cmake --version
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+
+      - name: Build and check Release
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSIGNING_IDENTITY=-
+          cmake --build build --target check

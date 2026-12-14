@@ -32,6 +32,8 @@ struct Main {
           throw UiError("Out-of-range selection accepted")
         } catch let error as UiError where error.description == "Invalid show message" {}
         try Message.testDecoding()
+        try IPCReader.testFraming()
+        try await IPCReader.testDelivery()
         try await ui.testCopyVersionInformation()
         try ui.testProjectPage()
         try ui.testPermissionMenu()

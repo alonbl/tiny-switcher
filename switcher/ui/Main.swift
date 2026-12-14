@@ -31,24 +31,22 @@ struct TinySwitcherUI {
     app.setActivationPolicy(.accessory)
     let ui = SwitcherUI(capture: Capture())
     app.delegate = ui
-    // readLine buffers bytes across pipe reads, including split UTF-8 code points.
     DispatchQueue.global(qos: .userInitiated).async {
-      while let line = readLine() {
-        do {
-          let message = try JSONDecoder().decode(Message.self, from: Data(line.utf8))
-          DispatchQueue.main.async {
-            do { try ui.receive(message) } catch {
-              log("\(error)")
-              exit(1)
-            }
+      var reader = IPCReader(descriptor: STDIN_FILENO)
+      reader.deliver { result in
+        switch result {
+        case .success(.some(let message)):
+          do { try ui.receive(message) } catch {
+            log("\(error)")
+            exit(1)
           }
-        } catch {
+        case .success(.none):
+          app.terminate(nil)
+        case .failure(let error):
           log("Invalid IPC: \(error)")
-          DispatchQueue.main.async { exit(1) }
-          return
+          exit(1)
         }
       }
-      DispatchQueue.main.async { app.terminate(nil) }
     }
     app.run()
     withExtendedLifetime(ui) {}

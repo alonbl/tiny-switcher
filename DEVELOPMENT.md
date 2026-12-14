@@ -121,8 +121,8 @@ The `app` and `package` targets contain the core, UI and hotkey-guard executable
 Both helpers are signed individually before the enclosing app bundle is signed.
 `check` separately builds and runs the test targets, and builds a signed capture
 fixture bundle under `build/tests/`. Test bundles are never installed or
-included in the release ZIP. The guard process fixture exercises readiness,
-EOF, and exit handling without changing native shortcuts and is not bundled.
+included in the release ZIP. The guard and UI process fixtures exercise readiness, pipe faults, EOF, and
+exit handling without changing native shortcuts and are not bundled.
 
 ### Runtime processes
 
@@ -134,7 +134,17 @@ EOF, and exit handling without changing native shortcuts and is not bundled.
   Swift; readiness and user actions return on stdout, diagnostics on stderr.
   Swift decodes commands into an enum with command-specific required payloads
   and a typed switching mode; invalid payloads fail before UI dispatch.
+  Both directions require UTF-8 newline-terminated messages of at most 1 MiB
+  (excluding the newline); malformed, oversized and truncated frames fail
+  explicitly. Swift's input worker waits for each main-thread delivery before
+  reading the next message, including EOF, so pending UI callbacks cannot grow
+  without bound. Only the worker waits, never the AppKit main thread.
   UI EOF terminates the helper; quitting the UI stops the core.
+  Rust uses cancellable nonblocking UI pipes: shutdown first drains queued
+  writes and waits up to two seconds for EOF-driven exit, then cancels and
+  joins both transport workers even if a pipe is blocked. A remaining owned
+  child receives SIGTERM and another two-second wait. A timeout reports its
+  PID without force-killing; child exit remains unconfirmed.
 - Rust pumps AppKit events and explicitly registers a Quit AppleEvent handler.
   External AppleEvent delivery is initialized before the UI starts. Quit requests
   are acknowledged before orderly Rust shutdown, including during permission setup.
@@ -223,6 +233,14 @@ contents or raising windows. A Rust worker queries
 the switcher is open; discovery never waits for icons. URLs stay in memory and
 are not logged or sent to the UI. Swift decodes images off-main with size/cache
 limits and preserves their aspect ratio.
+
+Favicon shutdown cancels the active batch before joining its worker. Cancellation
+is checked between windows and by SQLite's progress handler during queries.
+Each schema check or window lookup has a 250 ms execution budget; lock contention
+retains its separate 20 ms busy timeout. These bound SQLite work, not a stalled
+operating-system file read. Cancelled batches are not delivered. Cache and
+per-window diagnostics report status changes, including changed errors and
+recovery, rather than repeating identical messages on every request.
 
 ## Previews
 
@@ -343,6 +361,13 @@ changes also invalidate its compiled output, and Rust checks use the selected
 Debug/Release profile.
 
 ## CI signing and artifacts
+
+`.github/workflows/check.yml` runs the CMake `check` target for pull requests,
+using the same macOS/Xcode toolchain as the signed build and ad-hoc signing.
+It has read-only repository permissions, does not use the signing environment
+or its credentials, and does not publish artifacts. New commits cancel an
+older check run for the same PR. These checks do not exercise live permission
+grants or replace interactive acceptance.
 
 `.github/workflows/build-artifacts.yml` builds Release artifacts on GitHub-hosted
 Apple Silicon macOS 27 runners using Xcode 27.2. Pushes to `master` and manual
@@ -499,7 +524,8 @@ builds do not recompile or re-sign.
 
 `cmake --build build --target check` runs Rust formatting, workspace-wide
 compile checks and Clippy with warnings denied, runtime and build-utility tests,
-a fragmented-UTF-8 Rust-to-Swift pipe/EOF test, and the separate Swift
+a fragmented-UTF-8 Rust-to-Swift pipe/EOF test, bounded UI transport and
+readiness/shutdown fault tests, and the separate Swift
 protocol/grid/capture-scheduling test executable. It also compiles and signs
 the production app and the separate capture-test bundle.
 

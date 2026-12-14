@@ -3,6 +3,7 @@ set(swift_binary "${CMAKE_BINARY_DIR}/swift/tiny-switcher-ui")
 set(
 	ui_runtime_sources
 		"${CMAKE_CURRENT_SOURCE_DIR}/Protocol.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Transport.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/FaviconImages.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/WindowCard.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/Capture.swift"

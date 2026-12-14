@@ -157,7 +157,8 @@ permission message.
   restores Apple's shortcuts if the core crashes; forcibly killing both
   processes can prevent that restoration. If helper shutdown times out, its
   PID is logged and restoration is unconfirmed; wait for it to exit before
-  replacing the app.
+  replacing the app. A UI shutdown timeout likewise logs its PID without
+  force-killing it; wait for that process to exit before replacing the app.
 - Safari favicons require an accessible page URL and a local cache entry.
   Private browsing, alternate profiles, start pages and Safari Technology Preview
   may retain app icons. Same-site icons may omit page-specific details.

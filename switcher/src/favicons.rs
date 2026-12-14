@@ -1,8 +1,10 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -10,6 +12,56 @@ use serde::Serialize;
 use url::Url;
 
 use crate::{Event, STOP, model::WindowKey};
+
+const QUERY_TIMEOUT: Duration = Duration::from_millis(250);
+
+fn stopping(cancelled: &AtomicBool) -> bool {
+    cancelled.load(Ordering::Relaxed) || STOP.load(Ordering::Relaxed)
+}
+
+fn query<T>(
+    db: &Connection,
+    cancelled: &Arc<AtomicBool>,
+    timeout: Duration,
+    operation: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    ensure!(!stopping(cancelled), "Safari favicon query cancelled");
+    let deadline = Instant::now() + timeout;
+    let stop = Arc::clone(cancelled);
+    db.progress_handler(
+        1000,
+        Some(move || stopping(&stop) || Instant::now() >= deadline),
+    );
+    let result = operation(db);
+    db.progress_handler(0, None::<fn() -> bool>);
+    ensure!(!stopping(cancelled), "Safari favicon query cancelled");
+    ensure!(
+        Instant::now() < deadline,
+        "Safari favicon query exceeded its execution deadline"
+    );
+    result
+}
+
+#[derive(Default)]
+struct Diagnostics {
+    statuses: HashMap<Option<WindowKey>, String>,
+}
+
+impl Diagnostics {
+    fn changed(&mut self, key: Option<WindowKey>, status: &str) -> bool {
+        if self.statuses.get(&key).is_some_and(|last| last == status) {
+            return false;
+        }
+        self.statuses.insert(key, status.into());
+        true
+    }
+
+    fn retain_windows(&mut self, request: &Request) {
+        let keys: HashSet<_> = request.windows.iter().map(|(key, _)| *key).collect();
+        self.statuses
+            .retain(|key, _| key.is_none_or(|key| keys.contains(&key)));
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Request {
@@ -97,24 +149,47 @@ fn lookup(db: &Connection, root: &Path, raw: &str) -> Result<Option<CachedIcon>>
     }))
 }
 
-fn load(request: Request, root: &Path) -> Loaded {
+fn load(
+    request: Request,
+    root: &Path,
+    cancelled: &Arc<AtomicBool>,
+    diagnostics: &mut Diagnostics,
+) -> Option<Loaded> {
+    if stopping(cancelled) {
+        return None;
+    }
     let database = (|| -> Result<Connection> {
         let db =
             Connection::open_with_flags(root.join("favicons.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .context("Cannot read Safari favicon cache; check Full Disk Access")?;
         db.busy_timeout(Duration::from_millis(20))?;
-        db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?;
+        query(&db, cancelled, QUERY_TIMEOUT, |db| {
+            Ok(db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?)
+        })?;
         Ok(db)
     })();
-    if let Err(error) = &database {
-        eprintln!("tiny-switcher: Safari favicons: {error:#}");
+    if stopping(cancelled) {
+        return None;
     }
-    let icons = request.windows.iter().map(|(key, url)| {
-        let (path, status) = match (url, &database) {
+    let cache_status = match &database {
+        Ok(_) => "Cache available".into(),
+        Err(error) => format!("{error:#}"),
+    };
+    if diagnostics.changed(None, &cache_status) {
+        eprintln!("tiny-switcher: Safari favicons: {cache_status}");
+    }
+    diagnostics.retain_windows(&request);
+    let mut icons = Vec::with_capacity(request.windows.len());
+    for (key, url) in &request.windows {
+        if stopping(cancelled) {
+            return None;
+        }
+        let mut detail = None;
+        let (path, status): (Option<PathBuf>, String) = match (url, &database) {
             (None, _) => (None, "Safari page URL not yet available; retrying through Accessibility".into()),
             (Some(_), Err(_)) => (None,
                 "Safari favicon cache unavailable; check Full Disk Access and restart tiny-switcher".into()),
-            (Some(url), Ok(db)) => match lookup(db, root, url) {
+            (Some(url), Ok(db)) => match query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, root, url)) {
                 Ok(Some(icon)) => (Some(icon.path), if icon.site_icon {
                     "Safari cached site icon (exact page unavailable)"
                 } else {
@@ -122,40 +197,72 @@ fn load(request: Request, root: &Path) -> Loaded {
                 }.into()),
                 Ok(None) => (None, "No cached favicon for this Safari page or site".into()),
                 Err(error) => {
-                    eprintln!("tiny-switcher: Safari favicon lookup: {error:#}");
+                    detail = Some(format!("{error:#}"));
                     (None, "Safari favicon lookup failed; see diagnostic log".into())
                 }
             },
         };
-        eprintln!(
-            "tiny-switcher: Safari favicon {}/{}: {status}",
-            key.pid, key.id
-        );
-        Icon { pid: key.pid, window_id: key.id, path, status }
-    }).collect();
-    Loaded {
+        if stopping(cancelled) {
+            return None;
+        }
+        let diagnostic = match detail {
+            Some(detail) => format!("{status}: {detail}"),
+            None => status.clone(),
+        };
+        if diagnostics.changed(Some(*key), &diagnostic) {
+            eprintln!(
+                "tiny-switcher: Safari favicon {}/{}: {diagnostic}",
+                key.pid, key.id
+            );
+        }
+        icons.push(Icon {
+            pid: key.pid,
+            window_id: key.id,
+            path,
+            status,
+        });
+    }
+    Some(Loaded {
         request,
         icons,
         cache_available: database.is_ok(),
-    }
+    })
 }
 
 pub struct Worker {
     requests: Option<SyncSender<Request>>,
     thread: Option<JoinHandle<()>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Worker {
     pub fn start(events: SyncSender<Event>) -> Result<Self> {
         let root = PathBuf::from(std::env::var_os("HOME").context("HOME is missing")?)
             .join("Library/Safari/Favicon Cache");
+        let mut diagnostics = Diagnostics::default();
+        Ok(Self::start_with_load(events, move |request, cancelled| {
+            load(request, &root, cancelled, &mut diagnostics)
+        }))
+    }
+
+    fn start_with_load(
+        events: SyncSender<Event>,
+        mut load: impl FnMut(Request, &Arc<AtomicBool>) -> Option<Loaded> + Send + 'static,
+    ) -> Self {
         let (requests, receiver) = sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
         let thread = std::thread::spawn(move || {
             for request in receiver {
-                if STOP.load(Ordering::Relaxed) {
+                if stopping(&stop) {
                     break;
                 }
-                let loaded = load(request, &root);
+                let Some(loaded) = load(request, &stop) else {
+                    break;
+                };
+                if stopping(&stop) {
+                    break;
+                }
                 if events.try_send(Event::Favicons(loaded)).is_err() {
                     eprintln!("tiny-switcher: favicon result queue full or closed; stopping");
                     STOP.store(true, Ordering::Relaxed);
@@ -163,10 +270,11 @@ impl Worker {
                 }
             }
         });
-        Ok(Self {
+        Self {
             requests: Some(requests),
             thread: Some(thread),
-        })
+            cancelled,
+        }
     }
 
     pub fn submit(&self, request: Request) -> Result<bool> {
@@ -185,6 +293,7 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
         self.requests.take();
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()

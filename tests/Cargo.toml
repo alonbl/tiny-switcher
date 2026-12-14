@@ -7,3 +7,10 @@ license = "BSD-3-Clause"
 [[bin]]
 name = "tiny-switcher-guard-fixture"
 path = "src/guard_fixture.rs"
+
+[[bin]]
+name = "tiny-switcher-ui-fixture"
+path = "src/ui_fixture.rs"
+
+[dependencies]
+libc = "0.2"

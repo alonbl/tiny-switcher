@@ -1,6 +1,8 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -13,6 +15,79 @@ use crate::{
     model::{Entry, Mode, Session},
     native::{Permission, Permissions},
 };
+
+const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn nonblocking(pipe: &impl AsRawFd) -> Result<()> {
+    let fd = pipe.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error()).context("Cannot make UI pipe nonblocking");
+    }
+    Ok(())
+}
+
+fn read_line(reader: &mut impl BufRead, cancelled: &AtomicBool) -> Result<Option<String>> {
+    let mut line = Vec::new();
+    loop {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let bytes = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(POLL_INTERVAL);
+                continue;
+            }
+            Err(error) => return Err(error).context("Cannot read UI pipe"),
+        };
+        if bytes.is_empty() {
+            ensure!(line.is_empty(), "Truncated UI message at EOF");
+            return Ok(None);
+        }
+        let newline = bytes.iter().position(|byte| *byte == b'\n');
+        let length = newline.unwrap_or(bytes.len());
+        ensure!(
+            length <= MAX_MESSAGE_BYTES - line.len(),
+            "UI response exceeds 1 MiB"
+        );
+        line.extend_from_slice(&bytes[..length]);
+        reader.consume(length + usize::from(newline.is_some()));
+        if newline.is_some() {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return String::from_utf8(line)
+                .context("UI response is not valid UTF-8")
+                .map(Some);
+        }
+    }
+}
+
+fn write_message(writer: &mut impl Write, mut bytes: &[u8], cancelled: &AtomicBool) -> Result<()> {
+    while !bytes.is_empty() && !cancelled.load(Ordering::Relaxed) {
+        match writer.write(bytes) {
+            Ok(0) => bail!("UI pipe write returned zero"),
+            Ok(count) => bytes = &bytes[count..],
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(POLL_INTERVAL);
+            }
+            Err(error) => return Err(error).context("Cannot write UI pipe"),
+        }
+    }
+    Ok(())
+}
+
+fn notify_closed(sender: &SyncSender<Event>) {
+    if sender.try_send(Event::UiClosed).is_err() {
+        STOP.store(true, Ordering::Relaxed);
+    }
+}
 
 #[derive(Serialize)]
 #[serde(tag = "command", rename_all = "lowercase")]
@@ -75,6 +150,8 @@ pub struct Ui {
     outgoing: Option<SyncSender<Vec<u8>>>,
     writer: Option<JoinHandle<()>>,
     reader: Option<JoinHandle<()>>,
+    cancelled: Arc<AtomicBool>,
+    shutdown_timeout: Duration,
     generation: u64,
     visible: bool,
 }
@@ -82,7 +159,21 @@ pub struct Ui {
 impl Ui {
     pub fn start(sender: SyncSender<Event>) -> Result<Self> {
         let executable = std::env::current_exe()?.with_file_name("tiny-switcher-ui");
-        let mut child = Command::new(&executable)
+        Self::spawn(
+            &mut Command::new(executable),
+            sender,
+            STARTUP_TIMEOUT,
+            SHUTDOWN_TIMEOUT,
+        )
+    }
+
+    fn spawn(
+        command: &mut Command,
+        sender: SyncSender<Event>,
+        startup_timeout: Duration,
+        shutdown_timeout: Duration,
+    ) -> Result<Self> {
+        let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -90,43 +181,74 @@ impl Ui {
             .with_context(|| {
                 format!(
                     "Cannot launch {}. Build the CMake app target.",
-                    executable.display()
+                    command.get_program().to_string_lossy()
                 )
             })?;
-        let mut stdin = child.stdin.take().context("UI stdin pipe missing")?;
-        let stdout = child.stdout.take().context("UI stdout pipe missing")?;
+        // Establish child ownership before any fallible pipe setup.
+        let mut ui = Self {
+            child,
+            outgoing: None,
+            writer: None,
+            reader: None,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            shutdown_timeout,
+            generation: 0,
+            visible: false,
+        };
+        let mut stdin = ui.child.stdin.take().context("UI stdin pipe missing")?;
+        let stdout = ui.child.stdout.take().context("UI stdout pipe missing")?;
+        nonblocking(&stdin)?;
+        nonblocking(&stdout)?;
         let (outgoing, messages) = sync_channel::<Vec<u8>>(16);
-        let writer = std::thread::spawn(move || {
+        let cancelled = Arc::clone(&ui.cancelled);
+        let writer_sender = sender.clone();
+        ui.outgoing = Some(outgoing);
+        ui.writer = Some(std::thread::spawn(move || {
             for bytes in messages {
-                if let Err(error) = stdin.write_all(&bytes).and_then(|()| stdin.flush()) {
-                    eprintln!("tiny-switcher: UI write failed: {error}");
-                    STOP.store(true, Ordering::Relaxed);
+                if cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Err(error) = write_message(&mut stdin, &bytes, &cancelled) {
+                    eprintln!("tiny-switcher: UI write failed: {error:#}");
+                    notify_closed(&writer_sender);
                     break;
                 }
             }
             // Closing stdin tells the UI to retire its panel and exit.
-        });
+        }));
         let (ready_tx, ready_rx) = sync_channel(1);
-        let reader = std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                match line {
-                    Ok(line) if line == "READY" => {
-                        if ready_tx.try_send(()).is_err() {
-                            eprintln!("tiny-switcher: duplicate or late UI readiness");
-                        }
+        let cancelled = Arc::clone(&ui.cancelled);
+        ui.reader = Some(std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut ready = false;
+            loop {
+                let line = match read_line(&mut reader, &cancelled) {
+                    Ok(Some(line)) => line,
+                    Ok(None) => break,
+                    Err(error) => {
+                        let message = format!("{error:#}");
+                        eprintln!("tiny-switcher: UI pipe failed: {message}");
+                        let _ = ready_tx.try_send(Err(message));
+                        break;
                     }
-                    Ok(line) if line == "QUIT" => break,
-                    Ok(line) if line == "REQUEST_FAVICON_ACCESS" => {
+                };
+                match line.as_str() {
+                    "READY" => {
+                        if ready || ready_tx.try_send(Ok(())).is_err() {
+                            eprintln!("tiny-switcher: duplicate or late UI readiness");
+                            break;
+                        }
+                        ready = true;
+                    }
+                    "QUIT" => break,
+                    "REQUEST_FAVICON_ACCESS" => {
                         if let Err(error) = sender.try_send(Event::RequestFaviconAccess) {
                             eprintln!("tiny-switcher: cannot request favicon access: {error}");
                             STOP.store(true, Ordering::Relaxed);
                             break;
                         }
                     }
-                    Ok(line)
-                        if line == "REQUEST_ACCESSIBILITY"
-                            || line == "REQUEST_INPUT_MONITORING" =>
-                    {
+                    "REQUEST_ACCESSIBILITY" | "REQUEST_INPUT_MONITORING" => {
                         let permission = if line == "REQUEST_ACCESSIBILITY" {
                             Permission::Accessibility
                         } else {
@@ -138,7 +260,7 @@ impl Ui {
                             break;
                         }
                     }
-                    Ok(line) => match MouseAction::parse(&line) {
+                    line => match MouseAction::parse(line) {
                         Ok(action) => {
                             if let Err(error) = sender.try_send(Event::Mouse(action)) {
                                 eprintln!("tiny-switcher: cannot queue mouse action: {error}");
@@ -146,29 +268,21 @@ impl Ui {
                                 break;
                             }
                         }
-                        Err(error) => eprintln!("tiny-switcher: invalid UI response: {error:#}"),
+                        Err(error) => {
+                            let message = format!("Invalid UI response: {error:#}");
+                            eprintln!("tiny-switcher: {message}");
+                            let _ = ready_tx.try_send(Err(message));
+                            break;
+                        }
                     },
-                    Err(error) => {
-                        eprintln!("tiny-switcher: UI pipe failed: {error}");
-                        break;
-                    }
                 }
             }
-            if sender.try_send(Event::UiClosed).is_err() {
-                STOP.store(true, Ordering::Relaxed);
-            }
-        });
-        let ui = Self {
-            child,
-            outgoing: Some(outgoing),
-            writer: Some(writer),
-            reader: Some(reader),
-            generation: 0,
-            visible: false,
-        };
+            notify_closed(&sender);
+        }));
         ready_rx
-            .recv_timeout(Duration::from_secs(10))
-            .context("UI did not report ready")?;
+            .recv_timeout(startup_timeout)
+            .context("UI did not report ready")?
+            .map_err(anyhow::Error::msg)?;
         Ok(ui)
     }
 
@@ -177,7 +291,7 @@ impl Ui {
             bail!("UI exited: {status}");
         }
         let mut bytes = serde_json::to_vec(&message)?;
-        ensure!(bytes.len() <= 1024 * 1024, "UI message exceeds 1 MiB");
+        ensure!(bytes.len() <= MAX_MESSAGE_BYTES, "UI message exceeds 1 MiB");
         bytes.push(b'\n');
         self.outgoing
             .as_ref()
@@ -244,52 +358,58 @@ impl Ui {
     }
 }
 
-impl Drop for Ui {
-    fn drop(&mut self) {
-        self.outgoing.take();
-        let mut deadline = Instant::now() + Duration::from_secs(2);
-        let mut terminating = false;
+impl Ui {
+    fn wait_for_exit(&mut self) -> Result<bool> {
+        let deadline = Instant::now() + self.shutdown_timeout;
         loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20))
-                }
-
-                Ok(None) if !terminating => {
-                    eprintln!(
-                        "tiny-switcher: UI did not exit on EOF; sending SIGTERM to owned child {}",
-                        self.child.id()
-                    );
-                    let result = unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
-                    if result != 0 {
-                        eprintln!(
-                            "tiny-switcher: UI SIGTERM failed: {}",
-                            std::io::Error::last_os_error()
-                        );
-                    }
-                    terminating = true;
-                    deadline = Instant::now() + Duration::from_secs(2);
-                }
-                Ok(None) => {
-                    eprintln!(
-                        "tiny-switcher: UI PID {} did not exit; no force-kill attempted",
-                        self.child.id()
-                    );
-                    return;
-                }
-                Err(error) => {
-                    eprintln!("tiny-switcher: UI status failed: {error}");
-                    return;
-                }
+            if self.child.try_wait()?.is_some() {
+                return Ok(true);
             }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(false);
+            }
+            std::thread::sleep(remaining.min(POLL_INTERVAL));
         }
+    }
+
+    fn shutdown(&mut self) -> Result<()> {
+        self.outgoing.take();
+        drop(self.child.stdin.take());
+        let exited = self.wait_for_exit();
+        // A child (or an inherited pipe in its descendant) can keep either pipe
+        // blocked indefinitely. Cancel nonblocking I/O before joining, even on error.
+        self.cancelled.store(true, Ordering::Relaxed);
         for thread in [&mut self.writer, &mut self.reader] {
             if let Some(thread) = thread.take()
                 && thread.join().is_err()
             {
                 eprintln!("tiny-switcher: UI transport thread panicked");
             }
+        }
+        if exited? || self.child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        eprintln!(
+            "tiny-switcher: UI did not exit after closing transport; sending SIGTERM to owned child {}",
+            self.child.id()
+        );
+        if unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) } != 0 {
+            return Err(std::io::Error::last_os_error()).context("UI SIGTERM failed");
+        }
+        ensure!(
+            self.wait_for_exit()?,
+            "UI PID {} did not exit; transport stopped, no force-kill attempted",
+            self.child.id()
+        );
+        Ok(())
+    }
+}
+
+impl Drop for Ui {
+    fn drop(&mut self) {
+        if let Err(error) = self.shutdown() {
+            eprintln!("tiny-switcher: UI shutdown failed: {error:#}");
         }
     }
 }
