@@ -791,7 +791,7 @@ fn retry_document<'a>(
 ) {
     let Some(window) = windows
         .filter(|window| window.document_retry_at.is_some_and(|due| due <= now))
-        .min_by_key(|window| window.document_retry_at)
+        .min_by_key(|window| (window.document_url.is_some(), window.document_retry_at))
     else {
         return;
     };

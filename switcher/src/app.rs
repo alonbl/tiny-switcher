@@ -180,7 +180,7 @@ impl App {
             );
             self.ui.show(session)?;
             self.tracker.queue_safari_documents(session.scope_pid);
-            self.favicon_retry_at = Instant::now() + Duration::from_millis(500);
+            self.favicon_retry_at = Instant::now();
         } else {
             self.ui.error(match mode {
                 Mode::AllWindows => "No accessible windows or running applications",
@@ -363,7 +363,7 @@ impl App {
         let now = Instant::now();
         if now >= self.favicon_retry_at {
             self.tracker.retry_safari_document(now, session.scope_pid);
-            self.favicon_retry_at = Instant::now() + Duration::from_millis(500);
+            self.favicon_retry_at = Instant::now() + Duration::from_millis(50);
         }
         let mut windows = Vec::new();
         for entry in &session.entries {

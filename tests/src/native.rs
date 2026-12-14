@@ -187,6 +187,51 @@ fn closed_marker_requires_confirmed_absence_not_discovery_or_access_failure() {
 }
 
 #[test]
+fn changed_safari_page_precedes_revalidation_of_other_cached_pages() {
+    let now = Instant::now();
+    let mut windows: Vec<_> = (1..=19)
+        .map(|id| {
+            let mut window = cached_window(id, "Cached page");
+            window.document_url = Some("https://example.test/cached".into());
+            window.document_retry_at = Some(now);
+            window
+        })
+        .collect();
+    let mut changed = cached_window(19, "New tab");
+    changed.document_retry_at = Some(now + Duration::from_millis(1));
+    merge_windows(&mut windows, vec![changed]);
+    retry_document(
+        windows.iter_mut(),
+        now + Duration::from_millis(1),
+        |window| {
+            assert_eq!(window.key.id, 19);
+            Ok(Some("https://example.test/new-tab".into()))
+        },
+    );
+    assert_eq!(
+        windows[18].document_url.as_deref(),
+        Some("https://example.test/new-tab")
+    );
+
+    let mut restored = cached_window(19, "Cached page");
+    restored.document_retry_at = Some(now + Duration::from_millis(2));
+    merge_windows(&mut windows, vec![restored]);
+    retry_document(
+        windows.iter_mut(),
+        now + Duration::from_millis(2),
+        |window| {
+            assert_eq!(window.key.id, 19);
+            Ok(Some("https://example.test/cached".into()))
+        },
+    );
+    assert!(
+        windows.iter().all(|window| {
+            window.document_url.as_deref() == Some("https://example.test/cached")
+        })
+    );
+}
+
+#[test]
 fn missing_safari_urls_retry_one_at_a_time_and_stop_after_recovery() {
     let now = Instant::now();
     let mut windows = [cached_window(10, "Loading"), cached_window(11, "Timed out")];

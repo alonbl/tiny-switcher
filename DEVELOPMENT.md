@@ -238,9 +238,12 @@ Suspending the workspace cancels an open switch or pending close handoff.
 A bounded AX search reads Safari's `AXWebArea` URL without traversing page
 contents or raising windows. A Rust worker queries
 `~/Library/Safari/Favicon Cache/favicons.db` read-only. Missing URLs retry while
-the switcher is open; discovery never waits for icons. URLs stay in memory and
-are not logged or sent to the UI. Swift decodes images off-main with size/cache
-limits and preserves their aspect ratio.
+the switcher is open; discovery never waits for icons. URL reads start as soon
+as the overlay opens, with one window read per pass and a 50 ms pause between
+reads. Missing or changed page URLs take priority over revalidating known URLs,
+so a tab change does not wait behind every other Safari window.
+URLs stay in memory and are not logged or sent to the UI. Swift decodes images
+off-main with size/cache limits and preserves their aspect ratio.
 
 Favicon shutdown cancels the active batch before joining its worker. Cancellation
 is checked between windows and by SQLite's progress handler during queries.
