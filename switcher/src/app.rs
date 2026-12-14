@@ -73,6 +73,7 @@ struct App {
     favicon_request: Option<favicons::Request>,
     favicon_access_pending: bool,
     favicon_retry_at: Instant,
+    favicon_reload_at: Option<Instant>,
 }
 
 struct PendingClose {
@@ -179,7 +180,7 @@ impl App {
                 session.entries[session.selected].pid, session.entries[session.selected].window_id
             );
             self.ui.show(session)?;
-            self.tracker.queue_safari_documents(session.scope_pid);
+            self.tracker.queue_browser_documents(session.scope_pid);
             self.favicon_retry_at = Instant::now();
         } else {
             self.ui.error(match mode {
@@ -347,6 +348,7 @@ impl App {
     }
 
     fn request_favicons(&mut self) -> Result<()> {
+        self.ui.flush_favicons()?;
         if self.favicon_access_pending {
             if self.favicons.submit(favicons::Request {
                 generation: 0,
@@ -362,22 +364,24 @@ impl App {
         };
         let now = Instant::now();
         if now >= self.favicon_retry_at {
-            self.tracker.retry_safari_document(now, session.scope_pid);
+            self.tracker.retry_browser_document(now, session.scope_pid);
             self.favicon_retry_at = Instant::now() + Duration::from_millis(50);
         }
         let mut windows = Vec::new();
         for entry in &session.entries {
-            if let Some(app) = self
-                .tracker
-                .apps
-                .get(&entry.pid)
-                .filter(|app| app.info.safari)
+            if let Some(app) = self.tracker.apps.get(&entry.pid)
+                && let Some(browser) = app.info.browser
                 && let Some(window) = app
                     .windows
                     .iter()
                     .find(|window| Some(window.key.id) == entry.window_id)
             {
-                windows.push((window.key, window.document_url.clone()));
+                windows.push(favicons::WindowRequest {
+                    key: window.key,
+                    browser,
+                    url: window.document_url.clone(),
+                    url_pending: window.document_url_pending(),
+                });
             }
         }
         let request = favicons::Request {
@@ -385,10 +389,12 @@ impl App {
             windows,
         };
         if !request.windows.is_empty()
-            && self.favicon_request.as_ref() != Some(&request)
+            && (self.favicon_request.as_ref() != Some(&request)
+                || self.favicon_reload_at.is_some_and(|due| now >= due))
             && self.favicons.submit(request.clone())?
         {
             self.favicon_request = Some(request);
+            self.favicon_reload_at = None;
         }
         Ok(())
     }
@@ -516,6 +522,7 @@ pub fn run() -> Result<()> {
         favicon_request: None,
         favicon_access_pending: false,
         favicon_retry_at: Instant::now(),
+        favicon_reload_at: None,
     };
     if !native::Permissions::read().accessibility {
         native::Permission::Accessibility.request();
@@ -718,6 +725,9 @@ pub fn run() -> Result<()> {
                                 && app.favicon_request.as_ref() == Some(&loaded.request)
                             {
                                 app.ui.favicons(loaded.request.generation, &loaded.icons)?;
+                                app.favicon_reload_at = loaded
+                                    .retry
+                                    .then(|| Instant::now() + Duration::from_millis(500));
                             }
                         }
                         Event::RequestFaviconAccess => app.favicon_access_pending = true,

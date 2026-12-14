@@ -11,6 +11,7 @@ extension Message {
       #"{"command":"error","message":"Fixture error"}"#,
       #"{"command":"notice","message":"Fixture notice"}"#,
       #"{"command":"favicons","generation":1,"icons":[]}"#,
+      #"{"command":"favicons","generation":1,"icons":[{"pid":1,"window_id":2,"data":"AQID","status":"Firefox page favicon"}]}"#,
       #"{"command":"faviconaccess","available":false}"#,
     ] {
       _ = try decoder.decode(Message.self, from: Data(json.utf8))
@@ -26,6 +27,9 @@ extension Message {
       #"{"command":"notice","message":null}"#,
       #"{"command":"favicons","generation":1}"#,
       #"{"command":"favicons","generation":0,"icons":[]}"#,
+      #"{"command":"favicons","generation":1,"icons":[{"pid":1,"window_id":2,"data":"invalid base64","status":""}]}"#,
+      #"{"command":"favicons","generation":1,"icons":[{"pid":1,"window_id":2,"data":"","status":""}]}"#,
+      #"{"command":"favicons","generation":1,"icons":[{"pid":1,"window_id":2,"data":"AQID","path":"/tmp/icon","status":""}]}"#,
       #"{"command":"faviconaccess"}"#,
       #"{"command":"show","mode":"all_windows","generation":1,"selected":0,"entries":[{"pid":1,"window_id":1,"title":"A","app_name":"Test","minimized":false,"closed":false},{"pid":1,"window_id":1,"title":"B","app_name":"Test","minimized":false,"closed":false}]}"#,
     ] {
@@ -38,6 +42,23 @@ extension Message {
         rejected = true
       }
       guard rejected else { throw UiError("Invalid typed IPC accepted: \(json)") }
+    }
+    for count in [256 * 1024, 256 * 1024 + 1] {
+      let encoded = Data(repeating: 1, count: count).base64EncodedString()
+      let json = """
+        {"command":"favicons","generation":1,"icons":[{"pid":1,"window_id":2,"data":"\(encoded)","status":""}]}
+        """
+      var accepted = false
+      do {
+        let message = try decoder.decode(Message.self, from: Data(json.utf8))
+        guard case .favicons(_, let icons) = message, icons.first?.data?.count == count else {
+          throw UiError("Inline favicon bytes changed during decoding")
+        }
+        accepted = true
+      } catch let error as UiError where error.description == "Invalid favicon response" {}
+      guard accepted == (count == 256 * 1024) else {
+        throw UiError("Inline favicon size limit was not enforced")
+      }
     }
   }
 }

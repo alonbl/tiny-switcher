@@ -181,6 +181,55 @@ fn bounded_lines_preserve_fragmented_utf8_and_exact_limit() {
 }
 
 #[test]
+fn inline_favicons_split_into_bounded_frames_without_losing_targets() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let data = STANDARD.encode(vec![0xab; 256 * 1024]);
+    let mut icons: Vec<_> = (1..=5)
+        .map(|id| crate::favicons::Icon {
+            pid: 42,
+            window_id: id,
+            path: None,
+            data: Some(data.clone()),
+            status: "Firefox page favicon".into(),
+        })
+        .collect();
+    let frames = favicon_messages(7, &icons).unwrap();
+    assert_eq!(frames.len(), 3);
+    let mut ids = Vec::new();
+    for frame in frames {
+        assert!(frame.len() <= MAX_MESSAGE_BYTES + 1);
+        assert_eq!(frame.last(), Some(&b'\n'));
+        let json: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(json["generation"], 7);
+        for icon in json["icons"].as_array().unwrap() {
+            assert_eq!(icon["data"], data);
+            ids.push(icon["window_id"].as_u64().unwrap());
+        }
+    }
+    assert_eq!(ids, [1, 2, 3, 4, 5]);
+    icons[0].status = "x".repeat(MAX_MESSAGE_BYTES);
+    assert!(favicon_messages(7, &icons).is_err());
+}
+
+#[test]
+fn favicon_backpressure_retains_frames_in_order_and_reports_disconnection() {
+    let (sender, receiver) = sync_channel(1);
+    sender.send(vec![0]).unwrap();
+    let mut pending = VecDeque::from([vec![1], vec![2]]);
+    flush_favicon_frame(&mut pending, &sender).unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(receiver.recv().unwrap(), [0]);
+    flush_favicon_frame(&mut pending, &sender).unwrap();
+    assert_eq!(receiver.recv().unwrap(), [1]);
+    flush_favicon_frame(&mut pending, &sender).unwrap();
+    assert_eq!(receiver.recv().unwrap(), [2]);
+    assert!(pending.is_empty());
+    pending.push_back(vec![3]);
+    drop(receiver);
+    assert!(flush_favicon_frame(&mut pending, &sender).is_err());
+}
+
+#[test]
 fn swift_helper_rejects_malformed_oversized_and_truncated_input() -> Result<()> {
     for bytes in [
         b"not JSON\n".to_vec(),

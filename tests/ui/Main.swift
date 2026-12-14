@@ -56,6 +56,7 @@ struct Main {
           throw UiError("Favicon decoder enlarged a tiny bitmap")
         }
         try FaviconImages.testRepresentations()
+        try await ui.testInlineFavicons(imageData)
         let faviconCard = WindowCard(entry: entry)
         try faviconCard.testFavicon(favicon)
         withExtendedLifetime(faviconCard) {}
@@ -63,7 +64,7 @@ struct Main {
           _ = try FaviconImages.decode(Data(repeating: 0, count: 256 * 1024 + 1))
           throw UiError("Oversized favicon accepted")
         } catch let error as UiError
-          where error.description == "Safari favicon is invalid or exceeds image limits"
+          where error.description == "Favicon is invalid or exceeds image limits"
         {}
         try await ui.testPreviewScheduling()
         print(

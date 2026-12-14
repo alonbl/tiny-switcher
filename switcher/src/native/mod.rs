@@ -30,7 +30,7 @@ use core_foundation_sys::string::CFStringRef;
 use objc::runtime::{BOOL, Class, Object, YES};
 use objc::{msg_send, sel, sel_impl};
 
-use crate::{Event, STOP, discovery, emit, model::WindowKey};
+use crate::{Event, STOP, discovery, emit, favicons::Browser, model::WindowKey};
 
 type Id = *mut Object;
 
@@ -79,7 +79,7 @@ pub struct AppInfo {
     pub pid: i32,
     pub name: String,
     pub hidden: bool,
-    pub safari: bool,
+    pub browser: Option<Browser>,
 }
 
 pub fn apps() -> Result<Vec<AppInfo>> {
@@ -111,7 +111,7 @@ pub fn apps() -> Result<Vec<AppInfo>> {
                     name
                 },
                 hidden: hidden == YES,
-                safari: string(bundle_id) == "com.apple.Safari",
+                browser: Browser::from_bundle_id(&string(bundle_id)),
             });
         }
         Ok(result)
@@ -180,7 +180,7 @@ fn window(element: Element, info: &AppInfo) -> Result<Window> {
         minimized,
         fullscreen: None,
         document_url: None,
-        document_retry_at: info.safari.then(Instant::now),
+        document_retry_at: info.browser.map(|_| Instant::now()),
         element,
     };
     window.refresh_fullscreen();
@@ -501,20 +501,24 @@ impl Window {
     }
 
     fn update_document(&mut self, result: Result<Option<String>>, now: Instant) {
-        self.document_url = match result {
-            Ok(url) => url,
+        self.document_retry_at = Some(now + Duration::from_secs(2));
+        match result {
+            Ok(Some(url)) => {
+                self.document_url = Some(url);
+                self.document_retry_at = None;
+            }
+            Ok(None) => {}
             Err(error) => {
                 eprintln!(
-                    "tiny-switcher: Safari page metadata for {:?}: {error:#}",
+                    "tiny-switcher: browser page metadata for {:?}: {error:#}",
                     self.key
                 );
-                None
             }
-        };
-        self.document_retry_at = self
-            .document_url
-            .is_none()
-            .then_some(now + Duration::from_secs(2));
+        }
+    }
+
+    pub fn document_url_pending(&self) -> bool {
+        self.document_retry_at.is_some()
     }
 
     pub fn is_live(&self) -> Result<bool> {
@@ -571,12 +575,12 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    pub fn queue_safari_documents(&mut self, scope: Option<i32>) {
+    pub fn queue_browser_documents(&mut self, scope: Option<i32>) {
         let now = Instant::now();
         for app in self
             .apps
             .values_mut()
-            .filter(|app| app.info.safari && scope.is_none_or(|pid| pid == app.info.pid))
+            .filter(|app| app.info.browser.is_some() && scope.is_none_or(|pid| pid == app.info.pid))
         {
             for window in &mut app.windows {
                 window.document_retry_at.get_or_insert(now);
@@ -584,14 +588,34 @@ impl Tracker {
         }
     }
 
-    pub fn retry_safari_document(&mut self, now: Instant, scope: Option<i32>) {
+    pub fn retry_browser_document(&mut self, now: Instant, scope: Option<i32>) {
+        let firefox_apps: HashMap<_, _> = self
+            .apps
+            .values()
+            .filter(|app| {
+                app.info.browser == Some(Browser::Firefox)
+                    && scope.is_none_or(|pid| pid == app.info.pid)
+            })
+            .map(|app| (app.info.pid, app.app.clone()))
+            .collect();
         retry_document(
             self.apps
                 .values_mut()
-                .filter(|app| app.info.safari && scope.is_none_or(|pid| pid == app.info.pid))
+                .filter(|app| {
+                    app.info.browser.is_some() && scope.is_none_or(|pid| pid == app.info.pid)
+                })
                 .flat_map(|app| &mut app.windows),
             now,
-            |window| window.element.document_url(),
+            |window| {
+                if let Some(app) = firefox_apps.get(&window.key.pid) {
+                    // Firefox enables its lazy tree when the application's role is queried.
+                    ensure!(
+                        app.text("AXRole")? == "AXApplication",
+                        "Firefox did not expose its application Accessibility role"
+                    );
+                }
+                window.element.document_url()
+            },
         );
     }
 

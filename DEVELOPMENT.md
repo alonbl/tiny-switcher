@@ -235,15 +235,53 @@ Suspending the workspace cancels an open switch or pending close handoff.
 
 ## Favicons
 
-A bounded AX search reads Safari's `AXWebArea` URL without traversing page
-contents or raising windows. A Rust worker queries
+A bounded AX search reads Safari and Firefox `AXWebArea` URLs without traversing
+page contents or raising windows. A Rust worker queries
 `~/Library/Safari/Favicon Cache/favicons.db` read-only. Missing URLs retry while
 the switcher is open; discovery never waits for icons. URL reads start as soon
 as the overlay opens, with one window read per pass and a 50 ms pause between
 reads. Missing or changed page URLs take priority over revalidating known URLs,
 so a tab change does not wait behind every other Safari window.
-URLs stay in memory and are not logged or sent to the UI. Swift decodes images
+Discovered window URLs stay in memory and are not logged or sent to the UI. Swift decodes images
 off-main with size/cache limits and preserves their aspect ratio.
+
+Firefox uses the same bounded URL search and retry scheduling. Mozilla's
+[`MOXWebAreaAccessible`](https://github.com/mozilla/gecko-dev/blob/master/accessible/mac/MOXWebAreaAccessible.mm)
+exposes `AXWebArea` and `AXURL`. Before each lazy Firefox URL read, Rust queries
+the application's `AXRole`. Firefox's
+[`GeckoNSApplication`](https://github.com/mozilla/gecko-dev/blob/master/accessible/mac/Platform.mm)
+initializes its lazy Accessibility tree on this standard attribute read.
+This avoids requiring a writable `AXEnhancedUserInterface` attribute, which
+Firefox can reject as unimplemented. The role read does not change macOS
+permission grants or Firefox preferences.
+Temporary missing URLs or failed reads retain the last known URL and retry;
+the icon tooltip labels pending revalidation. A changed window title clears
+the old URL, and a successful read replaces it even when the title is unchanged.
+Profile paths come from
+`~/Library/Application Support/Firefox/profiles.ini`, including absolute paths.
+Only `favicons.sqlite` and its WAL are read, not `places.sqlite`, cookies or
+page contents. Firefox can hold an exclusive database lock, so the worker copies
+the database and WAL, including their saved page-to-icon mappings, into a
+private temporary directory. Device/inode, size,
+modification and change timestamps must remain unchanged across the copy;
+SQLite validates the recovered copy before queries. Changed or failed snapshots
+are reported and retried after 500 ms while the overlay remains open.
+Unchanged snapshots are reused. Source databases are never opened for writing.
+
+Firefox snapshots are limited to 16 profiles and 64 MiB in total. Copying checks
+cancellation between 64 KiB chunks with a 250 ms deadline; SQLite queries use
+the same deadline/cancellation handling as Safari. Exact page matches across
+profiles precede same-origin fallbacks, including root `/favicon.ico` records
+that Firefox does not associate with individual pages. Raster icons travel as
+base64 image data over IPC, limited to 256 KiB per image and 16 MiB of raw image
+data per lookup batch. Updates split into frames below the 1 MiB protocol limit
+and drain incrementally without blocking input. Swift merges frames by window
+identity, rejects retired sessions, and bounds its shared decoded-image cache
+to 128 entries. Safari retains its existing cache-file paths.
+SVG-only records are not passed to the raster decoder. No intermediate icon
+files are created; temporary snapshots are removed on orderly worker shutdown. No network requests
+are made. Missing Firefox cache entries retry after 500 ms, allowing Firefox
+to finish writing a newly loaded tab's icon.
 
 Favicon shutdown cancels the active batch before joining its worker. Cancellation
 is checked between windows and by SQLite's progress handler during queries.
@@ -291,7 +329,8 @@ not an automatic fallback after a capture error.
   including on error, and posting failures are surfaced.
 - `AXFullScreen`: supplies full-screen state for badges and capture routing.
   Read failures are logged and do not prevent window listing.
-- Safari's favicon database schema and icon-file layout.
+- Safari's favicon database schema and icon-file layout, and Firefox's
+  `moz_pages_w_icons`, `moz_icons_to_pages` and `moz_icons` favicon tables.
 
 These are compatibility risks, not supported Apple contracts. They may change
 with OS or application updates.

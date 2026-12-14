@@ -7,13 +7,40 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use url::Url;
 
 use crate::{Event, STOP, model::WindowKey};
 
+#[path = "firefox_favicons.rs"]
+mod firefox;
+
 const QUERY_TIMEOUT: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Browser {
+    Safari,
+    Firefox,
+}
+
+impl Browser {
+    pub fn from_bundle_id(id: &str) -> Option<Self> {
+        match id {
+            "com.apple.Safari" => Some(Self::Safari),
+            "org.mozilla.firefox" => Some(Self::Firefox),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Safari => "Safari",
+            Self::Firefox => "Firefox",
+        }
+    }
+}
 
 fn stopping(cancelled: &AtomicBool) -> bool {
     cancelled.load(Ordering::Relaxed) || STOP.load(Ordering::Relaxed)
@@ -25,7 +52,7 @@ fn query<T>(
     timeout: Duration,
     operation: impl FnOnce(&Connection) -> Result<T>,
 ) -> Result<T> {
-    ensure!(!stopping(cancelled), "Safari favicon query cancelled");
+    ensure!(!stopping(cancelled), "Favicon query cancelled");
     let deadline = Instant::now() + timeout;
     let stop = Arc::clone(cancelled);
     db.progress_handler(
@@ -34,10 +61,10 @@ fn query<T>(
     );
     let result = operation(db);
     db.progress_handler(0, None::<fn() -> bool>);
-    ensure!(!stopping(cancelled), "Safari favicon query cancelled");
+    ensure!(!stopping(cancelled), "Favicon query cancelled");
     ensure!(
         Instant::now() < deadline,
-        "Safari favicon query exceeded its execution deadline"
+        "Favicon query exceeded its execution deadline"
     );
     result
 }
@@ -57,16 +84,24 @@ impl Diagnostics {
     }
 
     fn retain_windows(&mut self, request: &Request) {
-        let keys: HashSet<_> = request.windows.iter().map(|(key, _)| *key).collect();
+        let keys: HashSet<_> = request.windows.iter().map(|window| window.key).collect();
         self.statuses
             .retain(|key, _| key.is_none_or(|key| keys.contains(&key)));
     }
 }
 
 #[derive(Clone, PartialEq, Eq)]
+pub struct WindowRequest {
+    pub key: WindowKey,
+    pub browser: Browser,
+    pub url: Option<String>,
+    pub url_pending: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub generation: u64,
-    pub windows: Vec<(WindowKey, Option<String>)>,
+    pub windows: Vec<WindowRequest>,
 }
 
 #[derive(Serialize)]
@@ -74,6 +109,7 @@ pub struct Icon {
     pub pid: i32,
     pub window_id: u32,
     pub path: Option<PathBuf>,
+    pub data: Option<String>,
     pub status: String,
 }
 
@@ -81,6 +117,7 @@ pub struct Loaded {
     pub request: Request,
     pub icons: Vec<Icon>,
     pub cache_available: bool,
+    pub retry: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -152,13 +189,19 @@ fn lookup(db: &Connection, root: &Path, raw: &str) -> Result<Option<CachedIcon>>
 fn load(
     request: Request,
     root: &Path,
+    firefox: &mut firefox::Cache,
     cancelled: &Arc<AtomicBool>,
     diagnostics: &mut Diagnostics,
 ) -> Option<Loaded> {
     if stopping(cancelled) {
         return None;
     }
-    let database = (|| -> Result<Connection> {
+    let needs_safari = request.generation == 0
+        || request
+            .windows
+            .iter()
+            .any(|window| window.browser == Browser::Safari);
+    let database = needs_safari.then(|| -> Result<Connection> {
         let db =
             Connection::open_with_flags(root.join("favicons.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .context("Cannot read Safari favicon cache; check Full Disk Access")?;
@@ -167,51 +210,102 @@ fn load(
             Ok(db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?)
         })?;
         Ok(db)
-    })();
+    });
+    let firefox_ready = if request
+        .windows
+        .iter()
+        .any(|window| window.browser == Browser::Firefox && window.url.is_some())
+    {
+        firefox.refresh(cancelled)
+    } else {
+        Ok(())
+    };
     if stopping(cancelled) {
         return None;
     }
-    let cache_status = match &database {
-        Ok(_) => "Cache available".into(),
-        Err(error) => format!("{error:#}"),
-    };
-    if diagnostics.changed(None, &cache_status) {
-        eprintln!("tiny-switcher: Safari favicons: {cache_status}");
+    if let Some(database) = &database {
+        let cache_status = match database {
+            Ok(_) => "Cache available".into(),
+            Err(error) => format!("{error:#}"),
+        };
+        if diagnostics.changed(None, &cache_status) {
+            eprintln!("tiny-switcher: Safari favicons: {cache_status}");
+        }
     }
     diagnostics.retain_windows(&request);
     let mut icons = Vec::with_capacity(request.windows.len());
-    for (key, url) in &request.windows {
+    let mut retry = false;
+    let mut image_bytes = 0;
+    for window in &request.windows {
+        let WindowRequest {
+            key,
+            browser,
+            url,
+            url_pending,
+        } = window;
         if stopping(cancelled) {
             return None;
         }
-        let mut detail = None;
-        let (path, status): (Option<PathBuf>, String) = match (url, &database) {
-            (None, _) => (None, "Safari page URL not yet available; retrying through Accessibility".into()),
-            (Some(_), Err(_)) => (None,
-                "Safari favicon cache unavailable; check Full Disk Access and restart tiny-switcher".into()),
-            (Some(url), Ok(db)) => match query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, root, url)) {
-                Ok(Some(icon)) => (Some(icon.path), if icon.site_icon {
-                    "Safari cached site icon (exact page unavailable)"
-                } else {
-                    "Safari page favicon"
-                }.into()),
-                Ok(None) => (None, "No cached favicon for this Safari page or site".into()),
-                Err(error) => {
-                    detail = Some(format!("{error:#}"));
-                    (None, "Safari favicon lookup failed; see diagnostic log".into())
-                }
+        let found = match (url, browser) {
+            (None, _) => Ok(None),
+            (Some(url), Browser::Safari) => match database.as_ref() {
+                Some(Ok(db)) => query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, root, url))
+                    .map(|icon| icon.map(|icon| (Some(icon.path), None, icon.site_icon))),
+                _ => Err(anyhow::anyhow!(
+                    "Safari favicon cache unavailable; check Full Disk Access and restart tiny-switcher"
+                )),
+            },
+            (Some(url), Browser::Firefox) => match &firefox_ready {
+                Ok(()) => firefox.lookup(url, cancelled).and_then(|icon| {
+                    icon.map(|icon| {
+                        ensure!(
+                            image_bytes + icon.data.len() <= 16 * 1024 * 1024,
+                            "Firefox favicon batch exceeds its image memory limit"
+                        );
+                        image_bytes += icon.data.len();
+                        Ok((None, Some(STANDARD.encode(icon.data)), icon.site_icon))
+                    })
+                    .transpose()
+                }),
+                Err(error) => Err(anyhow::anyhow!("{error:#}")),
             },
         };
+        let name = browser.name();
+        retry |= *browser == Browser::Firefox && url.is_some() && !matches!(found, Ok(Some(_)));
+        let (path, data, mut status) = if url.is_none() {
+            (
+                None,
+                None,
+                format!("{name} page URL not yet available; retrying through Accessibility"),
+            )
+        } else {
+            match found {
+                Ok(Some((path, data, site_icon))) => (
+                    path,
+                    data,
+                    if site_icon {
+                        format!("{name} cached site icon (exact page unavailable)")
+                    } else {
+                        format!("{name} page favicon")
+                    },
+                ),
+                Ok(None) => (
+                    None,
+                    None,
+                    format!("No cached favicon for this {name} page or site"),
+                ),
+                Err(error) => (None, None, format!("{name} favicon unavailable: {error:#}")),
+            }
+        };
+        if *url_pending && url.is_some() {
+            status.push_str("; using cached page URL while Accessibility refresh is pending");
+        }
         if stopping(cancelled) {
             return None;
         }
-        let diagnostic = match detail {
-            Some(detail) => format!("{status}: {detail}"),
-            None => status.clone(),
-        };
-        if diagnostics.changed(Some(*key), &diagnostic) {
+        if diagnostics.changed(Some(*key), &status) {
             eprintln!(
-                "tiny-switcher: Safari favicon {}/{}: {diagnostic}",
+                "tiny-switcher: {name} favicon {}/{}: {status}",
                 key.pid, key.id
             );
         }
@@ -219,13 +313,15 @@ fn load(
             pid: key.pid,
             window_id: key.id,
             path,
+            data,
             status,
         });
     }
     Some(Loaded {
         request,
         icons,
-        cache_available: database.is_ok(),
+        cache_available: matches!(database, Some(Ok(_))),
+        retry,
     })
 }
 
@@ -237,11 +333,12 @@ pub struct Worker {
 
 impl Worker {
     pub fn start(events: SyncSender<Event>) -> Result<Self> {
-        let root = PathBuf::from(std::env::var_os("HOME").context("HOME is missing")?)
-            .join("Library/Safari/Favicon Cache");
+        let home = PathBuf::from(std::env::var_os("HOME").context("HOME is missing")?);
+        let root = home.join("Library/Safari/Favicon Cache");
+        let mut firefox = firefox::Cache::new(home.join("Library/Application Support/Firefox"));
         let mut diagnostics = Diagnostics::default();
         Ok(Self::start_with_load(events, move |request, cancelled| {
-            load(request, &root, cancelled, &mut diagnostics)
+            load(request, &root, &mut firefox, cancelled, &mut diagnostics)
         }))
     }
 

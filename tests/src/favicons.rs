@@ -193,7 +193,12 @@ fn diagnostics_report_transitions_and_prune_retired_windows() {
     assert!(diagnostics.changed(None, "Cache available"));
     diagnostics.retain_windows(&Request {
         generation: 2,
-        windows: vec![(first, None)],
+        windows: vec![WindowRequest {
+            key: first,
+            browser: Browser::Safari,
+            url: None,
+            url_pending: true,
+        }],
     });
     assert!(!diagnostics.changed(Some(first), "Safari page favicon"));
     assert!(diagnostics.changed(Some(second), "No cached favicon"));

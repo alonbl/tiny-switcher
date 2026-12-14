@@ -1,8 +1,9 @@
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -109,6 +110,63 @@ enum Message<'a> {
     },
 }
 
+fn encode(message: Message<'_>) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(&message)?;
+    ensure!(bytes.len() <= MAX_MESSAGE_BYTES, "UI message exceeds 1 MiB");
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn favicon_messages(generation: u64, icons: &[crate::favicons::Icon]) -> Result<VecDeque<Vec<u8>>> {
+    let overhead = encode(Message::Favicons {
+        generation,
+        icons: &[],
+    })?
+    .len()
+        - 1;
+    let mut frames = VecDeque::new();
+    let mut start = 0;
+    let mut size = overhead;
+    for (index, icon) in icons.iter().enumerate() {
+        let length = serde_json::to_vec(icon)?.len();
+        ensure!(
+            overhead + length <= MAX_MESSAGE_BYTES,
+            "Favicon exceeds IPC message limit"
+        );
+        let separator = usize::from(index > start);
+        if size + separator + length > MAX_MESSAGE_BYTES {
+            frames.push_back(encode(Message::Favicons {
+                generation,
+                icons: &icons[start..index],
+            })?);
+            start = index;
+            size = overhead;
+        }
+        size += usize::from(index > start) + length;
+    }
+    if start < icons.len() {
+        frames.push_back(encode(Message::Favicons {
+            generation,
+            icons: &icons[start..],
+        })?);
+    }
+    Ok(frames)
+}
+
+fn flush_favicon_frame(
+    pending: &mut VecDeque<Vec<u8>>,
+    sender: &SyncSender<Vec<u8>>,
+) -> Result<()> {
+    if let Some(bytes) = pending.pop_front() {
+        match sender.try_send(bytes) {
+            Ok(()) => {}
+            Err(TrySendError::Full(bytes)) => pending.push_front(bytes),
+            Err(TrySendError::Disconnected(_)) => bail!("UI channel closed"),
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum MouseCommand {
@@ -145,6 +203,7 @@ pub struct Ui {
     shutdown_timeout: Duration,
     generation: u64,
     visible: bool,
+    pending_favicons: VecDeque<Vec<u8>>,
 }
 
 impl Ui {
@@ -185,6 +244,7 @@ impl Ui {
             shutdown_timeout,
             generation: 0,
             visible: false,
+            pending_favicons: VecDeque::new(),
         };
         let mut stdin = ui.child.stdin.take().context("UI stdin pipe missing")?;
         let stdout = ui.child.stdout.take().context("UI stdout pipe missing")?;
@@ -281,9 +341,7 @@ impl Ui {
         if let Some(status) = self.child.try_wait()? {
             bail!("UI exited: {status}");
         }
-        let mut bytes = serde_json::to_vec(&message)?;
-        ensure!(bytes.len() <= MAX_MESSAGE_BYTES, "UI message exceeds 1 MiB");
-        bytes.push(b'\n');
+        let bytes = encode(message)?;
         self.outgoing
             .as_ref()
             .context("UI channel closed")?
@@ -294,6 +352,7 @@ impl Ui {
 
     pub fn show(&mut self, session: &Session) -> Result<()> {
         if !self.visible {
+            self.pending_favicons.clear();
             self.generation = self
                 .generation
                 .checked_add(1)
@@ -309,6 +368,7 @@ impl Ui {
         })
     }
     pub fn hide(&mut self) -> Result<()> {
+        self.pending_favicons.clear();
         self.visible = false;
         crate::input::set_overlay_open(false);
         self.send(Message::Hide)
@@ -323,6 +383,7 @@ impl Ui {
         })
     }
     pub fn error(&mut self, message: &str) -> Result<()> {
+        self.pending_favicons.clear();
         self.visible = false;
         crate::input::set_overlay_open(false);
         self.send(Message::Error { message })
@@ -341,7 +402,15 @@ impl Ui {
     }
 
     pub fn favicons(&mut self, generation: u64, icons: &[crate::favicons::Icon]) -> Result<()> {
-        self.send(Message::Favicons { generation, icons })
+        self.pending_favicons = favicon_messages(generation, icons)?;
+        Ok(())
+    }
+
+    pub fn flush_favicons(&mut self) -> Result<()> {
+        flush_favicon_frame(
+            &mut self.pending_favicons,
+            self.outgoing.as_ref().context("UI channel closed")?,
+        )
     }
 
     pub fn favicon_access(&mut self, available: bool) -> Result<()> {

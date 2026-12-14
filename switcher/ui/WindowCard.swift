@@ -17,7 +17,7 @@ final class WindowCard: NSView {
   let title = NSTextField(wrappingLabelWithString: "")
   let iconBacking = NSView()
   let icon = NSImageView()
-  let safariBadge = NSImageView()
+  let browserBadge = NSImageView()
   var appIcon: NSImage?
   private var faviconTask: Task<Void, Never>?
   private var faviconResult: Favicon?
@@ -47,9 +47,9 @@ final class WindowCard: NSView {
     icon.image = NSRunningApplication(processIdentifier: entry.pid)?.icon
     appIcon = icon.image
     icon.imageScaling = .scaleProportionallyUpOrDown
-    safariBadge.image = appIcon
-    safariBadge.imageScaling = .scaleProportionallyUpOrDown
-    safariBadge.isHidden = true
+    browserBadge.image = appIcon
+    browserBadge.imageScaling = .scaleProportionallyUpOrDown
+    browserBadge.isHidden = true
     closedSymbol.image = NSImage(
       systemSymbolName: "xmark.rectangle", accessibilityDescription: "Closed")
     closedSymbol.contentTintColor = .secondaryLabelColor
@@ -76,7 +76,7 @@ final class WindowCard: NSView {
     addSubview(stateBadge)
     addSubview(iconBacking)
     addSubview(icon)
-    addSubview(safariBadge)
+    addSubview(browserBadge)
     addSubview(title)
     closeButton.image = NSImage(
       systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")
@@ -139,11 +139,11 @@ final class WindowCard: NSView {
       x: preview.frame.maxX - Self.iconSide + 18, y: preview.frame.minY - 18,
       width: Self.iconSide, height: Self.iconSide)
     iconBacking.frame = icon.frame.insetBy(dx: 4, dy: 4)
-    safariBadge.frame = NSRect(
+    browserBadge.frame = NSRect(
       x: icon.frame.maxX - 19, y: icon.frame.minY - 1, width: 20, height: 20)
-    if !safariBadge.isHidden, let size = icon.image?.size {
+    if !browserBadge.isHidden, let size = icon.image?.size {
       let side = min(20, min(size.width, size.height) / 2)
-      safariBadge.frame = NSRect(
+      browserBadge.frame = NSRect(
         x: icon.frame.midX + size.width / 2 - side + 1,
         y: icon.frame.midY - size.height / 2 - 1, width: side, height: side)
     }
@@ -170,7 +170,7 @@ final class WindowCard: NSView {
     icon.image = appIcon
     icon.imageScaling = .scaleProportionallyUpOrDown
     icon.toolTip = nil
-    safariBadge.isHidden = true
+    browserBadge.isHidden = true
     needsLayout = true
   }
 
@@ -180,7 +180,7 @@ final class WindowCard: NSView {
       cgImage: image,
       size: NSSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale))
     icon.imageScaling = .scaleProportionallyDown
-    safariBadge.isHidden = false
+    browserBadge.isHidden = false
     needsLayout = true
   }
 
@@ -189,17 +189,17 @@ final class WindowCard: NSView {
     clearFavicon()
     faviconResult = result
     icon.toolTip = result.status
-    guard let path = result.path else { return }
+    guard result.path != nil || result.data != nil else { return }
     faviconTask = Task { [weak self] in
       do {
-        let image = try await images.image(at: path)
+        let image = try await images.image(for: result)
         guard !Task.isCancelled, let self else { return }
         self.showFavicon(image)
       } catch is CancellationError {
       } catch {
         guard !Task.isCancelled, let self else { return }
-        self.icon.toolTip = "Safari favicon unavailable: \(error.localizedDescription)"
-        log("Safari favicon unavailable: \(error.localizedDescription)")
+        self.icon.toolTip = "Favicon unavailable: \(error.localizedDescription)"
+        log("Favicon unavailable: \(error.localizedDescription)")
       }
     }
   }

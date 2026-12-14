@@ -290,7 +290,12 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     case .notice(let text): showNotice(text)
     case .favicons(let generation, let icons):
       if visible, generation == sessionGeneration {
-        faviconResults = icons
+        let active = Set(cards.map { $0.entry.identity })
+        for icon in icons
+        where active.contains(Entry.Identity(pid: icon.pid, windowID: icon.windowID)) {
+          faviconResults.removeAll { $0.pid == icon.pid && $0.windowID == icon.windowID }
+          faviconResults.append(icon)
+        }
         applyFavicons()
       }
     case .faviconAccess(let available):
@@ -352,6 +357,10 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func render(mode: SwitcherMode, entries: [Entry], selected: Int) {
     if renderedSessionGeneration != sessionGeneration { faviconResults.removeAll() }
+    let active = Set(entries.map(\.identity))
+    faviconResults.removeAll {
+      !active.contains(Entry.Identity(pid: $0.pid, windowID: $0.windowID))
+    }
     layoutPanel()
     panelMessage.isHidden = true
     if self.mode != mode || renderedSessionGeneration != sessionGeneration {

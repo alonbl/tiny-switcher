@@ -90,7 +90,11 @@ enum Message: Decodable, Sendable {
       else { throw UiError("Invalid show message") }
     case .favicons(let generation, let icons):
       guard generation > 0,
-        icons.allSatisfy({ $0.pid > 0 && $0.windowID > 0 })
+        icons.allSatisfy({
+          $0.pid > 0 && $0.windowID > 0
+            && !($0.path != nil && $0.data != nil)
+            && ($0.data.map { !$0.isEmpty && $0.count <= 256 * 1024 } ?? true)
+        })
       else { throw UiError("Invalid favicon response") }
     case .hide, .resetPreviews, .permissions, .error, .notice, .faviconAccess: break
     }
@@ -101,10 +105,11 @@ struct Favicon: Decodable, Sendable, Equatable {
   let pid: Int32
   let windowID: UInt32
   let path: String?
+  let data: Data?
   let status: String
 
   enum CodingKeys: String, CodingKey {
-    case pid, path, status
+    case pid, path, data, status
     case windowID = "window_id"
   }
 }

@@ -270,6 +270,47 @@ fn missing_safari_urls_retry_one_at_a_time_and_stop_after_recovery() {
 }
 
 #[test]
+fn background_browser_url_reads_retain_known_pages_but_not_changed_tabs() {
+    let now = Instant::now();
+    let mut windows = vec![cached_window(10, "Same page")];
+    windows[0].update_document(Ok(Some("https://example.test/old".into())), now);
+    windows[0].update_document(Ok(None), now);
+    assert_eq!(
+        windows[0].document_url.as_deref(),
+        Some("https://example.test/old")
+    );
+    assert!(windows[0].document_url_pending());
+    retry_document(windows.iter_mut(), now + Duration::from_secs(1), |_| {
+        panic!("Unavailable background page retried too soon")
+    });
+    retry_document(windows.iter_mut(), now + Duration::from_secs(2), |_| {
+        Err(anyhow::anyhow!("Fixture unavailable background tree"))
+    });
+    assert_eq!(
+        windows[0].document_url.as_deref(),
+        Some("https://example.test/old")
+    );
+    assert!(windows[0].document_url_pending());
+    retry_document(windows.iter_mut(), now + Duration::from_secs(4), |_| {
+        Ok(Some("https://example.test/new".into()))
+    });
+    assert_eq!(
+        windows[0].document_url.as_deref(),
+        Some("https://example.test/new")
+    );
+    assert!(!windows[0].document_url_pending());
+
+    let mut changed = cached_window(10, "Different tab");
+    changed.document_retry_at = Some(now + Duration::from_secs(5));
+    merge_windows(&mut windows, vec![changed]);
+    retry_document(windows.iter_mut(), now + Duration::from_secs(5), |_| {
+        Ok(None)
+    });
+    assert!(windows[0].document_url.is_none());
+    assert!(windows[0].document_url_pending());
+}
+
+#[test]
 fn window_refresh_preserves_cached_urls_until_lazy_refresh_and_clears_changed_titles() {
     let now = Instant::now();
     let mut cached = vec![cached_window(10, "Same page")];

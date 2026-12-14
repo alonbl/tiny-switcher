@@ -44,10 +44,12 @@ windows or unknown state. Capture/permission errors appear inside the preview,
 with details on hover. Refreshes keep existing content stable until a result
 arrives; failed refreshes label retained images as previous captures.
 
-Safari tiles load local page favicons lazily, retaining the app icon until one
-is available. An exact page match is preferred, then a same-site cached icon
+Safari and Firefox tiles load local page favicons lazily, retaining the app icon
+until one is available. An exact page match is preferred, then a same-site cached icon
 (same scheme, hostname and port). No icons are downloaded. Hover over the icon
 for its source or the reason it is unavailable.
+Firefox reads the favicon caches of profiles registered in `profiles.ini`,
+including custom profile locations. Its cache files are never modified.
 
 ## Menu and launch at login
 
@@ -162,6 +164,10 @@ permission message.
 - Safari favicons require an accessible page URL and a local cache entry.
   Private browsing, alternate profiles, start pages and Safari Technology Preview
   may retain app icons. Same-site icons may omit page-specific details.
+- Firefox favicons require an accessible page URL and a cached raster image.
+  SVG-only icons, private pages without cached icons, and unregistered profiles
+  retain the app icon. Profiles are searched for an exact page match before
+  same-site matches; the Accessibility URL does not identify the window's profile.
 
 ## Uninstall
 

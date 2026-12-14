@@ -124,7 +124,7 @@ impl Element {
             let count = usize::try_from(unsafe { CFArrayGetCount(array.0.cast()) })?;
             ensure!(
                 count <= remaining,
-                "Safari page search exceeded its node limit"
+                "Browser page search exceeded its node limit"
             );
             let mut children = Vec::with_capacity(count);
             for i in 0..count {
@@ -217,21 +217,21 @@ pub(super) fn find_page_url<T>(
     let mut remaining = 127;
     let mut page = None;
     while let Some((element, depth)) = queue.pop_front() {
-        ensure!(Instant::now() < deadline, "Safari page search timed out");
+        ensure!(Instant::now() < deadline, "Browser page search timed out");
         match inspect(element, remaining)? {
             PageNode::Page(url) => {
-                ensure!(page.is_none(), "Safari window exposes multiple page views");
+                ensure!(page.is_none(), "Browser window exposes multiple page views");
                 // Do not descend into page content or accidentally select an iframe's URL.
                 page = Some(url);
             }
             PageNode::Children(children) => {
                 ensure!(
                     children.is_empty() || depth < 8,
-                    "Safari page search exceeded its depth limit"
+                    "Browser page search exceeded its depth limit"
                 );
                 ensure!(
                     children.len() <= remaining,
-                    "Safari page search exceeded its node limit"
+                    "Browser page search exceeded its node limit"
                 );
                 remaining -= children.len();
                 queue.extend(children.into_iter().map(|child| (child, depth + 1)));

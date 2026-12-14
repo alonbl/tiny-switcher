@@ -37,8 +37,8 @@ extension WindowCard {
   func testFavicon(_ image: CGImage) throws {
     frame = NSRect(x: 0, y: 0, width: 200, height: 180)
     showFavicon(image)
-    guard !safariBadge.isHidden, icon.image !== appIcon else {
-      throw UiError("Favicon did not replace the icon with a Safari badge")
+    guard !browserBadge.isHidden, icon.image !== appIcon else {
+      throw UiError("Favicon did not replace the icon with a browser badge")
     }
     for crop in [
       CGRect(x: 0, y: 0, width: image.width, height: max(1, image.height / 2)),
@@ -54,14 +54,14 @@ extension WindowCard {
           < 0.001,
         max(size.width, size.height) < Self.iconSide,
         size.width <= CGFloat(nonSquare.width), size.height <= CGFloat(nonSquare.height),
-        safariBadge.frame.width <= min(size.width, size.height) / 2,
+        browserBadge.frame.width <= min(size.width, size.height) / 2,
         icon.imageScaling == .scaleProportionallyDown
       else { throw UiError("Favicon was stretched or lost its inset") }
     }
     favicon(
-      Favicon(pid: entry.pid, windowID: 42, path: nil, status: "No cached favicon"),
+      Favicon(pid: entry.pid, windowID: 42, path: nil, data: nil, status: "No cached favicon"),
       images: FaviconImages())
-    guard safariBadge.isHidden, icon.image === appIcon, icon.toolTip == "No cached favicon",
+    guard browserBadge.isHidden, icon.image === appIcon, icon.toolTip == "No cached favicon",
       icon.imageScaling == .scaleProportionallyUpOrDown
     else {
       throw UiError("Missing favicon left a stale page icon")
@@ -70,7 +70,7 @@ extension WindowCard {
 
   func testIconOverlayLayout() throws {
     guard preview.frame.intersects(iconBacking.frame), icon.frame.contains(iconBacking.frame),
-      bounds.contains(safariBadge.frame), icon.frame.intersects(safariBadge.frame),
+      bounds.contains(browserBadge.frame), icon.frame.intersects(browserBadge.frame),
       icon.frame.midX > preview.frame.midX, icon.frame.minY < preview.frame.minY,
       bounds.contains(iconBacking.frame), icon.frame.maxX > preview.frame.maxX,
       iconBacking.frame.maxX > preview.frame.maxX, iconBacking.frame.minY < preview.frame.minY,
@@ -78,7 +78,7 @@ extension WindowCard {
       title.frame.minX == preview.frame.minX, title.frame.width == bounds.width - 20,
       preview.frame.contains(closeButton.frame),
       preview.frame.contains(previewMessage.frame), !previewMessage.frame.intersects(title.frame),
-      title.frame.maxY < min(iconBacking.frame.minY, safariBadge.frame.minY),
+      title.frame.maxY < min(iconBacking.frame.minY, browserBadge.frame.minY),
       subviews.first === preview
     else {
       throw UiError("Icon overlay obscures the title or does not straddle the bottom-right edge")
@@ -126,6 +126,53 @@ extension WindowCard {
 }
 
 extension SwitcherUI {
+  func testInlineFavicons(_ data: Data) async throws {
+    let ui = SwitcherUI(capture: FixtureCapture())
+    defer { ui.hide() }
+    let entries = (1...2).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    ui.sessionGeneration = 1
+    ui.render(mode: .allWindows, entries: entries, selected: 0)
+    ui.visible = true
+    let icons = entries.map {
+      Favicon(
+        pid: $0.pid, windowID: $0.windowID!, path: nil, data: data,
+        status: "Firefox page favicon")
+    }
+    for icon in icons {
+      try ui.receive(.favicons(generation: 1, icons: [icon]))
+    }
+    let deadline = ProcessInfo.processInfo.systemUptime + 3
+    while ui.cards.contains(where: { $0.browserBadge.isHidden }) {
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        throw UiError("Chunked inline favicons were not displayed")
+      }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    ui.cards[0].clearFavicon()
+    ui.render(mode: .allWindows, entries: entries, selected: 1)
+    while ui.cards[0].browserBadge.isHidden {
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        throw UiError("A later favicon frame discarded an earlier frame's result")
+      }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let miss = Favicon(pid: getpid(), windowID: 1, path: nil, data: nil, status: "Unavailable")
+    try ui.receive(.favicons(generation: 2, icons: [miss]))
+    guard !ui.cards[0].browserBadge.isHidden else { throw UiError("Stale favicon accepted") }
+    ui.hide()
+    try ui.receive(.favicons(generation: 1, icons: icons))
+    ui.sessionGeneration = 2
+    ui.render(mode: .allWindows, entries: entries, selected: 0)
+    try await Task.sleep(for: .milliseconds(20))
+    guard ui.cards.allSatisfy({ $0.browserBadge.isHidden }) else {
+      throw UiError("Hidden or retired favicon results leaked into a new session")
+    }
+  }
+
   func testResponseOutput() throws {
     var output: [Data] = []
     var fail = false
@@ -211,7 +258,7 @@ extension SwitcherUI {
       minimized: true, closed: false, fullscreen: nil)
     ui.render(mode: .allWindows, entries: [entries[1], renamed, entries[2]], selected: 1)
     guard ui.cards[0] === second, ui.cards[1] === first,
-      first.preview.image === preview, first.icon.image === icon, !first.safariBadge.isHidden,
+      first.preview.image === preview, first.icon.image === icon, !first.browserBadge.isHidden,
       first.title.stringValue == "Test: Renamed", first.stateBadge.toolTip == "Minimized",
       fixture.clears == clears
     else { throw UiError("Metadata updates or insertion discarded retained cards and images") }
