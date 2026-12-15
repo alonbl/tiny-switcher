@@ -234,7 +234,7 @@ impl Ui {
         )
     }
 
-    fn spawn(
+    pub(crate) fn spawn(
         command: &mut Command,
         sender: SyncSender<Event>,
         startup_timeout: Duration,

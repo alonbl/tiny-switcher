@@ -209,7 +209,7 @@ New switching sessions open from cached candidates without a full liveness
 sweep. Reconciliation retains a window cursor and yields after a 10 ms work
 budget between windows; an individual window's AX reads can exceed that budget,
 but each read has a 200 ms timeout. Input is processed between batches.
-Periodic and sticky-overlay sweeps are scheduled after completion, not from
+Periodic and post-close overlay sweeps are scheduled after completion, not from
 the beginning of a potentially slow sweep.
 Partial `AXWindows` lists do not delete cached windows; AX liveness distinguishes
 closed handles from retained live windows, even when WindowServer temporarily

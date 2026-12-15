@@ -256,7 +256,6 @@ impl App {
                 self.session = None;
                 self.ui.hide()
             }
-            Action::Commit if self.session.as_ref().is_some_and(|session| session.sticky) => Ok(()),
             Action::Commit | Action::Confirm => {
                 let session = self.session.take();
                 self.ui.hide()?;
@@ -312,7 +311,7 @@ impl App {
                 self.action(Action::Confirm)
             }
             ui::MouseCommand::Close => {
-                session.sticky = true;
+                session.close_requested = true;
                 self.overlay_refresh = Instant::now();
                 match action.window_id {
                     Some(id) => self.tracker.close(WindowKey {
@@ -332,8 +331,9 @@ impl App {
         if Instant::now() < self.overlay_refresh {
             return Ok(());
         }
-        let (mode, scope, sticky) = (session.mode, session.scope_pid, session.sticky);
-        if sticky && !self.tracker.is_reconciling() {
+        let (mode, scope, close_requested) =
+            (session.mode, session.scope_pid, session.close_requested);
+        if close_requested && !self.tracker.is_reconciling() {
             self.synchronize()?;
         }
         let mut entries = self.entries(mode, scope);
@@ -792,3 +792,7 @@ pub fn run() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("Event tap thread panicked"))?;
     outcome
 }
+
+#[cfg(test)]
+#[path = "../../tests/src/app.rs"]
+mod tests;

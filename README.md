@@ -31,9 +31,10 @@ architecture, signing, and release maintenance are documented in
   mouse clicks, or switching apps cancel the pending handoff; save dialogs and
   cancelled closes do not cause a switch.
 - Click a preview to switch immediately. Its close icon closes only that window;
-  on an app-only tile it requests a normal app quit. Closing keeps the switcher
-  open after releasing Command: click or press Return to switch, Escape to
-  dismiss. Tiles update only when macOS confirms the change.
+  on an app-only tile it requests a normal app quit. Closing preserves the
+  scroll position while Command is held. Release Command to dismiss the
+  switcher and activate the selected remaining window; Escape cancels.
+  Tiles update only when macOS confirms the change.
   Save prompts and refused closes do not remove tiles or force-quit apps.
 
 The scrollable grid has per-tile titles and icons overlaid at the bottom-right.

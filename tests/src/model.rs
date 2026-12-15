@@ -53,7 +53,7 @@ fn external_focus_beats_unseen_apps_and_window_order() {
 }
 
 #[test]
-fn closing_tiles_preserves_order_selection_and_an_empty_pinned_session() {
+fn closing_tiles_preserves_order_selection_and_handles_an_empty_session() {
     let mut session = Session::new(
         Mode::AllWindows,
         vec![entry(1, 10), entry(2, 20), entry(3, 30)],
@@ -61,7 +61,6 @@ fn closing_tiles_preserves_order_selection_and_an_empty_pinned_session() {
         true,
     )
     .unwrap();
-    session.sticky = true;
     assert!(!session.refresh(vec![entry(3, 30), entry(2, 20), entry(1, 10)]));
     assert!(session.refresh(vec![entry(3, 30), entry(2, 20)]));
     assert_eq!(session.entries[session.selected].window_id, Some(20));
@@ -72,7 +71,7 @@ fn closing_tiles_preserves_order_selection_and_an_empty_pinned_session() {
     session.step(false);
     session.step(true);
     assert_eq!(session.selected, 0);
-    assert!(session.entries.is_empty() && session.sticky);
+    assert!(session.entries.is_empty());
 }
 
 #[test]
@@ -86,7 +85,6 @@ fn discovery_replaces_the_selected_app_placeholder_without_switching_to_another_
         true,
     )
     .unwrap();
-    assert!(!session.sticky);
     assert!(session.refresh(vec![entry(2, 21), entry(3, 30), entry(2, 20), entry(1, 10)]));
     assert_eq!(session.entries[session.selected], entry(2, 21));
     assert_eq!(

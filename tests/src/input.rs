@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn mouse_pinned_overlay_accepts_escape_and_return_after_command_release() {
+fn open_overlay_accepts_escape_and_return() {
     let mut keys = Keys {
         overlay_open: true,
         ..Keys::default()

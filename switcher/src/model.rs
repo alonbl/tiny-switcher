@@ -175,7 +175,7 @@ pub struct Session {
     pub mode: Mode,
     pub entries: Vec<Entry>,
     pub selected: usize,
-    pub sticky: bool,
+    pub close_requested: bool,
     pub scope_pid: Option<i32>,
 }
 
@@ -194,7 +194,7 @@ impl Session {
             scope_pid: (mode == Mode::AppWindows).then(|| entries[0].pid),
             entries,
             selected: 0,
-            sticky: false,
+            close_requested: false,
         };
         if current_present || reverse {
             session.step(reverse);
