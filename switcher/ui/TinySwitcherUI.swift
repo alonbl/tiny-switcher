@@ -125,7 +125,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
       withTitle: "Enable window previews...", action: #selector(enablePreviews), keyEquivalent: "")
     permission.target = self
     let faviconPermission = menu.addItem(
-      withTitle: "Safari favicons: Full Disk Access...", action: #selector(openFaviconAccess),
+      withTitle: "Browser favicons: Full Disk Access...", action: #selector(openFaviconAccess),
       keyEquivalent: "")
     faviconPermission.target = self
     menu.addItem(.separator())

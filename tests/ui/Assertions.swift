@@ -197,7 +197,7 @@ extension SwitcherUI {
     for (title, expected) in [
       ("Accessibility settings...", "REQUEST_ACCESSIBILITY\n"),
       ("Input Monitoring settings...", "REQUEST_INPUT_MONITORING\n"),
-      ("Safari favicons: Full Disk Access...", "REQUEST_FAVICON_ACCESS\n"),
+      ("Browser favicons: Full Disk Access...", "REQUEST_FAVICON_ACCESS\n"),
     ] {
       guard let item = menu.item(withTitle: title) else { throw UiError("Missing permission menu") }
       item.isHidden = false

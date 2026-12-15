@@ -132,7 +132,7 @@ Grant permissions in **System Settings > Privacy & Security**:
   hotkeys; a separate grant is not always needed.
 - **Screen Recording:** use **Enable window previews...** in the app menu
   first, approve access in settings, then restart tiny-switcher.
-- **Full Disk Access:** optional for Safari favicons. Use **Safari favicons:
+- **Full Disk Access:** optional for Safari favicons. Use **Browser favicons:
   Full Disk Access...** in the menu, enable tiny-switcher, and restart.
   Switching and previews do not depend on this permission.
 
