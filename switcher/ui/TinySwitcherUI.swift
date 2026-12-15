@@ -47,6 +47,8 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   let responseOutput: (Data) throws -> Void
   private let faviconImages = FaviconImages()
   private var faviconResults: [Favicon] = []
+  private var columns = 1
+  private var reportedLayout: LayoutResponse?
 
   init(
     capture: any WindowCapturing,
@@ -416,6 +418,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let cardHeight: CGFloat = 180
     let width = scroll.contentSize.width
     let columns = max(1, Int((width + gap) / 200))
+    self.columns = columns
     let cardWidth = (width - CGFloat(columns - 1) * gap) / CGFloat(columns)
     let rowCount = (cards.count + columns - 1) / columns
     rows.frame = NSRect(
@@ -441,6 +444,8 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func show(mode: SwitcherMode, entries: [Entry], selected: Int) {
     clearNotice()
     render(mode: mode, entries: entries, selected: selected)
+    let layout = LayoutResponse(generation: sessionGeneration, columns: columns)
+    if layout != reportedLayout, send(.layout(layout)) { reportedLayout = layout }
     visible = true
     panel.orderFrontRegardless()
     requestPreviews()
@@ -530,6 +535,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   func hide() {
+    reportedLayout = nil
     visible = false
     generation &+= 1
     pending.removeAll()

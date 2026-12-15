@@ -1,11 +1,12 @@
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use crate::input::Action;
-use crate::model::{Entry, History, Mode, Session, WindowKey};
+use crate::model::{Direction, Entry, History, Mode, Session, WindowKey};
 use crate::{discovery, favicons, hotkeys, input, native, ui};
 use anyhow::{Context, Result};
 
@@ -24,6 +25,10 @@ static EVENTS: OnceLock<SyncSender<Event>> = OnceLock::new();
 pub(crate) enum Event {
     Input(Action),
     Mouse(ui::MouseAction),
+    Layout {
+        generation: u64,
+        columns: NonZeroUsize,
+    },
     Focus(i32, Option<u32>),
     Activated {
         pid: i32,
@@ -137,7 +142,11 @@ impl App {
 
     fn cycle(&mut self, mode: Mode, reverse: bool) -> Result<()> {
         if let Some(session) = self.session.as_mut().filter(|s| s.mode == mode) {
-            session.step(reverse);
+            session.navigate(if reverse {
+                Direction::Left
+            } else {
+                Direction::Right
+            })?;
             return self.ui.show(session);
         }
         if self.session.take().is_some() {
@@ -252,11 +261,22 @@ impl App {
                 Ok(())
             }
             Action::Cycle(mode, reverse) => self.cycle(mode, reverse),
+            Action::Navigate(direction) => {
+                if let Some(session) = self.session.as_mut()
+                    && session.navigate(direction)?
+                {
+                    self.ui.show(session)?;
+                }
+                Ok(())
+            }
             Action::Cancel => {
                 self.session = None;
                 self.ui.hide()
             }
             Action::Commit | Action::Confirm => {
+                if self.session.as_mut().is_some_and(Session::defer_commit) {
+                    return Ok(());
+                }
                 let session = self.session.take();
                 self.ui.hide()?;
                 if let Some(session) = session
@@ -322,6 +342,21 @@ impl App {
                 }
             }
         }
+    }
+
+    fn layout(&mut self, generation: u64, columns: NonZeroUsize) -> Result<()> {
+        if self.ui.accepts(generation)
+            && let Some(session) = self.session.as_mut()
+        {
+            let changed = session.set_columns(columns);
+            if session.commit_pending {
+                return self.action(Action::Commit);
+            }
+            if changed {
+                self.ui.show(session)?;
+            }
+        }
+        Ok(())
     }
 
     fn refresh_overlay(&mut self) -> Result<()> {
@@ -602,7 +637,7 @@ pub fn run() -> Result<()> {
                 for event in receiver.try_iter().take(256) {
                     match event {
                         Event::Input(action) => {
-                            if matches!(action, Action::Cancel | Action::Confirm) {
+                            if matches!(action, Action::Cancel | Action::Confirm | Action::Commit) {
                                 hotkeys.cancel();
                             }
                             if resume_workspace && !app.awaiting_workspace_activation {
@@ -624,6 +659,16 @@ pub fn run() -> Result<()> {
                                 } else {
                                     app.ui.error(&format!("{error:#}"))?;
                                 }
+                            }
+                        }
+                        Event::Layout {
+                            generation,
+                            columns,
+                        } => {
+                            if let Err(error) = app.layout(generation, columns) {
+                                eprintln!("tiny-switcher: {error:#}");
+                                app.session = None;
+                                app.ui.error(&format!("{error:#}"))?;
                             }
                         }
                         Event::Focus(pid, id) => {

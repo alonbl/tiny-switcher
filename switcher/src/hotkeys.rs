@@ -7,7 +7,11 @@ use crate::hotkey_process::Guard;
 use anyhow::{Context, Result, ensure};
 use objc::{class, msg_send, sel, sel_impl};
 
-use crate::{Event, STOP, input::Action, model::Mode};
+use crate::{
+    Event, STOP,
+    input::Action,
+    model::{Direction, Mode},
+};
 use std::sync::atomic::Ordering;
 
 type Handle = *mut c_void;
@@ -74,6 +78,10 @@ fn action(id: u32) -> Option<Action> {
         3 | 4 => Some(Action::Cycle(Mode::AppWindows, id == 4)),
         10..=13 => Some(Action::Cancel),
         14..=17 => Some(Action::Confirm),
+        18..=21 => Some(Action::Navigate(Direction::Left)),
+        22..=25 => Some(Action::Navigate(Direction::Right)),
+        26..=29 => Some(Action::Navigate(Direction::Down)),
+        30..=33 => Some(Action::Navigate(Direction::Up)),
         _ => None,
     }
 }
@@ -87,8 +95,14 @@ struct Hold {
 impl Hold {
     fn press(&mut self, id: u32, now: Instant, delay: Duration) -> Option<Action> {
         let action = action(id)?;
-        self.active = matches!(action, Action::Cycle(..));
-        self.repeating = self.active.then_some((id, now + delay));
+        match action {
+            Action::Cycle(..) => self.active = true,
+            // Command variants have odd IDs; the selection may have begun through the tap.
+            Action::Navigate(_) => self.active |= id % 2 == 1,
+            _ => self.cancel(),
+        }
+        self.repeating =
+            matches!(action, Action::Cycle(..) | Action::Navigate(_)).then_some((id, now + delay));
         Some(action)
     }
 
@@ -253,7 +267,14 @@ impl Hotkeys {
         state.poll();
         let controls_needed = overlay_open || state.hold.active;
         if controls_needed && self.controls.is_empty() {
-            for (base, key) in [(10, 53), (14, 36)] {
+            for (base, key) in [
+                (10, 53),
+                (14, 36),
+                (18, 123),
+                (22, 124),
+                (26, 125),
+                (30, 126),
+            ] {
                 for (index, modifiers) in [0, CARBON_CMD, CARBON_SHIFT, CARBON_CMD | CARBON_SHIFT]
                     .into_iter()
                     .enumerate()
@@ -263,6 +284,7 @@ impl Hotkeys {
                 }
             }
         } else if !controls_needed {
+            state.hold.cancel();
             unregister(&mut self.controls)?;
         }
         Ok(())

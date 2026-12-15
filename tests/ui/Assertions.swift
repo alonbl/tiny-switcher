@@ -746,6 +746,7 @@ extension SwitcherUI {
       closed: false, fullscreen: nil)
     ui.sessionGeneration = 1
     ui.show(mode: .allWindows, entries: [entry], selected: 0)
+    output.removeAll()
     defer { ui.hide() }
     let card = ui.cards[0]
     let buttonPoint = card.convert(
@@ -778,12 +779,44 @@ extension SwitcherUI {
     ui.hide()
     ui.sessionGeneration = 2
     ui.show(mode: .allWindows, entries: [entry], selected: 0)
+    let beforeRetiredClick = output.count
     card.closeButton.performClick(nil)
-    guard output.count == 2 else { throw UiError("Retired tile sent an action into a new session") }
+    guard output.count == beforeRetiredClick else {
+      throw UiError("Retired tile sent an action into a new session")
+    }
     ui.show(mode: .appWindows, entries: [], selected: 0)
     ui.showNotice("Fixture close refused")
     guard ui.panel.isVisible, ui.cards.isEmpty,
       ui.panelMessage.stringValue == "Fixture close refused", !ui.panelMessage.isHidden
     else { throw UiError("Empty grid or action error dismissed the switcher") }
+  }
+
+  func testLayoutReporting() throws {
+    var output: [Data] = []
+    let ui = SwitcherUI(capture: FixtureCapture(), responseOutput: { output.append($0) })
+    defer { ui.hide() }
+    let entries = (1...40).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    ui.sessionGeneration = 1
+    ui.show(mode: .allWindows, entries: entries, selected: 0)
+    guard output.count == 1,
+      let layout = try JSONSerialization.jsonObject(with: output[0]) as? [String: Any],
+      layout["command"] as? String == "layout", layout["generation"] as? Int == 1,
+      layout["columns"] as? Int == ui.cards.prefix(while: { $0.frame.minY == 0 }).count
+    else { throw UiError("UI did not report the actual grid columns") }
+    ui.show(mode: .allWindows, entries: entries, selected: 39)
+    guard output.count == 1, ui.scroll.documentVisibleRect.contains(ui.cards[39].frame) else {
+      throw UiError("Selection update repeated layout feedback or failed to reveal its tile")
+    }
+    ui.hide()
+    ui.sessionGeneration = 2
+    ui.show(mode: .allWindows, entries: entries, selected: 0)
+    guard output.count == 2,
+      let layout = try JSONSerialization.jsonObject(with: output[1]) as? [String: Any],
+      layout["generation"] as? Int == 2
+    else { throw UiError("A new session did not report its layout") }
   }
 }

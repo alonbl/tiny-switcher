@@ -75,6 +75,71 @@ fn closing_tiles_preserves_order_selection_and_handles_an_empty_session() {
 }
 
 #[test]
+fn arrows_follow_grid_rows_and_wrap_across_partial_edges() {
+    let mut session = Session::new(
+        Mode::AllWindows,
+        (1..=8).map(|id| entry(1, id)).collect(),
+        false,
+        false,
+    )
+    .unwrap();
+    session.set_columns(NonZeroUsize::new(3).unwrap());
+    for (direction, expected) in [
+        (Direction::Left, 7),
+        (Direction::Right, 0),
+        (Direction::Down, 3),
+        (Direction::Down, 6),
+        (Direction::Down, 0),
+        (Direction::Right, 1),
+        (Direction::Right, 2),
+        (Direction::Right, 3),
+        (Direction::Left, 2),
+        (Direction::Up, 7),
+    ] {
+        assert!(session.navigate(direction).unwrap());
+        assert_eq!(session.selected, expected);
+    }
+    session.refresh(vec![entry(1, 1)]);
+    for direction in [
+        Direction::Left,
+        Direction::Right,
+        Direction::Up,
+        Direction::Down,
+    ] {
+        assert!(!session.navigate(direction).unwrap());
+        assert_eq!(session.selected, 0);
+    }
+    session.refresh(vec![]);
+    assert!(!session.navigate(Direction::Down).unwrap());
+}
+
+#[test]
+fn early_arrow_input_waits_for_layout_in_order_and_has_a_queue_limit() {
+    let mut session = Session::new(
+        Mode::AllWindows,
+        (1..=8).map(|id| entry(1, id)).collect(),
+        false,
+        false,
+    )
+    .unwrap();
+    for direction in [Direction::Right, Direction::Down, Direction::Left] {
+        assert!(!session.navigate(direction).unwrap());
+    }
+    assert_eq!(session.selected, 0);
+    assert!(session.set_columns(NonZeroUsize::new(3).unwrap()));
+    assert_eq!(session.selected, 3);
+    assert!(!session.set_columns(NonZeroUsize::new(2).unwrap()));
+    session.navigate(Direction::Down).unwrap();
+    assert_eq!(session.selected, 5);
+
+    let mut waiting = Session::new(Mode::AllWindows, vec![entry(1, 1)], false, false).unwrap();
+    for _ in 0..128 {
+        waiting.navigate(Direction::Right).unwrap();
+    }
+    assert!(waiting.navigate(Direction::Right).is_err());
+}
+
+#[test]
 fn discovery_replaces_the_selected_app_placeholder_without_switching_to_another_app() {
     let mut placeholder = entry(2, 20);
     placeholder.window_id = None;

@@ -17,6 +17,12 @@ architecture, signing, and release maintenance are documented in
   no accessible windows retain one application entry.
 - **Cmd-\`** (the physical grave key): windows of the frontmost application.
 - **Shift:** reverse direction. **Escape:** cancel. Release **Command** to switch.
+- **Arrow keys:** navigate the tile grid. Left/Right move one tile, wrapping
+  into the previous/next row. Up/Down move one row, wrapping at the top/bottom;
+  a short final row uses its last available tile.
+- While the switcher is open, ordinary typing and unrelated keyboard shortcuts
+  are consumed instead of reaching the active app. Mouse clicks and scrolling
+  are unchanged. Secure Input has the limitation described below.
 - Both shortcuts follow observed window recency, including mouse-driven focus.
   The first forward step selects the previous target. Existing order stays
   fixed while cycling; newly discovered windows replace their app-only
@@ -25,9 +31,9 @@ architecture, signing, and release maintenance are documented in
   Selecting an app-only entry requests reopening, like clicking its Dock icon.
   The app decides whether to create a window. Finder remains included even
   when only its desktop is available.
-- **Cmd-W:** passes through to the app. If its last tracked window is confirmed
-  closed within two seconds, focus moves to the most recently used remaining
-  window of another app. It does not reopen windowless apps. Other key presses,
+- **Cmd-W outside the switcher:** passes through to the app. If its last tracked
+  window is confirmed closed within two seconds, focus moves to the most recently
+  used remaining window of another app. It does not reopen windowless apps. Other key presses,
   mouse clicks, or switching apps cancel the pending handoff; save dialogs and
   cancelled closes do not cause a switch.
 - Click a preview to switch immediately. Its close icon closes only that window;
@@ -155,7 +161,9 @@ permission message.
 - Cmd-\` uses a physical key code, not layout-aware shortcut configuration.
 - Password fields can enable macOS Secure Input. Switching shortcuts use
   registered hotkeys in that mode without reading protected typing. Ordinary
-  key observation, including the Cmd-W handoff, remains unavailable.
+  key observation, including the Cmd-W handoff, remains unavailable. Registered
+  arrow, Escape and Return shortcuts still work, but protected typing cannot
+  be blocked and may reach the active app while the overlay is visible.
 - Quit tiny-switcher normally before replacing it. A restoration helper
   restores Apple's shortcuts if the core crashes; forcibly killing both
   processes can prevent that restoration. If helper shutdown times out, its

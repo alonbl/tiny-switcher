@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::num::NonZeroUsize;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
@@ -184,15 +185,13 @@ fn write_messages(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseCommand {
     Select,
     Close,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct MouseAction {
     pub command: MouseCommand,
     pub generation: u64,
@@ -200,14 +199,67 @@ pub struct MouseAction {
     pub window_id: Option<u32>,
 }
 
-impl MouseAction {
-    fn parse(line: &str) -> Result<Self> {
-        let action: Self = serde_json::from_str(line)?;
+#[derive(Deserialize)]
+#[serde(tag = "command", rename_all = "lowercase", deny_unknown_fields)]
+enum Response {
+    Select {
+        generation: u64,
+        pid: i32,
+        window_id: Option<u32>,
+    },
+    Close {
+        generation: u64,
+        pid: i32,
+        window_id: Option<u32>,
+    },
+    Layout {
+        generation: u64,
+        columns: NonZeroUsize,
+    },
+}
+
+impl Response {
+    fn parse(line: &str) -> Result<Event> {
+        let action = match serde_json::from_str::<Self>(line)? {
+            Self::Select {
+                generation,
+                pid,
+                window_id,
+            } => MouseAction {
+                command: MouseCommand::Select,
+                generation,
+                pid,
+                window_id,
+            },
+            Self::Close {
+                generation,
+                pid,
+                window_id,
+            } => MouseAction {
+                command: MouseCommand::Close,
+                generation,
+                pid,
+                window_id,
+            },
+            Self::Layout {
+                generation,
+                columns,
+            } => {
+                ensure!(
+                    generation > 0 && columns.get() <= 256,
+                    "Invalid switcher layout"
+                );
+                return Ok(Event::Layout {
+                    generation,
+                    columns,
+                });
+            }
+        };
         ensure!(
             action.generation > 0 && action.pid > 0 && action.window_id != Some(0),
             "Invalid switcher mouse target"
         );
-        Ok(action)
+        Ok(Event::Mouse(action))
     }
 }
 
@@ -323,10 +375,10 @@ impl Ui {
                             break;
                         }
                     }
-                    line => match MouseAction::parse(line) {
-                        Ok(action) => {
-                            if let Err(error) = sender.try_send(Event::Mouse(action)) {
-                                eprintln!("tiny-switcher: cannot queue mouse action: {error}");
+                    line => match Response::parse(line) {
+                        Ok(event) => {
+                            if let Err(error) = sender.try_send(event) {
+                                eprintln!("tiny-switcher: cannot queue UI response: {error}");
                                 STOP.store(true, Ordering::Relaxed);
                                 break;
                             }

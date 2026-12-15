@@ -134,6 +134,7 @@ enum UiResponse {
   case ready, requestAccessibility, requestInputMonitoring, requestFaviconAccess, quit
   case loginItemUnregistered
   case mouse(MouseAction)
+  case layout(LayoutResponse)
 
   func encoded() throws -> Data {
     var data: Data
@@ -145,10 +146,18 @@ enum UiResponse {
     case .quit: data = Data("QUIT".utf8)
     case .loginItemUnregistered: data = Data("LOGIN_ITEM_UNREGISTERED".utf8)
     case .mouse(let action): data = try JSONEncoder().encode(action)
+    case .layout(let layout): data = try JSONEncoder().encode(layout)
     }
     data.append(10)
     return data
   }
+}
+
+struct LayoutResponse: Encodable, Equatable {
+  enum Command: String, Encodable { case layout }
+  let command = Command.layout
+  let generation: UInt64
+  let columns: Int
 }
 
 struct UiError: Error, CustomStringConvertible {

@@ -167,7 +167,17 @@ The normal tap consumes switching chords before Carbon dispatch, avoiding
 duplicate steps. Carbon callbacks stay on the AppKit main thread; modifier
 state polling completes a Carbon-started selection when Command is released,
 including when release preceded callback delivery. Held shortcuts use macOS
-repeat timing. Escape and Return registrations exist only during a selection.
+repeat timing. Arrow, Escape and Return registrations exist only during a selection.
+Swift reports its rendered column count with the session generation; Rust owns
+grid navigation and bounds any arrow input waiting for the first layout report.
+Interleaved cycling stays ordered; an early commit waits for that layout before
+dispatching the final target. Retired layout reports are ignored.
+The event tap consumes unrelated key-downs
+while switching and pairs their key-ups even after dismissal. Keys already
+forwarded before the overlay opened still deliver their matching release.
+Modifier-state events remain visible to keep the application's held modifiers
+balanced. Mouse input is unchanged. Secure Input prevents interception of
+protected typing; only the registered shortcuts are available in that mode.
 
 A Rust child executable, `tiny-switcher-hotkey-guard`, owns suppression of the
 two native application-switching shortcuts. The core launches it from the same

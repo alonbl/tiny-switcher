@@ -86,14 +86,21 @@ fn enqueue(ui: &Ui, mut bytes: Vec<u8>) -> Result<()> {
 
 #[test]
 fn mouse_protocol_uses_exact_targets_and_rejects_invalid_commands() {
-    let close = MouseAction::parse(r#"{"command":"close","generation":2,"pid":10,"window_id":42}"#)
-        .unwrap();
+    let Event::Mouse(close) =
+        Response::parse(r#"{"command":"close","generation":2,"pid":10,"window_id":42}"#).unwrap()
+    else {
+        panic!("Expected mouse response")
+    };
     assert_eq!(close.command, MouseCommand::Close);
     assert_eq!(
         (close.generation, close.pid, close.window_id),
         (2, 10, Some(42))
     );
-    let select = MouseAction::parse(r#"{"command":"select","generation":3,"pid":10}"#).unwrap();
+    let Event::Mouse(select) =
+        Response::parse(r#"{"command":"select","generation":3,"pid":10}"#).unwrap()
+    else {
+        panic!("Expected mouse response")
+    };
     assert_eq!(select.command, MouseCommand::Select);
     assert_eq!(select.window_id, None);
     for invalid in [
@@ -103,7 +110,29 @@ fn mouse_protocol_uses_exact_targets_and_rejects_invalid_commands() {
         r#"{"command":"forcequit","generation":1,"pid":10}"#,
         r#"{"command":"close","generation":1,"pid":10,"index":2}"#,
     ] {
-        assert!(MouseAction::parse(invalid).is_err());
+        assert!(Response::parse(invalid).is_err());
+    }
+}
+
+#[test]
+fn layout_protocol_validates_generation_and_bounded_nonzero_columns() {
+    let Event::Layout {
+        generation,
+        columns,
+    } = Response::parse(r#"{"command":"layout","generation":3,"columns":7}"#).unwrap()
+    else {
+        panic!("Expected layout response")
+    };
+    assert_eq!((generation, columns.get()), (3, 7));
+    for invalid in [
+        r#"{"command":"layout","generation":0,"columns":7}"#,
+        r#"{"command":"layout","generation":1,"columns":0}"#,
+        r#"{"command":"layout","generation":1,"columns":-1}"#,
+        r#"{"command":"layout","generation":1,"columns":257}"#,
+        r#"{"command":"layout","generation":1}"#,
+        r#"{"command":"layout","generation":1,"columns":7,"pid":1}"#,
+    ] {
+        assert!(Response::parse(invalid).is_err());
     }
 }
 

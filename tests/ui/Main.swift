@@ -42,6 +42,7 @@ struct Main {
         try ui.testLoginItem()
         try WindowCard.testWindowStates()
         try ui.testLayout()
+        try ui.testLayoutReporting()
         try ui.testMouseActions()
         try ui.testClosePreservesScrollPosition()
         try ui.testResponseOutput()

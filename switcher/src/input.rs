@@ -10,7 +10,10 @@ use core_foundation_sys::mach_port::{CFMachPortCreateRunLoopSource, CFMachPortRe
 use core_foundation_sys::runloop::*;
 use core_graphics::sys::CGEventRef;
 
-use crate::{Event, STOP, model::Mode};
+use crate::{
+    Event, STOP,
+    model::{Direction, Mode},
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
@@ -26,6 +29,7 @@ const OTHER_MODIFIERS: u64 = (1 << 18) | (1 << 19);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Cycle(Mode, bool),
+    Navigate(Direction),
     Commit,
     Cancel,
     CloseRequested,
@@ -37,11 +41,26 @@ struct Keys {
     active: bool,
     overlay_open: bool,
     swallowed: HashSet<i64>,
+    forwarded: HashSet<i64>,
 }
 
 impl Keys {
+    fn swallow(&mut self, key: i64) {
+        if !self.forwarded.contains(&key) {
+            self.swallowed.insert(key);
+        }
+    }
+
+    fn set_overlay_open(&mut self, open: bool) {
+        if self.overlay_open && !open {
+            self.active = false;
+        }
+        self.overlay_open = open;
+    }
+
     fn handle(&mut self, kind: u32, key: i64, flags: u64) -> (bool, Option<Action>) {
         if kind == 11 {
+            self.forwarded.remove(&key);
             return (self.swallowed.remove(&key), None);
         }
         if kind == 12 && flags & CMD == 0 && self.active {
@@ -51,14 +70,17 @@ impl Keys {
         if kind != 10 {
             return (false, None);
         }
+        if !self.active && !self.overlay_open && self.swallowed.contains(&key) {
+            return (true, None);
+        }
         if key == 53 && (self.active || self.overlay_open) {
             self.active = false;
-            self.swallowed.insert(key);
+            self.swallow(key);
             return (true, Some(Action::Cancel));
         }
-        if key == 36 && self.overlay_open {
+        if key == 36 && (self.active || self.overlay_open) {
             self.active = false;
-            self.swallowed.insert(key);
+            self.swallow(key);
             return (true, Some(Action::Confirm));
         }
         if !self.active
@@ -67,11 +89,12 @@ impl Keys {
             && flags & CMD != 0
             && flags & (SHIFT | OTHER_MODIFIERS) == 0
         {
+            self.forwarded.insert(key);
             return (false, Some(Action::CloseRequested));
         }
         if flags & CMD != 0 && flags & OTHER_MODIFIERS == 0 && (key == 48 || key == 50) {
             self.active = true;
-            self.swallowed.insert(key);
+            self.swallow(key);
             return (
                 true,
                 Some(Action::Cycle(
@@ -84,6 +107,18 @@ impl Keys {
                 )),
             );
         }
+        if self.active || self.overlay_open {
+            self.swallow(key);
+            let direction = match key {
+                123 => Some(Direction::Left),
+                124 => Some(Direction::Right),
+                125 => Some(Direction::Down),
+                126 => Some(Direction::Up),
+                _ => None,
+            };
+            return (true, direction.map(Action::Navigate));
+        }
+        self.forwarded.insert(key);
         (false, None)
     }
 }
@@ -138,13 +173,19 @@ extern "C" fn callback(
         }
         return event;
     }
-    state.keys.overlay_open = OVERLAY_OPEN.load(Ordering::Relaxed);
+    state
+        .keys
+        .set_overlay_open(OVERLAY_OPEN.load(Ordering::Relaxed));
     let (absorb, action) = state.keys.handle(
         kind,
         unsafe { CGEventGetIntegerValueField(event, 9) },
         unsafe { CGEventGetFlags(event) },
     );
-    if kind == 10 && action.is_none() && state.sender.try_send(Event::UserInteraction).is_err() {
+    if kind == 10
+        && !absorb
+        && action.is_none()
+        && state.sender.try_send(Event::UserInteraction).is_err()
+    {
         eprintln!("tiny-switcher: cannot queue user interaction; stopping");
         STOP.store(true, Ordering::Relaxed);
     }

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
+use anyhow::{Result, ensure};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -7,6 +9,14 @@ use serde::Serialize;
 pub enum Mode {
     AllWindows,
     AppWindows,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -177,6 +187,9 @@ pub struct Session {
     pub selected: usize,
     pub close_requested: bool,
     pub scope_pid: Option<i32>,
+    pub commit_pending: bool,
+    columns: Option<NonZeroUsize>,
+    pending_navigation: Vec<Direction>,
 }
 
 impl Session {
@@ -195,6 +208,9 @@ impl Session {
             entries,
             selected: 0,
             close_requested: false,
+            commit_pending: false,
+            columns: None,
+            pending_navigation: Vec::new(),
         };
         if current_present || reverse {
             session.step(reverse);
@@ -212,6 +228,61 @@ impl Session {
         } else {
             (self.selected + 1) % count
         };
+    }
+
+    pub fn navigate(&mut self, direction: Direction) -> Result<bool> {
+        if self.commit_pending {
+            return Ok(false);
+        }
+        let Some(columns) = self.columns else {
+            ensure!(
+                self.pending_navigation.len() < 128,
+                "Navigation queue full while awaiting UI layout"
+            );
+            self.pending_navigation.push(direction);
+            return Ok(false);
+        };
+        let previous = self.selected;
+        self.move_in_grid(direction, columns);
+        Ok(self.selected != previous)
+    }
+
+    pub fn defer_commit(&mut self) -> bool {
+        if self.columns.is_none() && !self.pending_navigation.is_empty() {
+            self.commit_pending = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn set_columns(&mut self, columns: NonZeroUsize) -> bool {
+        self.columns = Some(columns);
+        let previous = self.selected;
+        for direction in std::mem::take(&mut self.pending_navigation) {
+            self.move_in_grid(direction, columns);
+        }
+        self.selected != previous
+    }
+
+    fn move_in_grid(&mut self, direction: Direction, columns: NonZeroUsize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        match direction {
+            Direction::Left => self.step(true),
+            Direction::Right => self.step(false),
+            Direction::Up | Direction::Down => {
+                let columns = columns.get();
+                let rows = self.entries.len().div_ceil(columns);
+                let row = self.selected / columns;
+                let column = self.selected % columns;
+                let next_row = match direction {
+                    Direction::Up => (row + rows - 1) % rows,
+                    _ => (row + 1) % rows,
+                };
+                self.selected = (next_row * columns + column).min(self.entries.len() - 1);
+            }
+        }
     }
 
     pub fn refresh(&mut self, mut updates: Vec<Entry>) -> bool {

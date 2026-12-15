@@ -51,3 +51,53 @@ fn cancellation_does_not_commit_on_release_or_repeat() {
         assert_eq!(hold.poll(0, now + interval, interval), None);
     }
 }
+
+#[test]
+fn registered_arrows_repeat_without_losing_command_release() {
+    for (id, direction) in [
+        (18, Direction::Left),
+        (22, Direction::Right),
+        (26, Direction::Down),
+        (30, Direction::Up),
+    ] {
+        let mut hold = Hold::default();
+        let now = Instant::now();
+        let interval = Duration::from_millis(30);
+        hold.press(1, now, interval);
+        assert_eq!(
+            hold.press(id, now, interval),
+            Some(Action::Navigate(direction))
+        );
+        assert_eq!(
+            hold.poll(CMD, now + interval, interval),
+            Some(Action::Navigate(direction))
+        );
+        hold.release(id);
+        assert_eq!(hold.poll(CMD, now + interval * 2, interval), None);
+        assert_eq!(
+            hold.poll(0, now + interval * 3, interval),
+            Some(Action::Commit)
+        );
+        assert_eq!(hold.poll(0, now + interval * 4, interval), None);
+    }
+}
+
+#[test]
+fn command_arrow_can_finish_a_selection_started_by_the_event_tap() {
+    for id in [19, 21, 23, 25, 27, 29, 31, 33] {
+        let mut hold = Hold::default();
+        let now = Instant::now();
+        let interval = Duration::from_millis(30);
+        assert!(matches!(
+            hold.press(id, now, interval),
+            Some(Action::Navigate(_))
+        ));
+        assert_eq!(hold.poll(0, now, interval), Some(Action::Commit));
+        assert_eq!(hold.poll(0, now + interval, interval), None);
+    }
+    let mut hold = Hold::default();
+    let now = Instant::now();
+    let interval = Duration::from_millis(30);
+    hold.press(18, now, interval);
+    assert_eq!(hold.poll(0, now, interval), None);
+}
