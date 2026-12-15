@@ -17,6 +17,9 @@ architecture, signing, and release maintenance are documented in
   no accessible windows retain one application entry.
 - **Cmd-\`** (the physical grave key): windows of the frontmost application.
 - **Shift:** reverse direction. **Escape:** cancel. Release **Command** to switch.
+- The overlay appears only after holding **Command** for more than **200 ms**
+  after the first switching shortcut. A quicker release switches without
+  displaying the overlay; further cycling does not restart the delay.
 - **Arrow keys:** navigate the tile grid. Left/Right move one tile, wrapping
   into the previous/next row. Up/Down move one row, wrapping at the top/bottom;
   a short final row uses its last available tile.

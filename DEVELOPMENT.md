@@ -168,6 +168,11 @@ duplicate steps. Carbon callbacks stay on the AppKit main thread; modifier
 state polling completes a Carbon-started selection when Command is released,
 including when release preceded callback delivery. Held shortcuts use macOS
 repeat timing. Arrow, Escape and Return registrations exist only during a selection.
+Rust delays overlay presentation until Command remains held for more than 200 ms.
+Hidden `prepare` snapshots obtain the grid layout without showing the panel or
+starting preview capture. Selection changes preserve the original deadline;
+release, cancellation and errors retire it. The main loop checks current
+Command state before sending the visible snapshot, so quick switches do not flash.
 Swift reports its rendered column count with the session generation; Rust owns
 grid navigation and bounds any arrow input waiting for the first layout report.
 Interleaved cycling stays ordered; an early commit waits for that layout before

@@ -814,6 +814,10 @@ pub fn run() -> Result<()> {
                     app.ui
                         .notice(&format!("Cannot update switcher: {error:#}"))?;
                 }
+                if let Some(session) = app.session.as_ref() {
+                    app.ui
+                        .reveal(session, Instant::now(), hotkeys::command_down())?;
+                }
                 app.request_favicons()?;
                 // Reconcile application lifecycle only, not a substitute for focus notifications.
                 if !app.tracker.is_reconciling()

@@ -134,9 +134,7 @@ extension SwitcherUI {
         pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
         minimized: false, closed: false, fullscreen: nil)
     }
-    ui.sessionGeneration = 1
-    ui.render(mode: .allWindows, entries: entries, selected: 0)
-    ui.visible = true
+    try ui.receive(.prepare(mode: .allWindows, selected: 0, entries: entries, generation: 1))
     let icons = entries.map {
       Favicon(
         pid: $0.pid, windowID: $0.windowID!, path: nil, data: data,
@@ -474,16 +472,17 @@ extension SwitcherUI {
     }
   }
 
-  func testPreviewScheduling() async throws {
-    @MainActor func waitUntil(_ condition: () -> Bool) async throws {
-      let deadline = ProcessInfo.processInfo.systemUptime + 3
-      while !condition() {
-        guard ProcessInfo.processInfo.systemUptime < deadline else {
-          throw UiError("Preview scheduler did not reach the expected state")
-        }
-        try await Task.sleep(for: .milliseconds(5))
+  private func waitUntil(_ condition: () -> Bool) async throws {
+    let deadline = ProcessInfo.processInfo.systemUptime + 3
+    while !condition() {
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        throw UiError("Preview scheduler did not reach the expected state")
       }
+      try await Task.sleep(for: .milliseconds(5))
     }
+  }
+
+  func testPreviewScheduling() async throws {
     let fixture = FixtureCapture()
     let ui = SwitcherUI(capture: fixture)
     let entries = (1...3).map {
@@ -736,6 +735,39 @@ extension SwitcherUI {
     } catch let error as UiError
       where error.description == "macOS has not disabled launch at login."
     {}
+  }
+
+  func testHiddenPreparation() async throws {
+    let capture = FixtureCapture()
+    var output: [Data] = []
+    let ui = SwitcherUI(capture: capture, responseOutput: { output.append($0) })
+    defer { ui.hide() }
+    let entries = (1...2).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    try ui.receive(.prepare(mode: .allWindows, selected: 0, entries: entries, generation: 1))
+    try ui.receive(.prepare(mode: .allWindows, selected: 1, entries: entries, generation: 1))
+    await Task.yield()
+    guard !ui.visible, !ui.panel.isVisible, capture.requests.isEmpty, output.count == 1,
+      ui.selectedIndex == 1,
+      let layout = try JSONSerialization.jsonObject(with: output[0]) as? [String: Any],
+      layout["command"] as? String == "layout", layout["generation"] as? Int == 1
+    else {
+      throw UiError("Preparing the grid showed the overlay, captured, or lost layout feedback")
+    }
+    try ui.receive(.hide)
+    await Task.yield()
+    guard !ui.panel.isVisible, capture.requests.isEmpty else {
+      throw UiError("A quick release displayed or captured the hidden grid")
+    }
+    try ui.receive(.prepare(mode: .allWindows, selected: 1, entries: entries, generation: 2))
+    try ui.receive(.show(mode: .allWindows, selected: 1, entries: entries, generation: 2))
+    guard ui.visible, ui.panel.isVisible, ui.selectedIndex == 1 else {
+      throw UiError("Delayed presentation lost the prepared selection")
+    }
+    try await waitUntil { !capture.requests.isEmpty }
   }
 
   func testMouseActions() throws {

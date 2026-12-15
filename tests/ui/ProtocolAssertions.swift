@@ -5,6 +5,7 @@ extension Message {
     let decoder = JSONDecoder()
     for json in [
       #"{"command":"show","mode":"app_windows","generation":1,"selected":0,"entries":[]}"#,
+      #"{"command":"prepare","mode":"all_windows","generation":1,"selected":0,"entries":[]}"#,
       #"{"command":"hide"}"#,
       #"{"command":"resetpreviews"}"#,
       #"{"command":"permissions","input_monitoring_required":false}"#,
@@ -18,6 +19,9 @@ extension Message {
     }
     for json in [
       #"{"command":"unknown"}"#,
+      #"{"command":"prepare","mode":"all_windows","selected":0,"entries":[]}"#,
+      #"{"command":"prepare","mode":"all_windows","generation":0,"selected":0,"entries":[]}"#,
+      #"{"command":"prepare","mode":"all_windows","generation":1,"selected":1,"entries":[]}"#,
       #"{"command":"show","mode":"unknown","generation":1,"selected":0,"entries":[]}"#,
       #"{"command":"show","mode":"all_windows","selected":0,"entries":[]}"#,
       #"{"command":"show","mode":"all_windows","generation":1,"selected":1,"entries":[]}"#,

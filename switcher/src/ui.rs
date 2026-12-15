@@ -22,6 +22,7 @@ const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const SHOW_DELAY: Duration = Duration::from_millis(200);
 
 fn read_line(reader: &mut impl BufRead, cancelled: &AtomicBool) -> Result<Option<String>> {
     let mut line = Vec::new();
@@ -85,6 +86,12 @@ fn notify_closed(sender: &SyncSender<Event>) {
 #[derive(Serialize)]
 #[serde(tag = "command", rename_all = "lowercase")]
 enum Message<'a> {
+    Prepare {
+        generation: u64,
+        mode: Mode,
+        selected: usize,
+        entries: &'a [Entry],
+    },
     Show {
         generation: u64,
         mode: Mode,
@@ -271,7 +278,8 @@ pub struct Ui {
     cancelled: Arc<AtomicBool>,
     shutdown_timeout: Duration,
     generation: u64,
-    visible: bool,
+    active: bool,
+    show_at: Option<Instant>,
     favicons: Arc<FaviconQueue>,
 }
 
@@ -312,7 +320,8 @@ impl Ui {
             cancelled: Arc::new(AtomicBool::new(false)),
             shutdown_timeout,
             generation: 0,
-            visible: false,
+            active: false,
+            show_at: None,
             favicons: Arc::new(FaviconQueue::default()),
         };
         let mut stdin = ui.child.stdin.take().context("UI stdin pipe missing")?;
@@ -415,25 +424,49 @@ impl Ui {
     }
 
     pub fn show(&mut self, session: &Session) -> Result<()> {
-        if !self.visible {
+        self.update(session, Instant::now())
+    }
+
+    fn update(&mut self, session: &Session, now: Instant) -> Result<()> {
+        if !self.active {
             self.favicons.replace(None)?;
             self.generation = self
                 .generation
                 .checked_add(1)
                 .context("UI generation exhausted")?;
+            self.show_at = Some(now + SHOW_DELAY);
         }
-        self.visible = true;
+        self.active = true;
         crate::input::set_overlay_open(true);
-        self.send(Message::Show {
-            generation: self.generation,
-            mode: session.mode,
-            selected: session.selected,
-            entries: &session.entries,
+        self.send(if self.show_at.is_some() {
+            Message::Prepare {
+                generation: self.generation,
+                mode: session.mode,
+                selected: session.selected,
+                entries: &session.entries,
+            }
+        } else {
+            Message::Show {
+                generation: self.generation,
+                mode: session.mode,
+                selected: session.selected,
+                entries: &session.entries,
+            }
         })
     }
+
+    pub fn reveal(&mut self, session: &Session, now: Instant, command_down: bool) -> Result<()> {
+        if command_down && !session.commit_pending && self.show_at.is_some_and(|due| now > due) {
+            self.show_at = None;
+            self.update(session, now)?;
+        }
+        Ok(())
+    }
+
     pub fn hide(&mut self) -> Result<()> {
         self.favicons.replace(None)?;
-        self.visible = false;
+        self.active = false;
+        self.show_at = None;
         crate::input::set_overlay_open(false);
         self.send(Message::Hide)
     }
@@ -448,7 +481,8 @@ impl Ui {
     }
     pub fn error(&mut self, message: &str) -> Result<()> {
         self.favicons.replace(None)?;
-        self.visible = false;
+        self.active = false;
+        self.show_at = None;
         crate::input::set_overlay_open(false);
         self.send(Message::Error { message })
     }
@@ -458,7 +492,7 @@ impl Ui {
     }
 
     pub fn accepts(&self, generation: u64) -> bool {
-        self.visible && self.generation == generation
+        self.active && self.generation == generation
     }
 
     pub fn generation(&self) -> u64 {

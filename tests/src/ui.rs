@@ -184,6 +184,84 @@ fn swift_helper_accepts_fragmented_unicode_and_exits_on_eof() -> Result<()> {
 }
 
 #[test]
+fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> Result<()> {
+    let mut fixture = Fixture::new();
+    fixture.start("fragmented", Duration::from_secs(3), Duration::from_secs(2))?;
+    let ui = fixture.ui.as_mut().unwrap();
+    let (outgoing, messages) = sync_channel(16);
+    let original = ui.outgoing.replace(outgoing);
+    let mut session = Session::new(
+        Mode::AllWindows,
+        (1..=2)
+            .map(|id| Entry {
+                pid: 42,
+                window_id: Some(id),
+                title: format!("Fixture {id}"),
+                app_name: "Fixture".into(),
+                minimized: false,
+                closed: false,
+                fullscreen: None,
+            })
+            .collect(),
+        false,
+        false,
+    )
+    .unwrap();
+    let next =
+        || serde_json::from_slice::<serde_json::Value>(&messages.try_recv().unwrap()).unwrap();
+    let start = Instant::now();
+    ui.update(&session, start)?;
+    let prepared = next();
+    assert_eq!(prepared["command"], "prepare");
+    session.step(false);
+    ui.update(&session, start + Duration::from_millis(150))?;
+    assert_eq!(next()["command"], "prepare");
+    for milliseconds in [199, 200] {
+        ui.reveal(&session, start + Duration::from_millis(milliseconds), true)?;
+        assert!(messages.try_recv().is_err());
+    }
+    ui.reveal(&session, start + Duration::from_millis(201), false)?;
+    assert!(messages.try_recv().is_err());
+    ui.reveal(&session, start + Duration::from_millis(201), true)?;
+    let shown = next();
+    assert_eq!(shown["command"], "show");
+    assert_eq!(shown["selected"], 1);
+    assert_eq!(shown["generation"], prepared["generation"]);
+    ui.reveal(&session, start + Duration::from_secs(1), true)?;
+    assert!(messages.try_recv().is_err());
+    session.step(false);
+    ui.update(&session, start + Duration::from_millis(202))?;
+    assert_eq!(next()["command"], "show");
+    ui.hide()?;
+    assert_eq!(next()["command"], "hide");
+
+    for cancel_with_error in [false, true] {
+        let start = start + Duration::from_secs(2);
+        ui.update(&session, start)?;
+        assert_eq!(next()["command"], "prepare");
+        if cancel_with_error {
+            ui.error("Fixture cancellation")?;
+        } else {
+            ui.hide()?;
+        }
+        assert_eq!(
+            next()["command"],
+            if cancel_with_error { "error" } else { "hide" }
+        );
+        ui.reveal(&session, start + Duration::from_secs(1), true)?;
+        assert!(messages.try_recv().is_err());
+    }
+    ui.update(&session, start + Duration::from_secs(4))?;
+    assert_eq!(next()["command"], "prepare");
+    session.navigate(crate::model::Direction::Down)?;
+    assert!(session.defer_commit());
+    ui.reveal(&session, start + Duration::from_secs(5), true)?;
+    assert!(messages.try_recv().is_err());
+    ui.outgoing = original;
+    Ok(())
+}
+
+#[test]
 fn bounded_lines_preserve_fragmented_utf8_and_exact_limit() {
     let cancelled = AtomicBool::new(false);
     for capacity in [1, 8192] {

@@ -43,6 +43,7 @@ struct Main {
         try WindowCard.testWindowStates()
         try ui.testLayout()
         try ui.testLayoutReporting()
+        try await ui.testHiddenPreparation()
         try ui.testMouseActions()
         try ui.testClosePreservesScrollPosition()
         try ui.testResponseOutput()

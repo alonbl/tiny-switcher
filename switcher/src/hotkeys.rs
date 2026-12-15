@@ -72,6 +72,10 @@ unsafe extern "C" {
     fn CGEventSourceFlagsState(state: i32) -> u64;
 }
 
+pub fn command_down() -> bool {
+    unsafe { CGEventSourceFlagsState(0) & CMD != 0 }
+}
+
 fn action(id: u32) -> Option<Action> {
     match id {
         1 | 2 => Some(Action::Cycle(Mode::AllWindows, id == 2)),

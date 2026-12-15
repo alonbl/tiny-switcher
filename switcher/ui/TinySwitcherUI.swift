@@ -37,6 +37,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   var inFlight: WindowCard?
   var capturing = false
   var visible = false
+  private var prepared = false
   var cards: [WindowCard] = []
   var selectedIndex = 0
   var mode: SwitcherMode?
@@ -281,6 +282,9 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func receive(_ message: Message) throws {
     try message.validate()
     switch message {
+    case .prepare(let mode, let selected, let entries, let generation):
+      sessionGeneration = generation
+      prepare(mode: mode, entries: entries, selected: selected)
     case .show(let mode, let selected, let entries, let generation):
       sessionGeneration = generation
       show(mode: mode, entries: entries, selected: selected)
@@ -291,7 +295,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     case .error(let text): showError(text)
     case .notice(let text): showNotice(text)
     case .favicons(let generation, let icons):
-      if visible, generation == sessionGeneration {
+      if prepared, generation == sessionGeneration {
         let active = Set(cards.map { $0.entry.identity })
         for icon in icons
         where active.contains(Entry.Identity(pid: icon.pid, windowID: icon.windowID)) {
@@ -441,11 +445,16 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     if revealSelection { rows.scrollToVisible(cards[selected].frame) }
   }
 
-  func show(mode: SwitcherMode, entries: [Entry], selected: Int) {
+  private func prepare(mode: SwitcherMode, entries: [Entry], selected: Int) {
     clearNotice()
     render(mode: mode, entries: entries, selected: selected)
+    prepared = true
     let layout = LayoutResponse(generation: sessionGeneration, columns: columns)
     if layout != reportedLayout, send(.layout(layout)) { reportedLayout = layout }
+  }
+
+  func show(mode: SwitcherMode, entries: [Entry], selected: Int) {
+    prepare(mode: mode, entries: entries, selected: selected)
     visible = true
     panel.orderFrontRegardless()
     requestPreviews()
@@ -536,6 +545,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func hide() {
     reportedLayout = nil
+    prepared = false
     visible = false
     generation &+= 1
     pending.removeAll()
