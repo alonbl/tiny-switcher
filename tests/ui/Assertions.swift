@@ -425,6 +425,55 @@ extension SwitcherUI {
     }
   }
 
+  func testClosePreservesScrollPosition() throws {
+    var output: [Data] = []
+    let ui = SwitcherUI(capture: FixtureCapture(), responseOutput: { output.append($0) })
+    defer { ui.hide() }
+    var entries = (1...40).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Window \($0)", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    ui.sessionGeneration = 1
+    ui.render(mode: .allWindows, entries: entries, selected: 0)
+    ui.visible = true
+    ui.rows.scrollToVisible(ui.cards[25].frame)
+    let origin = ui.scroll.documentVisibleRect.origin
+    guard origin.y > 0 else { throw UiError("Fixture did not scroll away from the first row") }
+    ui.cards[25].closeButton.performClick(nil)
+    guard output.count == 1 else { throw UiError("Scrolled close did not send its action") }
+    entries.remove(at: 25)
+    ui.render(mode: .allWindows, entries: entries, selected: 0)
+    guard ui.scroll.documentVisibleRect.origin == origin else {
+      throw UiError("Closing an unselected window jumped back to the keyboard selection")
+    }
+    entries.removeFirst()
+    ui.render(mode: .allWindows, entries: entries, selected: 0)
+    guard ui.scroll.documentVisibleRect.origin == origin else {
+      throw UiError("Replacing a closed selection moved the scrolled viewport")
+    }
+    ui.render(mode: .allWindows, entries: entries, selected: entries.count - 1)
+    guard ui.scroll.documentVisibleRect.contains(ui.cards.last!.frame) else {
+      throw UiError("Keyboard navigation did not reveal the new selection")
+    }
+    let lastRow = ui.cards.last!.frame.minY
+    let remaining = ui.cards.firstIndex { $0.frame.minY == lastRow }!
+    while entries.count > remaining {
+      let bottom = ui.scroll.documentVisibleRect.minY
+      entries.removeLast()
+      ui.render(mode: .allWindows, entries: entries, selected: entries.count - 1)
+      let expected = min(bottom, max(0, ui.rows.bounds.height - ui.scroll.contentSize.height))
+      guard abs(ui.scroll.documentVisibleRect.minY - expected) < 0.5 else {
+        throw UiError("Closing the selected last window did not preserve a valid scroll position")
+      }
+    }
+    ui.sessionGeneration = 2
+    ui.render(mode: .allWindows, entries: entries, selected: 0)
+    guard ui.scroll.documentVisibleRect.contains(ui.cards[0].frame) else {
+      throw UiError("A new switching session did not reveal its initial selection")
+    }
+  }
+
   func testPreviewScheduling() async throws {
     @MainActor func waitUntil(_ condition: () -> Bool) async throws {
       let deadline = ProcessInfo.processInfo.systemUptime + 3

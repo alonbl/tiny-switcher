@@ -43,6 +43,7 @@ struct Main {
         try WindowCard.testWindowStates()
         try ui.testLayout()
         try ui.testMouseActions()
+        try ui.testClosePreservesScrollPosition()
         try ui.testResponseOutput()
         try await ui.testIncrementalCards()
         let image = try await FixtureCapture().image(pid: getpid(), id: 1, fullscreen: nil)

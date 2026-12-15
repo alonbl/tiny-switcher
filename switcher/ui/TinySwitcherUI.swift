@@ -356,6 +356,14 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   func render(mode: SwitcherMode, entries: [Entry], selected: Int) {
+    let newSession = self.mode != mode || renderedSessionGeneration != sessionGeneration
+    let previousSelection =
+      cards.indices.contains(selectedIndex) ? cards[selectedIndex].entry.identity : nil
+    let revealSelection =
+      newSession || previousSelection == nil
+      || (entries.indices.contains(selected)
+        && entries[selected].identity != previousSelection
+        && entries.contains { $0.identity == previousSelection })
     if renderedSessionGeneration != sessionGeneration { faviconResults.removeAll() }
     let active = Set(entries.map(\.identity))
     faviconResults.removeAll {
@@ -363,7 +371,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     layoutPanel()
     panelMessage.isHidden = true
-    if self.mode != mode || renderedSessionGeneration != sessionGeneration {
+    if newSession {
       generation &+= 1
       pending.removeAll()
       capture.clear()
@@ -427,7 +435,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
       panelMessage.isHidden = false
       return
     }
-    rows.scrollToVisible(cards[selected].frame)
+    if revealSelection { rows.scrollToVisible(cards[selected].frame) }
   }
 
   func show(mode: SwitcherMode, entries: [Entry], selected: Int) {
