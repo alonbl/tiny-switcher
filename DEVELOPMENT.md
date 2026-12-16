@@ -109,6 +109,12 @@ Rust, `switcher/ui/CMakeLists.txt` builds and formats Swift, and
 launch targets. Bundle metadata templates live in `switcher/app/`; reusable
 CMake helpers remain in the top-level `cmake/` directory.
 
+`tools/AppIcon.swift` draws the application icon at standard and Retina sizes.
+The `app-icon` target uses Apple's `iconutil` to assemble the generated images
+into `tiny-switcher.icns`. Bundling copies it into `Contents/Resources` before
+signing; `CFBundleIconFile` makes it available to Finder and application launchers.
+The icon generator is build-only and is not shipped in the app.
+
 Rust unit-test bodies live in `tests/src/` and `tools/tests/unit/`, loaded only
 through `cfg(test)` modules. Swift runtime sources live in `switcher/ui/`;
 protocol models, favicon decoding, window cards, capture, and login-item

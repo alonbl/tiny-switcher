@@ -31,6 +31,7 @@ add_custom_target(
 	DEPENDS
 		swift-style
 		test-style
+		tools-style
 	WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 	VERBATIM
 )
@@ -40,4 +41,5 @@ add_custom_target(
 	DEPENDS
 		swift-style-check
 		test-style-check
+		tools-style-check
 )

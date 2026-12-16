@@ -6,6 +6,7 @@
     <key>CFBundleName</key><string>tiny-switcher</string>
     <key>CFBundleDisplayName</key><string>tiny-switcher</string>
     <key>CFBundleExecutable</key><string>tiny-switcher</string>
+    <key>CFBundleIconFile</key><string>tiny-switcher.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>@BUILD@</string>
     <key>CFBundleShortVersionString</key><string>@VERSION@</string>

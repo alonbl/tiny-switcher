@@ -18,7 +18,7 @@ function(tiny_switcher_bundle)
 		ARG
 		"ALL"
 		"TARGET;BUNDLE;EXECUTABLE;INFO_PLIST"
-		"HELPERS;DEPENDENCIES"
+		"HELPERS;RESOURCES;DEPENDENCIES"
 	)
 	if(NOT ARG_TARGET OR NOT ARG_BUNDLE OR NOT ARG_EXECUTABLE OR NOT ARG_INFO_PLIST OR ARG_UNPARSED_ARGUMENTS)
 		message(FATAL_ERROR "tiny_switcher_bundle requires TARGET, BUNDLE, EXECUTABLE and INFO_PLIST")
@@ -46,6 +46,25 @@ function(tiny_switcher_bundle)
 		get_filename_component(name "${source}" NAME)
 		list(APPEND outputs "${executables}/${name}")
 	endforeach()
+	set(resource_commands)
+	if(ARG_RESOURCES)
+		list(
+			APPEND resource_commands
+			COMMAND
+				"${CMAKE_COMMAND}"
+					-E make_directory "${staged}/Contents/Resources"
+		)
+		foreach(resource IN LISTS ARG_RESOURCES)
+			get_filename_component(name "${resource}" NAME)
+			list(APPEND outputs "${ARG_BUNDLE}/Contents/Resources/${name}")
+			list(
+				APPEND resource_commands
+				COMMAND
+					"${CMAKE_COMMAND}"
+						-E copy "${resource}" "${staged}/Contents/Resources/${name}"
+			)
+		endforeach()
+	endif()
 	set(helper_names)
 	foreach(helper IN LISTS ARG_HELPERS)
 		get_filename_component(name "${helper}" NAME)
@@ -91,7 +110,7 @@ function(tiny_switcher_bundle)
 	file(
 		GENERATE
 		OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}.config"
-		CONTENT "${ARG_BUNDLE}\n${ARG_EXECUTABLE}\n${ARG_HELPERS}\n${ARG_INFO_PLIST}\n${SIGNING_IDENTITY}\n${SIGNING_KEYCHAIN}\n${SIGNING_DIRECTORY}\n${CODESIGN}\n"
+		CONTENT "${ARG_BUNDLE}\n${ARG_EXECUTABLE}\n${ARG_HELPERS}\n${ARG_INFO_PLIST}\n${ARG_RESOURCES}\n${SIGNING_IDENTITY}\n${SIGNING_KEYCHAIN}\n${SIGNING_DIRECTORY}\n${CODESIGN}\n"
 	)
 	add_custom_command(
 		OUTPUT
@@ -103,6 +122,7 @@ function(tiny_switcher_bundle)
 			"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
 				--prepare-bundle "${CMAKE_BINARY_DIR}" "${staged}"
 				"${ARG_EXECUTABLE}" "${ARG_INFO_PLIST}" ${ARG_HELPERS}
+		${resource_commands}
 		${signing_commands}
 		COMMAND
 			"${CODESIGN}"
@@ -119,6 +139,7 @@ function(tiny_switcher_bundle)
 			"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
 			"${ARG_EXECUTABLE}"
 			${ARG_HELPERS}
+			${ARG_RESOURCES}
 			"${ARG_INFO_PLIST}"
 			"${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}.config"
 			"${CMAKE_CURRENT_FUNCTION_LIST_FILE}"

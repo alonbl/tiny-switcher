@@ -2,6 +2,49 @@ set(bundle "${OUTPUT_ROOT}/tiny-switcher.app")
 set(executables "${bundle}/Contents/MacOS")
 get_target_property(swift_binary swift-ui TINY_SWITCHER_UI_BINARY)
 get_target_property(info_plist build-info TINY_SWITCHER_INFO_PLIST)
+get_target_property(icon_generator app-icon-tool TINY_SWITCHER_ICON_GENERATOR)
+
+execute_process(
+	COMMAND
+		"${XCRUN}"
+			--find iconutil
+	OUTPUT_VARIABLE iconutil
+	OUTPUT_STRIP_TRAILING_WHITESPACE
+	COMMAND_ERROR_IS_FATAL ANY
+)
+set(iconset "${CMAKE_CURRENT_BINARY_DIR}/tiny-switcher.iconset")
+set(icon "${CMAKE_CURRENT_BINARY_DIR}/tiny-switcher.icns")
+set(icon_images)
+foreach(size IN ITEMS 16 32 128 256 512)
+	list(
+		APPEND icon_images
+			"${iconset}/icon_${size}x${size}.png"
+			"${iconset}/icon_${size}x${size}@2x.png"
+	)
+endforeach()
+add_custom_command(
+	OUTPUT
+		"${icon}"
+	BYPRODUCTS
+		${icon_images}
+	COMMAND
+		"${icon_generator}"
+			"${iconset}"
+	COMMAND
+		"${iconutil}"
+			--convert icns --output "${icon}" "${iconset}"
+	DEPENDS
+		app-icon-tool
+		"${icon_generator}"
+		"${iconutil}"
+		"${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+	VERBATIM
+)
+add_custom_target(
+	app-icon
+	DEPENDS
+		"${icon}"
+)
 
 tiny_switcher_bundle(
 	ALL
@@ -12,7 +55,10 @@ tiny_switcher_bundle(
 		"${swift_binary}"
 		"${CARGO_BINARY_DIRECTORY}/tiny-switcher-hotkey-guard"
 	INFO_PLIST "${info_plist}"
+	RESOURCES
+		"${icon}"
 	DEPENDENCIES
+		app-icon
 		tiny-switcher-bin
 		tiny-switcher-hotkey-guard-bin
 		swift-ui

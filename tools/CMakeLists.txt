@@ -13,3 +13,31 @@ add_custom_target(
 	VERBATIM
 	USES_TERMINAL
 )
+
+set(icon_source "${CMAKE_CURRENT_SOURCE_DIR}/AppIcon.swift")
+set(icon_generator "${CMAKE_CURRENT_BINARY_DIR}/app-icon")
+tiny_switcher_build_swift(
+	TARGET app-icon-tool
+	OUTPUT_BINARY "${icon_generator}"
+	SOURCES
+		"${icon_source}"
+)
+set_target_properties(
+	app-icon-tool
+	PROPERTIES
+		TINY_SWITCHER_ICON_GENERATOR "${icon_generator}"
+)
+add_custom_target(
+	tools-style
+	COMMAND
+		"${XCRUN}"
+			swift-format format --in-place "${icon_source}"
+	VERBATIM
+)
+add_custom_target(
+	tools-style-check
+	COMMAND
+		"${XCRUN}"
+			swift-format lint --strict "${icon_source}"
+	VERBATIM
+)
