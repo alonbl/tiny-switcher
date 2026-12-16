@@ -174,6 +174,10 @@ duplicate steps. Carbon callbacks stay on the AppKit main thread; modifier
 state polling completes a Carbon-started selection when Command is released,
 including when release preceded callback delivery. Held shortcuts use macOS
 repeat timing. Arrow, Escape and Return registrations exist only during a selection.
+Physical presses and received mouse actions share increasing input sequences.
+Autorepeat retains its originating press's sequence. A valid tile selection
+retires older queued input and held shortcuts without cancelling newer presses.
+Consuming an older terminal action does not cancel a newer Carbon hold.
 Rust delays overlay presentation until Command remains held for more than 200 ms.
 Hidden `prepare` snapshots obtain the grid layout without showing the panel or
 starting preview capture. Selection changes preserve the original deadline;
@@ -181,8 +185,21 @@ release, cancellation and errors retire it. The main loop checks current
 Command state before sending the visible snapshot, so quick switches do not flash.
 Swift reports its rendered column count with the session generation; Rust owns
 grid navigation and bounds any arrow input waiting for the first layout report.
-Interleaved cycling stays ordered; an early commit waits for that layout before
-dispatching the final target. Retired layout reports are ignored.
+Linear cycling does not wait for layout. Vertical navigation and any following
+steps stay ordered; an early commit waits for their layout before dispatching
+the final target. Later gestures wait in a bounded queue and replay after that
+commit, including when its target has closed. Escape cancels both the waiting
+session and queued gestures immediately. Missing initial layout feedback cancels
+switching after two seconds, reports the error and releases input interception;
+queued input through that cancellation is discarded. Retired layout reports are
+ignored. Session state owns deferred commit completion.
+Changing switching mode retires the snapshot without ending the input gesture
+or restarting its presentation delay.
+The tap tracks held Command and unacknowledged presses independently of snapshot
+visibility. The core acknowledges cycling only when applied, not while deferred
+behind another gesture's layout. Retiring an older snapshot therefore cannot
+discard a newer gesture's release or allow typing through before it is prepared.
+Redundant releases after the session has ended are ignored by the core.
 The event tap consumes unrelated key-downs
 while switching and pairs their key-ups even after dismissal. Keys already
 forwarded before the overlay opened still deliver their matching release.

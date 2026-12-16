@@ -52,6 +52,7 @@ fn held_keys_keep_their_original_keyup_destination_across_overlay_transitions() 
     assert_eq!(keys.handle(10, 0, 0), (false, None));
     keys.handle(10, 48, CMD);
     keys.set_overlay_open(true);
+    keys.acknowledge_cycle(keys.latest_cycle);
     assert_eq!(keys.handle(10, 0, CMD), (true, None));
     assert_eq!(keys.handle(11, 0, CMD), (false, None));
     assert_eq!(keys.handle(10, 1, CMD), (true, None));
@@ -59,7 +60,111 @@ fn held_keys_keep_their_original_keyup_destination_across_overlay_transitions() 
     assert_eq!(keys.handle(10, 1, CMD), (true, None));
     assert_eq!(keys.handle(11, 1, CMD), (true, None));
     assert_eq!(keys.handle(10, 1, 0), (false, None));
+    assert_eq!(keys.handle(12, 55, 0), (false, Some(Action::Commit)));
     assert_eq!(keys.handle(12, 55, 0), (false, None));
+}
+
+#[test]
+fn snapshot_retirement_does_not_lose_a_held_gestures_command_release() {
+    let mut keys = Keys::default();
+    keys.handle(10, 48, CMD);
+    keys.set_overlay_open(true);
+    keys.handle(11, 48, CMD);
+    assert_eq!(
+        keys.handle(10, 50, CMD),
+        (true, Some(Action::Cycle(Mode::AppWindows, false)))
+    );
+    keys.set_overlay_open(false);
+    assert_eq!(keys.handle(11, 50, CMD), (true, None));
+    keys.set_overlay_open(true);
+    assert_eq!(keys.handle(12, 55, 0), (false, Some(Action::Commit)));
+    assert_eq!(keys.handle(12, 55, 0), (false, None));
+}
+
+#[test]
+fn retiring_an_older_snapshot_preserves_a_newly_pressed_gesture() {
+    let mut keys = Keys::default();
+    let (_, action) = keys.handle(10, 48, CMD);
+    let old = keys.input(action.unwrap(), false).unwrap();
+    keys.set_overlay_open(true);
+    keys.acknowledge_cycle(old.sequence);
+    keys.handle(11, 48, CMD);
+    keys.handle(12, 55, 0);
+    let (_, action) = keys.handle(10, 48, CMD);
+    let new = keys.input(action.unwrap(), false).unwrap();
+    keys.acknowledge_cycle(old.sequence);
+    keys.set_overlay_open(false);
+    // The old snapshot has closed, but the next gesture has not been prepared.
+    assert_eq!(keys.handle(10, 12, CMD), (true, None));
+    assert_eq!(keys.handle(11, 12, CMD), (true, None));
+    assert_eq!(
+        keys.handle(10, 124, CMD),
+        (true, Some(Action::Navigate(Direction::Right)))
+    );
+    assert_eq!(keys.handle(11, 124, CMD), (true, None));
+    keys.handle(11, 48, CMD);
+    keys.set_overlay_open(true);
+    keys.acknowledge_cycle(new.sequence);
+    assert_eq!(keys.handle(12, 55, 0), (false, Some(Action::Commit)));
+}
+
+#[test]
+fn mouse_retirement_discards_held_repeats_but_allows_a_new_press() {
+    for forwarded in [false, true] {
+        let mut keys = Keys::default();
+        if forwarded {
+            assert_eq!(keys.handle(10, 48, 0), (false, None));
+        }
+        let (_, action) = keys.handle(10, 48, CMD);
+        let press = keys.input(action.unwrap(), false).unwrap();
+        keys.set_overlay_open(true);
+        keys.acknowledge_cycle(press.sequence);
+        let click = next_sequence().unwrap();
+        let (_, action) = keys.handle(10, 48, CMD);
+        let repeat = keys.input(action.unwrap(), true).unwrap();
+        assert!(repeat.sequence <= click);
+        keys.cancel_through(click);
+        keys.set_overlay_open(false);
+        assert_eq!(keys.handle(10, 48, CMD), (true, None));
+        assert_eq!(keys.handle(11, 48, CMD), (!forwarded, None));
+        assert_eq!(keys.handle(10, 12, CMD), (false, None));
+        assert_eq!(keys.handle(11, 12, CMD), (false, None));
+        let (_, action) = keys.handle(10, 48, CMD);
+        let fresh = keys.input(action.unwrap(), false).unwrap();
+        assert!(fresh.sequence > click);
+        keys.acknowledge_cycle(press.sequence);
+        assert_eq!(keys.handle(10, 12, CMD), (true, None));
+        assert_eq!(keys.handle(12, 55, 0), (false, Some(Action::Commit)));
+    }
+}
+
+#[test]
+fn cancellation_releases_pending_input_but_keeps_consumed_keyups_paired() {
+    let mut keys = Keys::default();
+    let (_, action) = keys.handle(10, 48, CMD);
+    let input = keys.input(action.unwrap(), false).unwrap();
+    assert_eq!(keys.handle(10, 0, CMD), (true, None));
+    keys.cancel_through(input.sequence);
+    assert_eq!(keys.handle(10, 1, CMD), (false, None));
+    assert_eq!(keys.handle(11, 0, CMD), (true, None));
+    assert_eq!(keys.handle(11, 48, CMD), (true, None));
+    assert_eq!(keys.handle(11, 1, CMD), (false, None));
+    assert_eq!(keys.handle(12, 55, 0), (false, None));
+}
+
+#[test]
+fn delayed_cancellation_does_not_retire_newer_input() {
+    let mut keys = Keys::default();
+    let (_, action) = keys.handle(10, 48, CMD);
+    let old = keys.input(action.unwrap(), false).unwrap();
+    keys.handle(11, 48, CMD);
+    keys.handle(12, 55, 0);
+    let (_, action) = keys.handle(10, 48, CMD);
+    keys.input(action.unwrap(), false).unwrap();
+    keys.cancel_through(old.sequence);
+    assert_eq!(keys.handle(10, 0, CMD), (true, None));
+    assert_eq!(keys.handle(12, 55, 0), (false, Some(Action::Commit)));
+    assert_eq!(keys.handle(11, 48, 0), (true, None));
 }
 
 #[test]

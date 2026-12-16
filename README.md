@@ -167,6 +167,8 @@ permission message.
   key observation, including the Cmd-W handoff, remains unavailable. Registered
   arrow, Escape and Return shortcuts still work, but protected typing cannot
   be blocked and may reach the active app while the overlay is visible.
+- Missing UI layout feedback cancels switching after two seconds and reports
+  an error instead of leaving keyboard input blocked.
 - Quit tiny-switcher normally before replacing it. A restoration helper
   restores Apple's shortcuts if the core crashes; forcibly killing both
   processes can prevent that restoration. If helper shutdown times out, its

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -181,13 +182,21 @@ pub struct Entry {
     pub fullscreen: Option<bool>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum LayoutUpdate {
+    Unchanged,
+    SelectionChanged,
+    Commit,
+}
+
 pub struct Session {
     pub mode: Mode,
     pub entries: Vec<Entry>,
     pub selected: usize,
     pub close_requested: bool,
     pub scope_pid: Option<i32>,
-    pub commit_pending: bool,
+    commit_pending: bool,
+    layout_deadline: Option<Instant>,
     columns: Option<NonZeroUsize>,
     pending_navigation: Vec<Direction>,
 }
@@ -209,6 +218,7 @@ impl Session {
             selected: 0,
             close_requested: false,
             commit_pending: false,
+            layout_deadline: Some(Instant::now() + Duration::from_secs(2)),
             columns: None,
             pending_navigation: Vec::new(),
         };
@@ -234,6 +244,13 @@ impl Session {
         if self.commit_pending {
             return Ok(false);
         }
+        if self.pending_navigation.is_empty()
+            && matches!(direction, Direction::Left | Direction::Right)
+        {
+            let previous = self.selected;
+            self.step(direction == Direction::Left);
+            return Ok(self.selected != previous);
+        }
         let Some(columns) = self.columns else {
             ensure!(
                 self.pending_navigation.len() < 128,
@@ -255,13 +272,34 @@ impl Session {
         false
     }
 
-    pub fn set_columns(&mut self, columns: NonZeroUsize) -> bool {
+    pub fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.pending_navigation.clear();
+        self.commit_pending = false;
+    }
+
+    pub fn is_committing(&self) -> bool {
+        self.commit_pending
+    }
+
+    pub fn layout_timed_out(&self, now: Instant) -> bool {
+        self.layout_deadline.is_some_and(|deadline| now >= deadline)
+    }
+
+    pub fn set_columns(&mut self, columns: NonZeroUsize) -> LayoutUpdate {
         self.columns = Some(columns);
+        self.layout_deadline = None;
         let previous = self.selected;
         for direction in std::mem::take(&mut self.pending_navigation) {
             self.move_in_grid(direction, columns);
         }
-        self.selected != previous
+        if std::mem::take(&mut self.commit_pending) {
+            LayoutUpdate::Commit
+        } else if self.selected != previous {
+            LayoutUpdate::SelectionChanged
+        } else {
+            LayoutUpdate::Unchanged
+        }
     }
 
     fn move_in_grid(&mut self, direction: Direction, columns: NonZeroUsize) {

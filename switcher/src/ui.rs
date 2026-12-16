@@ -204,6 +204,7 @@ pub struct MouseAction {
     pub generation: u64,
     pub pid: i32,
     pub window_id: Option<u32>,
+    pub sequence: u64,
 }
 
 #[derive(Deserialize)]
@@ -237,6 +238,7 @@ impl Response {
                 generation,
                 pid,
                 window_id,
+                sequence: crate::input::next_sequence()?,
             },
             Self::Close {
                 generation,
@@ -247,6 +249,7 @@ impl Response {
                 generation,
                 pid,
                 window_id,
+                sequence: crate::input::next_sequence()?,
             },
             Self::Layout {
                 generation,
@@ -456,7 +459,7 @@ impl Ui {
     }
 
     pub fn reveal(&mut self, session: &Session, now: Instant, command_down: bool) -> Result<()> {
-        if command_down && !session.commit_pending && self.show_at.is_some_and(|due| now > due) {
+        if command_down && !session.is_committing() && self.show_at.is_some_and(|due| now > due) {
             self.show_at = None;
             self.update(session, now)?;
         }
@@ -470,6 +473,17 @@ impl Ui {
         crate::input::set_overlay_open(false);
         self.send(Message::Hide)
     }
+
+    pub fn replace_session(&mut self) -> Result<()> {
+        self.favicons.replace(None)?;
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .context("UI generation exhausted")?;
+        // Retire the UI snapshot without ending the held switching gesture.
+        self.send(Message::Hide)
+    }
+
     pub fn reset_previews(&mut self) -> Result<()> {
         self.send(Message::Resetpreviews)
     }

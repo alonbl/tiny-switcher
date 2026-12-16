@@ -14,12 +14,41 @@ use crate::{
     Event, STOP,
     model::{Direction, Mode},
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
+static INPUT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static CANCEL_THROUGH: AtomicU64 = AtomicU64::new(0);
+static ACKNOWLEDGED_CYCLE: AtomicU64 = AtomicU64::new(0);
 
 pub fn set_overlay_open(open: bool) {
     OVERLAY_OPEN.store(open, Ordering::Relaxed);
+}
+
+pub fn cancel_pending() {
+    cancel_through(INPUT_SEQUENCE.load(Ordering::SeqCst));
+    set_overlay_open(false);
+}
+
+pub fn cancel_through(sequence: u64) {
+    CANCEL_THROUGH.fetch_max(sequence, Ordering::SeqCst);
+}
+
+pub fn cancelled_through() -> u64 {
+    CANCEL_THROUGH.load(Ordering::SeqCst)
+}
+
+pub fn acknowledge_cycle(sequence: u64) {
+    ACKNOWLEDGED_CYCLE.fetch_max(sequence, Ordering::SeqCst);
+}
+
+pub fn next_sequence() -> Result<u64> {
+    INPUT_SEQUENCE
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+            value.checked_add(1)
+        })
+        .map(|previous| previous + 1)
+        .map_err(|_| anyhow!("Input sequence exhausted"))
 }
 
 const CMD: u64 = 1 << 20;
@@ -36,15 +65,69 @@ pub enum Action {
     Confirm,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Input {
+    pub action: Action,
+    pub sequence: u64,
+}
+
+impl Input {
+    pub fn new(action: Action) -> Result<Self> {
+        Ok(Self {
+            action,
+            sequence: next_sequence()?,
+        })
+    }
+
+    pub fn is_cancelled(self) -> bool {
+        self.sequence <= cancelled_through()
+    }
+}
+
 #[derive(Default)]
 struct Keys {
     active: bool,
+    awaiting_open: bool,
     overlay_open: bool,
     swallowed: HashSet<i64>,
     forwarded: HashSet<i64>,
+    cycling: HashSet<i64>,
+    latest_cycle: u64,
+    cancelled_through: u64,
 }
 
 impl Keys {
+    fn input(&mut self, action: Action, repeating: bool) -> Result<Input> {
+        let input = if matches!(action, Action::Cycle(..)) && repeating && self.latest_cycle != 0 {
+            Input {
+                action,
+                sequence: self.latest_cycle,
+            }
+        } else {
+            Input::new(action)?
+        };
+        if matches!(action, Action::Cycle(..)) {
+            self.latest_cycle = input.sequence;
+        }
+        Ok(input)
+    }
+
+    fn acknowledge_cycle(&mut self, sequence: u64) {
+        if self.latest_cycle <= sequence {
+            self.awaiting_open = false;
+        }
+    }
+
+    fn cancel_through(&mut self, sequence: u64) {
+        if sequence > self.cancelled_through {
+            if self.latest_cycle <= sequence {
+                self.active = false;
+                self.awaiting_open = false;
+            }
+            self.cancelled_through = sequence;
+        }
+    }
+
     fn swallow(&mut self, key: i64) {
         if !self.forwarded.contains(&key) {
             self.swallowed.insert(key);
@@ -52,15 +135,17 @@ impl Keys {
     }
 
     fn set_overlay_open(&mut self, open: bool) {
-        if self.overlay_open && !open {
-            self.active = false;
-        }
         self.overlay_open = open;
+    }
+
+    fn suppresses_input(&self) -> bool {
+        self.overlay_open || (self.active && self.awaiting_open)
     }
 
     fn handle(&mut self, kind: u32, key: i64, flags: u64) -> (bool, Option<Action>) {
         if kind == 11 {
             self.forwarded.remove(&key);
+            self.cycling.remove(&key);
             return (self.swallowed.remove(&key), None);
         }
         if kind == 12 && flags & CMD == 0 && self.active {
@@ -70,21 +155,22 @@ impl Keys {
         if kind != 10 {
             return (false, None);
         }
-        if !self.active && !self.overlay_open && self.swallowed.contains(&key) {
+        if !self.suppresses_input()
+            && (self.swallowed.contains(&key) || self.cycling.contains(&key))
+        {
             return (true, None);
         }
-        if key == 53 && (self.active || self.overlay_open) {
+        if key == 53 && self.suppresses_input() {
             self.active = false;
             self.swallow(key);
             return (true, Some(Action::Cancel));
         }
-        if key == 36 && (self.active || self.overlay_open) {
+        if key == 36 && self.suppresses_input() {
             self.active = false;
             self.swallow(key);
             return (true, Some(Action::Confirm));
         }
-        if !self.active
-            && !self.overlay_open
+        if !self.suppresses_input()
             && key == 13
             && flags & CMD != 0
             && flags & (SHIFT | OTHER_MODIFIERS) == 0
@@ -94,6 +180,8 @@ impl Keys {
         }
         if flags & CMD != 0 && flags & OTHER_MODIFIERS == 0 && (key == 48 || key == 50) {
             self.active = true;
+            self.awaiting_open = true;
+            self.cycling.insert(key);
             self.swallow(key);
             return (
                 true,
@@ -107,7 +195,7 @@ impl Keys {
                 )),
             );
         }
-        if self.active || self.overlay_open {
+        if self.suppresses_input() {
             self.swallow(key);
             let direction = match key {
                 123 => Some(Direction::Left),
@@ -144,6 +232,15 @@ struct TapState {
     tap: CFMachPortRef,
 }
 
+impl TapState {
+    fn send(&mut self, action: Action, repeating: bool) -> Result<()> {
+        let input = self.keys.input(action, repeating)?;
+        self.sender
+            .try_send(Event::Input(input))
+            .map_err(|error| anyhow!("Input queue full or closed: {error}"))
+    }
+}
+
 extern "C" fn callback(
     _: *mut c_void,
     kind: u32,
@@ -155,8 +252,8 @@ extern "C" fn callback(
     if kind == 0xffff_fffe || kind == 0xffff_ffff {
         state.keys.active = false;
         eprintln!("tiny-switcher: event tap disabled; cancelling selection and re-enabling");
-        if state.sender.try_send(Event::Input(Action::Cancel)).is_err() {
-            eprintln!("tiny-switcher: cannot queue tap cancellation; stopping");
+        if let Err(error) = state.send(Action::Cancel, false) {
+            eprintln!("tiny-switcher: cannot queue tap cancellation: {error}; stopping");
             STOP.store(true, Ordering::Relaxed);
             return event;
         }
@@ -173,14 +270,19 @@ extern "C" fn callback(
         }
         return event;
     }
+    // Observe the acknowledged prepare before reading its overlay visibility.
+    state
+        .keys
+        .acknowledge_cycle(ACKNOWLEDGED_CYCLE.load(Ordering::SeqCst));
     state
         .keys
         .set_overlay_open(OVERLAY_OPEN.load(Ordering::Relaxed));
-    let (absorb, action) = state.keys.handle(
-        kind,
-        unsafe { CGEventGetIntegerValueField(event, 9) },
-        unsafe { CGEventGetFlags(event) },
-    );
+    state.keys.cancel_through(cancelled_through());
+    let key = unsafe { CGEventGetIntegerValueField(event, 9) };
+    let repeating = kind == 10 && state.keys.cycling.contains(&key);
+    let (absorb, action) = state
+        .keys
+        .handle(kind, key, unsafe { CGEventGetFlags(event) });
     if kind == 10
         && !absorb
         && action.is_none()
@@ -190,9 +292,9 @@ extern "C" fn callback(
         STOP.store(true, Ordering::Relaxed);
     }
     if let Some(action) = action
-        && state.sender.try_send(Event::Input(action)).is_err()
+        && let Err(error) = state.send(action, repeating)
     {
-        eprintln!("tiny-switcher: input queue full or closed; stopping");
+        eprintln!("tiny-switcher: {error}; stopping");
         STOP.store(true, Ordering::Relaxed);
         unsafe { CGEventTapEnable(state.tap, false) };
         return event;

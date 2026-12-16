@@ -9,7 +9,7 @@ use objc::{class, msg_send, sel, sel_impl};
 
 use crate::{
     Event, STOP,
-    input::Action,
+    input::{Action, Input},
     model::{Direction, Mode},
 };
 use std::sync::atomic::Ordering;
@@ -94,6 +94,7 @@ fn action(id: u32) -> Option<Action> {
 struct Hold {
     active: bool,
     repeating: Option<(u32, Instant)>,
+    latest_cycle: u64,
 }
 
 impl Hold {
@@ -134,30 +135,74 @@ impl Hold {
         self.active = false;
         self.repeating = None;
     }
+
+    fn finish_input(&mut self, input: Input) {
+        if matches!(input.action, Action::Cancel | Action::Confirm)
+            && input.sequence >= self.latest_cycle
+        {
+            self.cancel();
+        }
+    }
 }
 
 struct State {
     sender: SyncSender<Event>,
     hold: Hold,
+    latest_input: Option<Input>,
     delay: Duration,
     interval: Duration,
 }
 
 impl State {
-    fn send(&self, action: Action) {
-        if self.sender.try_send(Event::Input(action)).is_err() {
+    fn press(&mut self, id: u32, now: Instant) {
+        if let Some(action) = self.hold.press(id, now, self.delay) {
+            self.send(action, true);
+        }
+    }
+
+    fn send(&mut self, action: Action, physical_press: bool) {
+        let input = if physical_press {
+            Input::new(action)
+        } else {
+            self.latest_input
+                .map(|input| Input { action, ..input })
+                .ok_or_else(|| anyhow::anyhow!("Hotkey poll has no originating press"))
+        };
+        let input = match input {
+            Ok(input) => input,
+            Err(error) => {
+                eprintln!("tiny-switcher: {error}; stopping");
+                STOP.store(true, Ordering::Relaxed);
+                return;
+            }
+        };
+        if physical_press && matches!(action, Action::Cycle(..)) {
+            self.hold.latest_cycle = input.sequence;
+        }
+        self.latest_input = Some(input);
+        if self.sender.try_send(Event::Input(input)).is_err() {
             eprintln!("tiny-switcher: registered hotkey queue full or closed; stopping");
             STOP.store(true, Ordering::Relaxed);
         }
     }
 
     fn poll(&mut self) {
-        if let Some(action) = self.hold.poll(
+        self.poll_at(
             unsafe { CGEventSourceFlagsState(0) },
             Instant::now(),
-            self.interval,
-        ) {
-            self.send(action);
+            crate::input::cancelled_through(),
+        );
+    }
+
+    fn poll_at(&mut self, flags: u64, now: Instant, cancelled_through: u64) {
+        if self
+            .latest_input
+            .is_some_and(|input| input.sequence <= cancelled_through)
+        {
+            self.hold.cancel();
+        }
+        if let Some(action) = self.hold.poll(flags, now, self.interval) {
+            self.send(action, false);
         }
     }
 }
@@ -185,9 +230,7 @@ extern "C" fn handler(_: Handle, event: Handle, data: Handle) -> i32 {
     // Carbon dispatch and this boxed state are confined to the AppKit main thread.
     let state = unsafe { &mut *data.cast::<State>() };
     if unsafe { GetEventKind(event) } == 5 {
-        if let Some(action) = state.hold.press(id.id, Instant::now(), state.delay) {
-            state.send(action);
-        }
+        state.press(id.id, Instant::now());
         // A quick press/release may both precede main-thread delivery.
         state.poll();
     } else {
@@ -216,6 +259,7 @@ impl Hotkeys {
         let mut state = Box::new(State {
             sender,
             hold: Hold::default(),
+            latest_input: None,
             delay: Duration::from_secs_f64(delay),
             interval: Duration::from_secs_f64(interval),
         });
@@ -297,6 +341,12 @@ impl Hotkeys {
     pub fn cancel(&mut self) {
         if let Some(state) = self.state.as_mut() {
             state.hold.cancel();
+        }
+    }
+
+    pub fn finish_input(&mut self, input: Input) {
+        if let Some(state) = self.state.as_mut() {
+            state.hold.finish_input(input);
         }
     }
 }

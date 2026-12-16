@@ -1,14 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-use crate::input::Action;
-use crate::model::{Direction, Entry, History, Mode, Session, WindowKey};
+use crate::input::{Action, Input};
+use crate::model::{Direction, Entry, History, LayoutUpdate, Mode, Session, WindowKey};
 use crate::{discovery, favicons, hotkeys, input, native, ui};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 const VERSION: &str = env!(
     "TINY_SWITCHER_VERSION",
@@ -23,7 +23,7 @@ use tiny_switcher_common::{STOP, install_signal_handlers, state_lock};
 static EVENTS: OnceLock<SyncSender<Event>> = OnceLock::new();
 
 pub(crate) enum Event {
-    Input(Action),
+    Input(input::Input),
     Mouse(ui::MouseAction),
     Layout {
         generation: u64,
@@ -65,6 +65,7 @@ struct App {
     tracker: native::Tracker,
     history: History,
     session: Option<Session>,
+    pending_actions: VecDeque<Input>,
     ui: ui::Ui,
     discovery: discovery::Discovery,
     discovery_pending: bool,
@@ -150,7 +151,7 @@ impl App {
             return self.ui.show(session);
         }
         if self.session.take().is_some() {
-            self.ui.hide()?;
+            self.ui.replace_session()?;
         }
         if self.awaiting_workspace_activation {
             // After unlock, loginwindow may remain frontmost until an app activates.
@@ -237,6 +238,24 @@ impl App {
     }
 
     fn action(&mut self, action: Action) -> Result<()> {
+        self.apply_input(Input::new(action)?)
+    }
+
+    fn apply_input(&mut self, input: Input) -> Result<()> {
+        let action = input.action;
+        if self.session.is_none() && matches!(action, Action::Commit | Action::Confirm) {
+            return Ok(());
+        }
+        if self.session.as_ref().is_some_and(Session::is_committing)
+            && action != Action::Cancel
+            && (!self.pending_actions.is_empty() || matches!(action, Action::Cycle(..)))
+        {
+            if self.pending_actions.len() >= 128 {
+                bail!("Input queue full while awaiting the previous gesture's layout");
+            }
+            self.pending_actions.push_back(input);
+            return Ok(());
+        }
         self.pending_close = None;
         match action {
             Action::CloseRequested => {
@@ -260,7 +279,11 @@ impl App {
                 }
                 Ok(())
             }
-            Action::Cycle(mode, reverse) => self.cycle(mode, reverse),
+            Action::Cycle(mode, reverse) => {
+                let result = self.cycle(mode, reverse);
+                input::acknowledge_cycle(input.sequence);
+                result
+            }
             Action::Navigate(direction) => {
                 if let Some(session) = self.session.as_mut()
                     && session.navigate(direction)?
@@ -271,6 +294,7 @@ impl App {
             }
             Action::Cancel => {
                 self.session = None;
+                self.pending_actions.clear();
                 self.ui.hide()
             }
             Action::Commit | Action::Confirm => {
@@ -327,7 +351,10 @@ impl App {
         self.pending_close = None;
         match action.command {
             ui::MouseCommand::Select => {
-                session.selected = index;
+                input::cancel_through(action.sequence);
+                self.pending_actions
+                    .retain(|input| input.sequence > action.sequence);
+                session.select(index);
                 self.action(Action::Confirm)
             }
             ui::MouseCommand::Close => {
@@ -348,15 +375,52 @@ impl App {
         if self.ui.accepts(generation)
             && let Some(session) = self.session.as_mut()
         {
-            let changed = session.set_columns(columns);
-            if session.commit_pending {
-                return self.action(Action::Commit);
-            }
-            if changed {
-                self.ui.show(session)?;
+            match session.set_columns(columns) {
+                LayoutUpdate::Commit => return self.action(Action::Commit),
+                LayoutUpdate::SelectionChanged => self.ui.show(session)?,
+                LayoutUpdate::Unchanged => {}
             }
         }
         Ok(())
+    }
+
+    fn handle_input(&mut self, input: Input) -> Result<()> {
+        if let Err(error) = self.apply_input(input) {
+            eprintln!("tiny-switcher: {error:#}");
+            if self.session.take().is_some() {
+                self.pending_actions.clear();
+                input::cancel_pending();
+            }
+            self.ui.error(&format!("{error:#}"))?;
+        }
+        Ok(())
+    }
+
+    fn drain_actions(&mut self) -> Result<()> {
+        while !self.session.as_ref().is_some_and(Session::is_committing) {
+            let Some(input) = self.pending_actions.pop_front() else {
+                break;
+            };
+            self.handle_input(input)?;
+        }
+        Ok(())
+    }
+
+    fn check_layout_timeout(&mut self, now: Instant) -> Result<bool> {
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.layout_timed_out(now))
+        {
+            return Ok(false);
+        }
+        self.session = None;
+        self.pending_actions.clear();
+        input::cancel_pending();
+        let message = "Switcher layout did not arrive within two seconds; switching cancelled";
+        eprintln!("tiny-switcher: {message}");
+        self.ui.error(message)?;
+        Ok(true)
     }
 
     fn refresh_overlay(&mut self) -> Result<()> {
@@ -543,6 +607,7 @@ pub fn run() -> Result<()> {
         tracker: native::Tracker::default(),
         history: History::default(),
         session: None,
+        pending_actions: VecDeque::new(),
         ui: ui::Ui::start(sender.clone())?,
         discovery: discovery::Discovery::start(sender.clone()),
         discovery_pending: false,
@@ -636,20 +701,15 @@ pub fn run() -> Result<()> {
                 let mut resume_workspace = false;
                 for event in receiver.try_iter().take(256) {
                     match event {
-                        Event::Input(action) => {
-                            if matches!(action, Action::Cancel | Action::Confirm | Action::Commit) {
-                                hotkeys.cancel();
-                            }
+                        Event::Input(input) if input.is_cancelled() => {}
+                        Event::Input(input) => {
+                            hotkeys.finish_input(input);
                             if resume_workspace && !app.awaiting_workspace_activation {
                                 app.resume_workspace()?;
                                 resume_workspace = false;
                                 reconciliation = Instant::now();
                             }
-                            if let Err(error) = app.action(action) {
-                                eprintln!("tiny-switcher: {error:#}");
-                                app.session = None;
-                                app.ui.error(&format!("{error:#}"))?;
-                            }
+                            app.handle_input(input)?;
                         }
                         Event::Mouse(action) => {
                             if let Err(error) = app.mouse_action(action) {
@@ -706,6 +766,7 @@ pub fn run() -> Result<()> {
                         }
                         Event::WorkspaceSuspended => {
                             hotkeys.cancel();
+                            app.pending_actions.clear();
                             app.awaiting_workspace_activation = true;
                             app.discovery_restart = true;
                             app.discovery_retry_at = None;
@@ -776,6 +837,12 @@ pub fn run() -> Result<()> {
                         }
                         Event::RequestFaviconAccess => app.favicon_access_pending = true,
                     }
+                    if !STOP.load(Ordering::Relaxed) {
+                        app.drain_actions()?;
+                    }
+                }
+                if app.check_layout_timeout(Instant::now())? {
+                    hotkeys.cancel();
                 }
                 if resume_workspace && !app.awaiting_workspace_activation {
                     app.resume_workspace()?;

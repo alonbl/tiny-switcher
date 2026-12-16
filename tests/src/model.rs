@@ -122,21 +122,58 @@ fn early_arrow_input_waits_for_layout_in_order_and_has_a_queue_limit() {
         false,
     )
     .unwrap();
-    for direction in [Direction::Right, Direction::Down, Direction::Left] {
+    assert!(session.navigate(Direction::Right).unwrap());
+    assert!(!session.defer_commit());
+    for direction in [Direction::Down, Direction::Left] {
         assert!(!session.navigate(direction).unwrap());
     }
-    assert_eq!(session.selected, 0);
-    assert!(session.set_columns(NonZeroUsize::new(3).unwrap()));
+    assert_eq!(session.selected, 1);
+    assert_eq!(
+        session.set_columns(NonZeroUsize::new(3).unwrap()),
+        LayoutUpdate::SelectionChanged
+    );
     assert_eq!(session.selected, 3);
-    assert!(!session.set_columns(NonZeroUsize::new(2).unwrap()));
+    assert_eq!(
+        session.set_columns(NonZeroUsize::new(2).unwrap()),
+        LayoutUpdate::Unchanged
+    );
     session.navigate(Direction::Down).unwrap();
     assert_eq!(session.selected, 5);
 
     let mut waiting = Session::new(Mode::AllWindows, vec![entry(1, 1)], false, false).unwrap();
     for _ in 0..128 {
-        waiting.navigate(Direction::Right).unwrap();
+        waiting.navigate(Direction::Down).unwrap();
     }
-    assert!(waiting.navigate(Direction::Right).is_err());
+    assert!(waiting.navigate(Direction::Down).is_err());
+}
+
+#[test]
+fn layout_completes_a_deferred_commit_once_and_clears_its_deadline() {
+    let mut session = Session::new(
+        Mode::AllWindows,
+        (1..=8).map(|id| entry(1, id)).collect(),
+        false,
+        false,
+    )
+    .unwrap();
+    let deadline = session.layout_deadline.unwrap();
+    assert!(!session.layout_timed_out(deadline - Duration::from_nanos(1)));
+    assert!(session.layout_timed_out(deadline));
+    session.navigate(Direction::Down).unwrap();
+    session.navigate(Direction::Left).unwrap();
+    assert!(session.defer_commit());
+    assert_eq!(
+        session.set_columns(NonZeroUsize::new(3).unwrap()),
+        LayoutUpdate::Commit
+    );
+    assert_eq!(session.selected, 2);
+    assert!(!session.layout_timed_out(deadline + Duration::from_secs(1)));
+    assert!(!session.defer_commit());
+    assert_eq!(
+        session.set_columns(NonZeroUsize::new(3).unwrap()),
+        LayoutUpdate::Unchanged
+    );
+    assert!(session.navigate(Direction::Right).unwrap());
 }
 
 #[test]

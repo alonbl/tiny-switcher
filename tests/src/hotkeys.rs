@@ -23,6 +23,112 @@ fn quick_release_commits_once_even_without_modifier_events() {
 }
 
 #[test]
+fn consuming_older_terminal_input_preserves_the_newer_registered_gesture() {
+    for action in [Action::Commit, Action::Cancel, Action::Confirm] {
+        let (mut state, events) = registered_fixture();
+        let now = Instant::now();
+        state.press(1, now);
+        let first = next_input(&events);
+        if action == Action::Commit {
+            assert_eq!(state.hold.poll(0, now, state.interval), Some(action));
+        }
+        let terminal = Input::new(action).unwrap();
+        state.press(3, now);
+        let second = next_input(&events);
+        for input in [first, terminal, second] {
+            state.hold.finish_input(input);
+        }
+        assert_eq!(
+            state.hold.poll(CMD, now + state.delay, state.interval),
+            Some(second.action)
+        );
+        assert_eq!(
+            state.hold.poll(0, now + state.delay, state.interval),
+            Some(Action::Commit)
+        );
+        assert_eq!(state.hold.poll(0, now + state.delay, state.interval), None);
+    }
+}
+
+#[test]
+fn terminal_input_cancels_the_current_hold_even_after_a_queued_repeat() {
+    for action in [Action::Cancel, Action::Confirm] {
+        let (mut state, _events) = registered_fixture();
+        let now = Instant::now();
+        state.press(1, now);
+        let terminal = Input::new(action).unwrap();
+        let repeat = state
+            .hold
+            .poll(CMD, now + state.delay, state.interval)
+            .unwrap();
+        state.send(repeat, false);
+        state.hold.finish_input(terminal);
+        assert_eq!(
+            state.hold.poll(CMD, now + state.delay * 2, state.interval),
+            None
+        );
+        assert_eq!(
+            state.hold.poll(0, now + state.delay * 2, state.interval),
+            None
+        );
+    }
+}
+
+#[test]
+fn mouse_retirement_stops_registered_repeats_but_preserves_a_newer_press() {
+    for newer_press in [false, true] {
+        let (mut state, events) = registered_fixture();
+        let now = Instant::now();
+        state.press(1, now);
+        next_input(&events);
+        let click = crate::input::next_sequence().unwrap();
+        state.poll_at(CMD, now + state.delay, 0);
+        let queued_repeat = next_input(&events);
+        assert!(queued_repeat.sequence <= click);
+        if newer_press {
+            state.press(3, now + state.delay);
+            assert!(next_input(&events).sequence > click);
+        }
+        state.poll_at(CMD, now + state.delay * 2, click);
+        if newer_press {
+            assert_eq!(
+                next_input(&events).action,
+                Action::Cycle(Mode::AppWindows, false)
+            );
+        }
+        assert!(events.try_recv().is_err());
+        state.poll_at(0, now + state.delay * 2, click);
+        if newer_press {
+            let release = next_input(&events);
+            assert_eq!(release.action, Action::Commit);
+            assert!(release.sequence > click);
+        }
+        assert!(events.try_recv().is_err());
+    }
+}
+
+fn registered_fixture() -> (State, std::sync::mpsc::Receiver<Event>) {
+    let (sender, events) = std::sync::mpsc::sync_channel(8);
+    (
+        State {
+            sender,
+            hold: Hold::default(),
+            latest_input: None,
+            delay: Duration::from_millis(100),
+            interval: Duration::from_millis(30),
+        },
+        events,
+    )
+}
+
+fn next_input(events: &std::sync::mpsc::Receiver<Event>) -> Input {
+    match events.try_recv().unwrap() {
+        Event::Input(input) => input,
+        _ => panic!("Expected registered input"),
+    }
+}
+
+#[test]
 fn key_release_stops_repeat_but_command_release_commits() {
     let mut hold = Hold::default();
     let now = Instant::now();
