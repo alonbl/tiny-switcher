@@ -44,7 +44,7 @@ pub fn acknowledge_cycle(sequence: u64) {
 
 pub fn next_sequence() -> Result<u64> {
     INPUT_SEQUENCE
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
             value.checked_add(1)
         })
         .map(|previous| previous + 1)
