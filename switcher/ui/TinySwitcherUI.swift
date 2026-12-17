@@ -95,7 +95,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     content.addSubview(panelMessage)
     status.button?.image = NSImage(
       systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "tiny-switcher")
-    status.button?.toolTip = "tiny-switcher"
+    status.button?.setAccessibilityLabel("tiny-switcher")
     let menu = NSMenu(title: "tiny-switcher")
     menu.autoenablesItems = false
     menu.delegate = self
@@ -568,7 +568,6 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     notice.isHidden = true
     notice.title = ""
     notice.toolTip = nil
-    status.button?.toolTip = "tiny-switcher"
   }
 
   func showError(_ message: String) {
@@ -582,7 +581,6 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     notice.isHidden = false
     notice.title = String(message.prefix(100))
     notice.toolTip = message
-    status.button?.toolTip = "tiny-switcher: \(message)"
     log(message)
     if visible {
       panelMessage.stringValue = message

@@ -339,6 +339,44 @@ extension SwitcherUI {
     }
   }
 
+  func testStatusTooltipLifecycle() throws {
+    let ui = SwitcherUI(capture: FixtureCapture(), responseOutput: { _ in })
+    defer { ui.hide() }
+    guard let button = ui.status.button else {
+      throw UiError("Menu-bar button is missing")
+    }
+    let entry = Entry(
+      pid: getpid(), windowID: 1, title: "Fixture", appName: "Test",
+      minimized: false, closed: false, fullscreen: nil)
+    let message = "Fixture focus confirmation failed"
+    for generation: UInt64 in 1...2 {
+      for command in [
+        Message.prepare(mode: .allWindows, selected: 0, entries: [entry], generation: generation),
+        .show(mode: .allWindows, selected: 0, entries: [entry], generation: generation),
+      ] {
+        try ui.receive(command)
+        guard button.toolTip == nil, ui.notice.isHidden else {
+          throw UiError("Preparing or showing the switcher armed a menu-bar tooltip")
+        }
+      }
+      for command in [Message.notice(message), .error(message)] {
+        try ui.receive(command)
+        guard button.toolTip == nil, !ui.notice.isHidden,
+          ui.notice.title == message, ui.notice.toolTip == message
+        else {
+          throw UiError("Notice created a menu-bar tooltip or lost its menu message")
+        }
+      }
+      guard !ui.panel.isVisible else { throw UiError("Error left the overlay visible") }
+      try ui.receive(.hide)
+      guard button.toolTip == nil, ui.notice.isHidden,
+        button.accessibilityLabel() == "tiny-switcher"
+      else {
+        throw UiError("Dismissal armed a tooltip or lost the accessible menu-bar name")
+      }
+    }
+  }
+
   func testCopyVersionInformation() async throws {
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
@@ -366,7 +404,7 @@ extension SwitcherUI {
     }
     await dismissal.value
     guard ui.notice.isHidden, ui.notice.toolTip == nil,
-      ui.status.button?.toolTip == "tiny-switcher",
+      ui.status.button?.toolTip == nil,
       pasteboard.string(forType: .string) == ui.versionDescription
     else { throw UiError("Copy confirmation did not expire or cleared the copied text") }
     menu.performActionForItem(at: menu.index(of: item))

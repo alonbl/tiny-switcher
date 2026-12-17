@@ -35,6 +35,7 @@ struct Main {
         try Message.testDecoding()
         try IPCReader.testFraming()
         try await IPCReader.testDelivery()
+        try ui.testStatusTooltipLifecycle()
         try await ui.testCopyVersionInformation()
         try ui.testProjectPage()
         try ui.testPermissionMenu()
