@@ -633,6 +633,7 @@ impl Tracker {
         }
         for info in infos {
             if let Some(tracked) = self.apps.get_mut(&info.pid) {
+                tracked._observer.retry(info.pid, &tracked.app);
                 tracked.info = info;
             } else {
                 let app = Element::application(info.pid)?;
@@ -846,7 +847,7 @@ impl TrackedApp {
                 let notification = CFString::new(name);
                 let result = unsafe {
                     AXObserverAddNotification(
-                        self._observer.0,
+                        self._observer.raw,
                         window.element.raw(),
                         notification.as_concrete_TypeRef(),
                         ptr::null_mut(),

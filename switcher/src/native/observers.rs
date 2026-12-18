@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use accessibility_sys::*;
 use anyhow::{Context, Result, ensure};
@@ -20,17 +20,104 @@ use super::{
 };
 use crate::{Event, STOP, emit};
 
-pub(super) struct Observer(pub(super) AXObserverRef);
+struct Subscriptions {
+    pending: Vec<(&'static str, Option<AXError>)>,
+    retry_at: Instant,
+}
+
+impl Subscriptions {
+    fn new(now: Instant) -> Self {
+        Self {
+            pending: [
+                "AXFocusedWindowChanged",
+                "AXMainWindowChanged",
+                "AXWindowCreated",
+            ]
+            .into_iter()
+            .map(|name| (name, None))
+            .collect(),
+            retry_at: now,
+        }
+    }
+
+    fn retry(
+        &mut self,
+        pid: i32,
+        now: Instant,
+        mut subscribe: impl FnMut(&str) -> AXError,
+    ) -> bool {
+        if self.pending.is_empty() || now < self.retry_at {
+            return false;
+        }
+        self.retry_at = now + Duration::from_secs(2);
+        let mut focus_recovered = false;
+        self.pending.retain_mut(|(name, last_error)| {
+            let status = subscribe(name);
+            if status == kAXErrorSuccess || status == kAXErrorNotificationAlreadyRegistered {
+                if last_error.is_some() {
+                    eprintln!("tiny-switcher: PID {pid} subscription recovered: {name}");
+                    focus_recovered |= *name == "AXFocusedWindowChanged";
+                }
+                return false;
+            }
+            if *last_error != Some(status) {
+                eprintln!(
+                    "tiny-switcher: PID {pid} cannot subscribe: {name}: Accessibility error {status}; will retry"
+                );
+                *last_error = Some(status);
+            }
+            true
+        });
+        focus_recovered
+    }
+}
+
+pub(super) struct Observer {
+    pub(super) raw: AXObserverRef,
+    subscriptions: Subscriptions,
+}
+
+impl Observer {
+    pub(super) fn retry(&mut self, pid: i32, app: &Element) {
+        let recovered = self.subscriptions.retry(pid, Instant::now(), |name| {
+            let name = CFString::new(name);
+            unsafe {
+                AXObserverAddNotification(
+                    self.raw,
+                    app.raw(),
+                    name.as_concrete_TypeRef(),
+                    ptr::null_mut(),
+                )
+            }
+        });
+        if recovered {
+            match frontmost() {
+                Ok(Some(front)) if front == pid => match focused(pid) {
+                    Ok(window) => emit(Event::Focus(pid, window)),
+                    Err(error) => {
+                        eprintln!(
+                            "tiny-switcher: focus after observer recovery PID {pid}: {error:#}"
+                        );
+                    }
+                },
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("tiny-switcher: frontmost app after observer recovery: {error:#}");
+                }
+            }
+        }
+    }
+}
 
 impl Drop for Observer {
     fn drop(&mut self) {
         unsafe {
             CFRunLoopRemoveSource(
                 CFRunLoopGetCurrent(),
-                AXObserverGetRunLoopSource(self.0),
+                AXObserverGetRunLoopSource(self.raw),
                 kCFRunLoopCommonModes,
             );
-            CFRelease(self.0.cast());
+            CFRelease(self.raw.cast());
         }
     }
 }
@@ -90,27 +177,10 @@ pub(super) fn observer(pid: i32, app: &Element) -> Result<Observer> {
         "create AX observer",
     )?;
     ensure!(!raw.is_null(), "AXObserverCreate returned null");
-    let observer = Observer(raw);
-    for notification in [
-        "AXFocusedWindowChanged",
-        "AXMainWindowChanged",
-        "AXWindowCreated",
-    ] {
-        let name = CFString::new(notification);
-        if let Err(error) = ax_result(
-            unsafe {
-                AXObserverAddNotification(
-                    raw,
-                    app.raw(),
-                    name.as_concrete_TypeRef(),
-                    ptr::null_mut(),
-                )
-            },
-            notification,
-        ) {
-            eprintln!("tiny-switcher: PID {pid} cannot subscribe: {error:#}");
-        }
-    }
+    let mut observer = Observer {
+        raw,
+        subscriptions: Subscriptions::new(Instant::now()),
+    };
     unsafe {
         CFRunLoopAddSource(
             CFRunLoopGetCurrent(),
@@ -118,6 +188,7 @@ pub(super) fn observer(pid: i32, app: &Element) -> Result<Observer> {
             kCFRunLoopCommonModes,
         )
     };
+    observer.retry(pid, app);
     Ok(observer)
 }
 
@@ -269,3 +340,7 @@ impl Drop for WorkspaceObserver {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/src/observers.rs"]
+mod tests;

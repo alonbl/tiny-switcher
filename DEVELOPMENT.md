@@ -228,6 +228,10 @@ or IPC. Rust observes `NSWorkspace` and AX notifications; window recency comes
 from `AXFocusedWindowChanged`. Requested focus is verified, and transient focus
 changes during switching do not replace the intended history. Unseen targets
 use deterministic title/PID/ID ordering until focus is observed.
+Failed application notification subscriptions retry during reconciliation,
+at most once every two seconds, without replacing successful subscriptions.
+When focus notifications recover, a fresh focused-window read resynchronizes
+the foreground app; missed historical focus order is not reconstructed.
 The focus-transition guard also ignores intermediate activations of other apps
 (including Finder during Space changes). Rapid switching uses the last accepted
 focus, not a transient frontmost app. Mouse clicks and non-switcher key presses
