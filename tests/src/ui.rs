@@ -339,11 +339,26 @@ fn favicon_batch(generation: u64, count: u32) -> FaviconBatch {
             .map(|id| crate::favicons::Icon {
                 pid: 42,
                 window_id: id,
-                path: None,
+                page_id: Some(u64::from(id)),
                 data: Some("AQID".into()),
                 status: "Firefox page favicon".into(),
             })
             .collect(),
+    }
+}
+
+#[test]
+fn favicon_retry_protocol_requires_a_valid_generation() {
+    assert!(matches!(
+        Response::parse(r#"{"command":"retryfavicons","generation":7}"#).unwrap(),
+        Event::RetryFavicons(7)
+    ));
+    for invalid in [
+        r#"{"command":"retryfavicons"}"#,
+        r#"{"command":"retryfavicons","generation":0}"#,
+        r#"{"command":"retryfavicons","generation":7,"pid":1}"#,
+    ] {
+        assert!(Response::parse(invalid).is_err());
     }
 }
 

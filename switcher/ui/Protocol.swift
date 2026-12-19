@@ -100,7 +100,7 @@ enum Message: Decodable, Sendable {
       guard generation > 0,
         icons.allSatisfy({
           $0.pid > 0 && $0.windowID > 0
-            && !($0.path != nil && $0.data != nil)
+            && ($0.pageID.map { $0 > 0 } ?? ($0.data == nil))
             && ($0.data.map { !$0.isEmpty && $0.count <= 256 * 1024 } ?? true)
         })
       else { throw UiError("Invalid favicon response") }
@@ -112,13 +112,14 @@ enum Message: Decodable, Sendable {
 struct Favicon: Decodable, Sendable, Equatable {
   let pid: Int32
   let windowID: UInt32
-  let path: String?
+  let pageID: UInt64?
   let data: Data?
   let status: String
 
   enum CodingKeys: String, CodingKey {
-    case pid, path, data, status
+    case pid, data, status
     case windowID = "window_id"
+    case pageID = "page_id"
   }
 }
 
@@ -143,6 +144,7 @@ enum UiResponse {
   case loginItemUnregistered
   case mouse(MouseAction)
   case layout(LayoutResponse)
+  case retryFavicons(generation: UInt64)
 
   func encoded() throws -> Data {
     var data: Data
@@ -155,10 +157,17 @@ enum UiResponse {
     case .loginItemUnregistered: data = Data("LOGIN_ITEM_UNREGISTERED".utf8)
     case .mouse(let action): data = try JSONEncoder().encode(action)
     case .layout(let layout): data = try JSONEncoder().encode(layout)
+    case .retryFavicons(let generation):
+      data = try JSONEncoder().encode(FaviconRetry(generation: generation))
     }
     data.append(10)
     return data
   }
+}
+
+struct FaviconRetry: Encodable {
+  let command = "retryfavicons"
+  let generation: UInt64
 }
 
 struct LayoutResponse: Encodable, Equatable {

@@ -51,6 +51,26 @@ fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
 }
 
 #[test]
+fn favicon_image_retries_coalesce_and_reject_hidden_or_retired_sessions() {
+    let (_directory, _events, mut app) = fixture();
+    app.ui.show(app.session.as_ref().unwrap()).unwrap();
+    let generation = app.ui.generation();
+    let now = Instant::now();
+    app.retry_favicons(generation, now);
+    app.retry_favicons(generation, now + Duration::from_millis(100));
+    assert_eq!(
+        app.favicon_reload_at,
+        Some(now + Duration::from_millis(500))
+    );
+    app.favicon_reload_at = None;
+    app.retry_favicons(generation + 1, now);
+    assert!(app.favicon_reload_at.is_none());
+    app.ui.hide().unwrap();
+    app.retry_favicons(generation, now);
+    assert!(app.favicon_reload_at.is_none());
+}
+
+#[test]
 fn command_release_after_tile_close_retires_the_overlay_and_dispatches_the_surviving_selection() {
     for remaining in [vec![10, 20], vec![10], vec![]] {
         let (_directory, _events, mut app) = fixture();

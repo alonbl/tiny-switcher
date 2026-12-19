@@ -11,9 +11,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use tempfile::TempDir;
 use url::Url;
 
-use super::{QUERY_TIMEOUT, query, stopping};
+use super::{IconData, MAXIMUM_ICON_BYTES, QUERY_TIMEOUT, query, stopping};
 
-const MAXIMUM_ICON_BYTES: usize = 256 * 1024;
 const MAXIMUM_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -302,11 +301,6 @@ fn lookup(db: &Connection, value: &str, kind: Match) -> Result<Option<Vec<u8>>> 
 pub(super) struct Cache {
     root: PathBuf,
     snapshot: Option<Snapshot>,
-}
-
-pub(super) struct IconData {
-    pub data: Vec<u8>,
-    pub site_icon: bool,
 }
 
 impl Cache {

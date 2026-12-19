@@ -204,3 +204,136 @@ fn diagnostics_report_transitions_and_prune_retired_windows() {
     assert!(diagnostics.changed(Some(second), "No cached favicon"));
     assert!(!diagnostics.changed(None, "Cache available"));
 }
+
+#[test]
+fn safari_cache_misses_and_errors_retry_without_changing_page_identity() {
+    let root =
+        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let mut firefox = firefox::Cache::new(root.path().to_owned());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut diagnostics = Diagnostics::default();
+    let mut pages = Pages::default();
+    let request = Request {
+        generation: 1,
+        windows: vec![WindowRequest {
+            key: WindowKey { pid: 1, id: 10 },
+            browser: Browser::Safari,
+            url: Some("https://example.test/page".into()),
+            url_pending: false,
+        }],
+    };
+    let mut read = || {
+        load(
+            request.clone(),
+            root.path(),
+            &mut firefox,
+            &cancelled,
+            &mut diagnostics,
+            &mut pages,
+        )
+        .unwrap()
+    };
+    let unavailable = read();
+    assert!(unavailable.retry);
+    assert!(!unavailable.cache_available);
+    let db = Connection::open(root.path().join("favicons.db")).unwrap();
+    let incompatible = read();
+    assert!(incompatible.retry);
+    assert!(incompatible.icons[0].status.contains("unavailable"));
+    db.execute_batch("CREATE TABLE page_url (url TEXT, uuid TEXT);")
+        .unwrap();
+    let missing = read();
+    assert!(missing.retry);
+    assert!(missing.icons[0].status.contains("No cached favicon"));
+    db.execute_batch("INSERT INTO page_url VALUES ('https://example.test/page', 'abc');")
+        .unwrap();
+    let missing_file = read();
+    assert!(missing_file.retry);
+    assert!(
+        missing_file.icons[0]
+            .status
+            .contains("Cannot read Safari favicon file")
+    );
+    std::fs::create_dir(root.path().join("favicons")).unwrap();
+    let path = root
+        .path()
+        .join("favicons/900150983CD24FB0D6963F7D28E17F72");
+    std::fs::write(&path, [1, 2, 3]).unwrap();
+    let recovered = read();
+    assert!(!recovered.retry);
+    assert_eq!(recovered.icons[0].data.as_deref(), Some("AQID"));
+    std::fs::remove_file(&path).unwrap();
+    let encoded = serde_json::to_value(&recovered.icons[0]).unwrap();
+    assert_eq!(encoded["data"], "AQID");
+    assert!(encoded.get("path").is_none());
+    assert!(read().retry);
+    std::fs::write(&path, [4, 5, 6]).unwrap();
+    assert_eq!(read().icons[0].data.as_deref(), Some("BAUG"));
+    for result in [incompatible, missing, missing_file, recovered] {
+        assert_eq!(result.icons[0].page_id, unavailable.icons[0].page_id);
+    }
+}
+
+#[test]
+fn safari_icon_reads_are_size_bounded_and_cancellable() {
+    let root =
+        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let path = root.path().join("icon");
+    let stop = AtomicBool::new(false);
+    for size in [0, MAXIMUM_ICON_BYTES, MAXIMUM_ICON_BYTES + 1] {
+        std::fs::write(&path, vec![7; size]).unwrap();
+        let result = read_icon(&path, &stop);
+        if size == MAXIMUM_ICON_BYTES {
+            assert_eq!(result.unwrap(), vec![7; size]);
+        } else {
+            assert!(result.unwrap_err().to_string().contains("image size limit"));
+        }
+    }
+    std::fs::write(&path, [1, 2, 3]).unwrap();
+    stop.store(true, Ordering::Relaxed);
+    assert!(
+        read_icon(&path, &stop)
+            .unwrap_err()
+            .to_string()
+            .contains("cancelled")
+    );
+    stop.store(false, Ordering::Relaxed);
+    assert!(
+        read_icon(root.path(), &stop)
+            .unwrap_err()
+            .to_string()
+            .contains("regular file")
+    );
+}
+
+#[test]
+fn page_identity_survives_revalidation_but_not_navigation_or_retirement() {
+    let mut pages = Pages::default();
+    let mut window = WindowRequest {
+        key: WindowKey { pid: 1, id: 10 },
+        browser: Browser::Safari,
+        url: Some("https://example.test/first".into()),
+        url_pending: false,
+    };
+    let first = pages.identify(&window).unwrap().unwrap();
+    window.url_pending = true;
+    assert_eq!(pages.identify(&window).unwrap(), Some(first));
+    pages.retain_windows(&Request {
+        generation: 0,
+        windows: vec![],
+    });
+    assert_eq!(pages.identify(&window).unwrap(), Some(first));
+    window.url = Some("https://example.test/second".into());
+    let second = pages.identify(&window).unwrap().unwrap();
+    assert_ne!(first, second);
+    window.url = None;
+    assert_eq!(pages.identify(&window).unwrap(), None);
+    window.url = Some("https://example.test/second".into());
+    let rediscovered = pages.identify(&window).unwrap().unwrap();
+    assert_ne!(second, rediscovered);
+    pages.retain_windows(&Request {
+        generation: 2,
+        windows: vec![],
+    });
+    assert_ne!(pages.identify(&window).unwrap(), Some(rediscovered));
+}

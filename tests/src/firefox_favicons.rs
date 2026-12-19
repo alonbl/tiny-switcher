@@ -205,18 +205,24 @@ fn changed_cache_is_rejected_instead_of_publishing_a_mixed_snapshot() {
     assert!(error.to_string().contains("changed"), "{error:#}");
 }
 
-#[test]
-fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
-    use super::super::{Browser, Diagnostics, Request, WindowRequest, load};
-    use crate::model::WindowKey;
-    let (root, db) = fixture();
-    let safari = Connection::open(root.path().join("favicons.db")).unwrap();
+fn safari_fixture(root: &Path, data: &[u8]) {
+    let safari = Connection::open(root.join("favicons.db")).unwrap();
     safari
         .execute_batch(
             "CREATE TABLE page_url (url TEXT, uuid TEXT);
          INSERT INTO page_url VALUES ('https://example.test/page', 'abc');",
         )
         .unwrap();
+    fs::create_dir(root.join("favicons")).unwrap();
+    fs::write(root.join("favicons/900150983CD24FB0D6963F7D28E17F72"), data).unwrap();
+}
+
+#[test]
+fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
+    use super::super::{Browser, Diagnostics, Pages, Request, WindowRequest, load};
+    use crate::model::WindowKey;
+    let (root, db) = fixture();
+    safari_fixture(root.path(), &[7, 8, 9]);
     let request = Request {
         generation: 1,
         windows: vec![
@@ -237,25 +243,34 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
     let mut cache = Cache::new(root.path().to_owned());
     let stop = Arc::new(AtomicBool::new(false));
     let mut diagnostics = Diagnostics::default();
+    let mut pages = Pages::default();
     let result = load(
         request.clone(),
         root.path(),
         &mut cache,
         &stop,
         &mut diagnostics,
+        &mut pages,
     )
     .unwrap();
     assert!(result.cache_available);
     assert!(!result.retry);
     assert_eq!(result.icons[0].status, "Safari page favicon");
     assert_eq!(result.icons[1].status, "Firefox page favicon");
-    assert!(result.icons[0].data.is_none());
-    assert!(result.icons[1].path.is_none());
+    assert_eq!(result.icons[0].data.as_deref(), Some("BwgJ"));
     assert_eq!(result.icons[1].data.as_deref(), Some("AQID"));
     let mut pending = request.clone();
     pending.generation = 2;
     pending.windows[1].url_pending = true;
-    let retained = load(pending, root.path(), &mut cache, &stop, &mut diagnostics).unwrap();
+    let retained = load(
+        pending,
+        root.path(),
+        &mut cache,
+        &stop,
+        &mut diagnostics,
+        &mut pages,
+    )
+    .unwrap();
     assert_eq!(retained.icons[1].data, result.icons[1].data);
     assert!(retained.icons[1].status.contains("cached page URL"));
     db.execute("DELETE FROM moz_icons", []).unwrap();
@@ -265,27 +280,36 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
         &mut cache,
         &stop,
         &mut diagnostics,
+        &mut pages,
     )
     .unwrap();
     assert!(missing.retry);
-    assert!(missing.icons[1].path.is_none());
     assert!(missing.icons[1].data.is_none());
-    assert!(missing.icons[0].path.is_some());
+    assert_eq!(missing.icons[0].data.as_deref(), Some("BwgJ"));
     db.execute(
         "INSERT INTO moz_icons (id, width, data) VALUES (1, 32, x'040506')",
         [],
     )
     .unwrap();
-    let recovered = load(request, root.path(), &mut cache, &stop, &mut diagnostics).unwrap();
+    let recovered = load(
+        request,
+        root.path(),
+        &mut cache,
+        &stop,
+        &mut diagnostics,
+        &mut pages,
+    )
+    .unwrap();
     assert!(!recovered.retry);
     assert_eq!(recovered.icons[1].data.as_deref(), Some("BAUG"));
 }
 
 #[test]
-fn inline_image_batches_stop_at_the_memory_budget() {
-    use super::super::{Browser, Diagnostics, Request, WindowRequest, load};
+fn mixed_browser_image_batches_share_one_memory_budget() {
+    use super::super::{Browser, Diagnostics, Pages, Request, WindowRequest, load};
     use crate::model::WindowKey;
     let (root, db) = fixture();
+    safari_fixture(root.path(), &vec![7; MAXIMUM_ICON_BYTES]);
     db.execute(
         "UPDATE moz_icons SET data=zeroblob(?1)",
         [MAXIMUM_ICON_BYTES],
@@ -296,7 +320,11 @@ fn inline_image_batches_stop_at_the_memory_budget() {
         windows: (1..=65)
             .map(|id| WindowRequest {
                 key: WindowKey { pid: 1, id },
-                browser: Browser::Firefox,
+                browser: if id % 2 == 0 {
+                    Browser::Firefox
+                } else {
+                    Browser::Safari
+                },
                 url: Some("https://example.test/page".into()),
                 url_pending: false,
             })
@@ -309,13 +337,10 @@ fn inline_image_batches_stop_at_the_memory_budget() {
         &mut cache,
         &Arc::new(AtomicBool::new(false)),
         &mut Diagnostics::default(),
+        &mut Pages::default(),
     )
     .unwrap();
-    assert!(
-        result.icons[..64]
-            .iter()
-            .all(|icon| icon.data.is_some() && icon.path.is_none())
-    );
+    assert!(result.icons[..64].iter().all(|icon| icon.data.is_some()));
     assert!(result.icons[64].data.is_none());
     assert!(result.icons[64].status.contains("image memory limit"));
     assert!(result.retry);

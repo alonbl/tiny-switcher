@@ -58,6 +58,9 @@ Safari and Firefox tiles load local page favicons lazily, retaining the app icon
 until one is available. An exact page match is preferred, then a same-site cached icon
 (same scheme, hostname and port). No icons are downloaded. Hover over the icon
 for its source or the reason it is unavailable.
+Temporary cache or image-read failures retry while the switcher is open.
+Previously loaded icons for the same page remain visible, with a tooltip
+identifying the retained icon and failure. A detected page change clears the old icon.
 Firefox reads the favicon caches of profiles registered in `profiles.ini`,
 including custom profile locations. Its cache files are never modified.
 

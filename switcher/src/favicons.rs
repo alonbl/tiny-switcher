@@ -1,4 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +21,8 @@ use crate::{Event, STOP, model::WindowKey};
 mod firefox;
 
 const QUERY_TIMEOUT: Duration = Duration::from_millis(250);
+const MAXIMUM_ICON_BYTES: usize = 256 * 1024;
+const MAXIMUM_BATCH_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Browser {
@@ -108,7 +113,7 @@ pub struct Request {
 pub struct Icon {
     pub pid: i32,
     pub window_id: u32,
-    pub path: Option<PathBuf>,
+    pub page_id: Option<u64>,
     pub data: Option<String>,
     pub status: String,
 }
@@ -124,6 +129,88 @@ pub struct Loaded {
 struct CachedIcon {
     path: PathBuf,
     site_icon: bool,
+}
+
+struct IconData {
+    data: Vec<u8>,
+    site_icon: bool,
+}
+
+fn read_icon(path: &Path, cancelled: &AtomicBool) -> Result<Vec<u8>> {
+    ensure!(!stopping(cancelled), "Favicon read cancelled");
+    let deadline = Instant::now() + QUERY_TIMEOUT;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .context("Cannot read Safari favicon file")?;
+    let metadata = file
+        .metadata()
+        .context("Cannot inspect Safari favicon file")?;
+    ensure!(metadata.is_file(), "Safari favicon is not a regular file");
+    ensure!(
+        metadata.len() > 0 && metadata.len() <= MAXIMUM_ICON_BYTES as u64,
+        "Safari favicon is empty or exceeds its image size limit"
+    );
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        ensure!(!stopping(cancelled), "Favicon read cancelled");
+        ensure!(Instant::now() < deadline, "Safari favicon read timed out");
+        let count = file
+            .read(&mut buffer)
+            .context("Cannot read Safari favicon bytes")?;
+        ensure!(!stopping(cancelled), "Favicon read cancelled");
+        ensure!(Instant::now() < deadline, "Safari favicon read timed out");
+        if count == 0 {
+            break;
+        }
+        ensure!(
+            data.len() + count <= MAXIMUM_ICON_BYTES,
+            "Safari favicon exceeds its image size limit"
+        );
+        data.extend_from_slice(&buffer[..count]);
+    }
+    ensure!(
+        !data.is_empty() && data.len() as u64 == metadata.len(),
+        "Safari favicon changed size while reading"
+    );
+    Ok(data)
+}
+
+#[derive(Default)]
+struct Pages {
+    next_id: u64,
+    windows: HashMap<WindowKey, (Browser, String, u64)>,
+}
+
+impl Pages {
+    fn retain_windows(&mut self, request: &Request) {
+        if request.generation != 0 {
+            let keys: HashSet<_> = request.windows.iter().map(|window| window.key).collect();
+            self.windows.retain(|key, _| keys.contains(key));
+        }
+    }
+
+    fn identify(&mut self, window: &WindowRequest) -> Result<Option<u64>> {
+        let Some(url) = &window.url else {
+            self.windows.remove(&window.key);
+            return Ok(None);
+        };
+        if let Some((browser, previous, id)) = self.windows.get(&window.key)
+            && *browser == window.browser
+            && previous == url
+        {
+            return Ok(Some(*id));
+        }
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .context("Favicon page identity exhausted")?;
+        self.windows
+            .insert(window.key, (window.browser, url.clone(), self.next_id));
+        Ok(Some(self.next_id))
+    }
 }
 
 fn lookup(db: &Connection, root: &Path, raw: &str) -> Result<Option<CachedIcon>> {
@@ -192,6 +279,7 @@ fn load(
     firefox: &mut firefox::Cache,
     cancelled: &Arc<AtomicBool>,
     diagnostics: &mut Diagnostics,
+    pages: &mut Pages,
 ) -> Option<Loaded> {
     if stopping(cancelled) {
         return None;
@@ -233,6 +321,7 @@ fn load(
         }
     }
     diagnostics.retain_windows(&request);
+    pages.retain_windows(&request);
     let mut icons = Vec::with_capacity(request.windows.len());
     let mut retry = false;
     let mut image_bytes = 0;
@@ -246,43 +335,59 @@ fn load(
         if stopping(cancelled) {
             return None;
         }
+        let page_id = match pages.identify(window) {
+            Ok(id) => id,
+            Err(error) => {
+                eprintln!("tiny-switcher: {error:#}");
+                STOP.store(true, Ordering::Relaxed);
+                return None;
+            }
+        };
         let found = match (url, browser) {
             (None, _) => Ok(None),
             (Some(url), Browser::Safari) => match database.as_ref() {
                 Some(Ok(db)) => query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, root, url))
-                    .map(|icon| icon.map(|icon| (Some(icon.path), None, icon.site_icon))),
+                    .and_then(|icon| {
+                        icon.map(|icon| {
+                            Ok(IconData {
+                                data: read_icon(&icon.path, cancelled)?,
+                                site_icon: icon.site_icon,
+                            })
+                        }).transpose()
+                    }),
                 _ => Err(anyhow::anyhow!(
                     "Safari favicon cache unavailable; check Full Disk Access and restart tiny-switcher"
                 )),
             },
             (Some(url), Browser::Firefox) => match &firefox_ready {
-                Ok(()) => firefox.lookup(url, cancelled).and_then(|icon| {
-                    icon.map(|icon| {
-                        ensure!(
-                            image_bytes + icon.data.len() <= 16 * 1024 * 1024,
-                            "Firefox favicon batch exceeds its image memory limit"
-                        );
-                        image_bytes += icon.data.len();
-                        Ok((None, Some(STANDARD.encode(icon.data)), icon.site_icon))
-                    })
-                    .transpose()
-                }),
+                Ok(()) => firefox.lookup(url, cancelled),
                 Err(error) => Err(anyhow::anyhow!("{error:#}")),
             },
-        };
+        }.and_then(|icon| {
+            icon.map(|icon| {
+                ensure!(
+                    !icon.data.is_empty() && icon.data.len() <= MAXIMUM_ICON_BYTES,
+                    "Favicon is empty or exceeds its image size limit"
+                );
+                ensure!(
+                    image_bytes + icon.data.len() <= MAXIMUM_BATCH_BYTES,
+                    "Favicon batch exceeds its image memory limit"
+                );
+                image_bytes += icon.data.len();
+                Ok((STANDARD.encode(icon.data), icon.site_icon))
+            }).transpose()
+        });
         let name = browser.name();
-        retry |= *browser == Browser::Firefox && url.is_some() && !matches!(found, Ok(Some(_)));
-        let (path, data, mut status) = if url.is_none() {
+        retry |= url.is_some() && !matches!(found, Ok(Some(_)));
+        let (data, mut status) = if url.is_none() {
             (
-                None,
                 None,
                 format!("{name} page URL not yet available; retrying through Accessibility"),
             )
         } else {
             match found {
-                Ok(Some((path, data, site_icon))) => (
-                    path,
-                    data,
+                Ok(Some((data, site_icon))) => (
+                    Some(data),
                     if site_icon {
                         format!("{name} cached site icon (exact page unavailable)")
                     } else {
@@ -291,10 +396,9 @@ fn load(
                 ),
                 Ok(None) => (
                     None,
-                    None,
                     format!("No cached favicon for this {name} page or site"),
                 ),
-                Err(error) => (None, None, format!("{name} favicon unavailable: {error:#}")),
+                Err(error) => (None, format!("{name} favicon unavailable: {error:#}")),
             }
         };
         if *url_pending && url.is_some() {
@@ -312,7 +416,7 @@ fn load(
         icons.push(Icon {
             pid: key.pid,
             window_id: key.id,
-            path,
+            page_id,
             data,
             status,
         });
@@ -337,8 +441,16 @@ impl Worker {
         let root = home.join("Library/Safari/Favicon Cache");
         let mut firefox = firefox::Cache::new(home.join("Library/Application Support/Firefox"));
         let mut diagnostics = Diagnostics::default();
+        let mut pages = Pages::default();
         Ok(Self::start_with_load(events, move |request, cancelled| {
-            load(request, &root, &mut firefox, cancelled, &mut diagnostics)
+            load(
+                request,
+                &root,
+                &mut firefox,
+                cancelled,
+                &mut diagnostics,
+                &mut pages,
+            )
         }))
     }
 

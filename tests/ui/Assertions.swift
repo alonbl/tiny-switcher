@@ -7,7 +7,80 @@ import ScreenCaptureKit
 import ServiceManagement
 import VideoToolbox
 
+private final class FaviconClock: @unchecked Sendable {
+  private let lock = NSLock()
+  private var time: TimeInterval = 0
+
+  func now() -> TimeInterval { lock.withLock { time } }
+  func advance(_ seconds: TimeInterval) { lock.withLock { time += seconds } }
+}
+
 extension FaviconImages {
+  static func testCacheRecovery(_ data: Data) async throws {
+    let clock = FaviconClock()
+    let images = FaviconImages(now: { clock.now() })
+    let favicon = Favicon(
+      pid: 1, windowID: 1, pageID: 1, data: data, status: "Safari page favicon")
+    let first = try await images.image(for: favicon)
+    clock.advance(31)
+    guard try await images.image(for: favicon) === first else {
+      throw UiError("Unchanged favicon bytes were unnecessarily decoded again")
+    }
+    let missing = Favicon(
+      pid: 1, windowID: 1, pageID: 1, data: nil, status: "Cache file unavailable")
+    var failed = false
+    do { _ = try await images.image(for: missing) } catch { failed = true }
+    guard failed, await images.previousImage(for: 1) === first else {
+      throw UiError("Previous favicon was lost after a cache-file read failure")
+    }
+    guard await images.previousImage(for: 2) == nil else {
+      throw UiError("A different page inherited the previous favicon")
+    }
+    let malformed = Favicon(
+      pid: 1, windowID: 1, pageID: 1, data: Data([1, 2, 3]), status: "Updated favicon")
+    failed = false
+    do { _ = try await images.image(for: malformed) } catch { failed = true }
+    guard failed, await images.previousImage(for: 1) === first else {
+      throw UiError("Malformed refresh replaced a valid favicon")
+    }
+    let updated = NSMutableData()
+    guard
+      let cropped = first.cropping(
+        to: CGRect(
+          x: 0, y: 0, width: max(1, first.width / 2), height: first.height)),
+      let destination = CGImageDestinationCreateWithData(updated, "public.png" as CFString, 1, nil)
+    else { throw UiError("Cannot construct refreshed favicon fixture") }
+    CGImageDestinationAddImage(destination, cropped, nil)
+    guard CGImageDestinationFinalize(destination) else {
+      throw UiError("Cannot encode refreshed favicon fixture")
+    }
+    let recovered = try await images.image(
+      for: Favicon(
+        pid: 1, windowID: 1, pageID: 1, data: updated as Data, status: "Updated favicon"))
+    guard recovered !== first, await images.previousImage(for: 1) === recovered else {
+      throw UiError("Changed favicon bytes were not decoded")
+    }
+
+    let bounded = FaviconImages(now: { clock.now() })
+    for id in UInt64(1)...128 {
+      clock.advance(1)
+      _ = try await bounded.image(
+        for: Favicon(
+          pid: 1, windowID: 1, pageID: id, data: data, status: "Fixture"))
+    }
+    clock.advance(1)
+    _ = await bounded.previousImage(for: 1)
+    clock.advance(1)
+    _ = try await bounded.image(
+      for: Favicon(
+        pid: 1, windowID: 1, pageID: 129, data: data, status: "Fixture"))
+    guard await bounded.previousImage(for: 1) != nil,
+      await bounded.previousImage(for: 2) == nil,
+      await bounded.previousImage(for: 3) != nil,
+      await bounded.previousImage(for: 129) != nil
+    else { throw UiError("Favicon eviction discarded recently used or unrelated cached images") }
+  }
+
   static func testRepresentations() throws {
     let data = NSMutableData()
     guard
@@ -34,6 +107,80 @@ extension FaviconImages {
 }
 
 extension WindowCard {
+  static func testFaviconRecovery(_ data: Data) async throws {
+    let entry = Entry(
+      pid: getpid(), windowID: 1, title: "Fixture", appName: "Test",
+      minimized: false, closed: false, fullscreen: nil)
+    let images = FaviconImages()
+    let card = WindowCard(entry: entry)
+    var retries = 0
+    card.onFaviconRetry = { retries += 1 }
+    func wait(_ condition: () -> Bool) async throws {
+      let deadline = ProcessInfo.processInfo.systemUptime + 3
+      while !condition() {
+        guard ProcessInfo.processInfo.systemUptime < deadline else {
+          throw UiError("Favicon card did not complete its refresh")
+        }
+        try await Task.sleep(for: .milliseconds(5))
+      }
+    }
+    let initial = Favicon(
+      pid: entry.pid, windowID: 1, pageID: 1, data: data, status: "Page icon")
+    card.favicon(initial, images: images, now: 0)
+    try await wait { !card.browserBadge.isHidden }
+    let previous = card.icon.image
+    let missing = Favicon(
+      pid: entry.pid, windowID: 1, pageID: 1, data: Data([1, 2, 3]), status: "Updated icon")
+    card.favicon(missing, images: images, now: 1)
+    guard card.icon.image === previous else {
+      throw UiError("Refresh cleared the existing favicon")
+    }
+    try await wait { retries == 1 }
+    guard card.icon.image === previous, card.icon.toolTip?.contains("Previous favicon") == true
+    else {
+      throw UiError("Failed refresh did not retain and label the previous favicon")
+    }
+    card.favicon(missing, images: images, now: 1.1)
+    card.favicon(missing, images: images, now: 1.5)
+    try await wait { retries == 2 }
+    card.favicon(
+      Favicon(
+        pid: entry.pid, windowID: 1, pageID: 1, data: data, status: "Updated icon"),
+      images: images, now: 2)
+    try await wait { card.icon.toolTip == "Updated icon" }
+    guard retries == 2, !card.browserBadge.isHidden else {
+      throw UiError("Favicon decode failure was not retried and recovered")
+    }
+
+    let cacheMiss = Favicon(
+      pid: entry.pid, windowID: 1, pageID: 1, data: nil,
+      status: "Cache temporarily missing")
+    let reopened = WindowCard(entry: entry)
+    var reopenedRetries = 0
+    reopened.onFaviconRetry = { reopenedRetries += 1 }
+    reopened.favicon(cacheMiss, images: images)
+    try await wait { reopenedRetries == 1 }
+    guard !reopened.browserBadge.isHidden,
+      reopened.icon.toolTip?.contains("Previous favicon") == true
+    else { throw UiError("Reopened overlay lost a cached icon during a lookup failure") }
+
+    let changed = Favicon(
+      pid: entry.pid, windowID: 1, pageID: 2, data: nil, status: "New page has no icon")
+    reopened.favicon(changed, images: images)
+    guard reopened.browserBadge.isHidden, reopened.icon.image === reopened.appIcon else {
+      throw UiError("Page change retained the old page's favicon")
+    }
+    try await wait { reopenedRetries == 2 }
+    guard reopened.browserBadge.isHidden else { throw UiError("Old cached page icon reappeared") }
+    reopened.favicon(initial, images: images)
+    reopened.clearFavicon()
+    try await Task.sleep(for: .milliseconds(20))
+    guard reopened.browserBadge.isHidden, reopenedRetries == 2 else {
+      throw UiError("Cancelled favicon task changed a retired card")
+    }
+    card.clearFavicon()
+  }
+
   func testFavicon(_ image: CGImage) throws {
     frame = NSRect(x: 0, y: 0, width: 200, height: 180)
     showFavicon(image)
@@ -59,7 +206,9 @@ extension WindowCard {
       else { throw UiError("Favicon was stretched or lost its inset") }
     }
     favicon(
-      Favicon(pid: entry.pid, windowID: 42, path: nil, data: nil, status: "No cached favicon"),
+      Favicon(
+        pid: entry.pid, windowID: 42, pageID: nil, data: nil, status: "No cached favicon"
+      ),
       images: FaviconImages())
     guard browserBadge.isHidden, icon.image === appIcon, icon.toolTip == "No cached favicon",
       icon.imageScaling == .scaleProportionallyUpOrDown
@@ -137,7 +286,7 @@ extension SwitcherUI {
     try ui.receive(.prepare(mode: .allWindows, selected: 0, entries: entries, generation: 1))
     let icons = entries.map {
       Favicon(
-        pid: $0.pid, windowID: $0.windowID!, path: nil, data: data,
+        pid: $0.pid, windowID: $0.windowID!, pageID: UInt64($0.windowID!), data: data,
         status: "Firefox page favicon")
     }
     for icon in icons {
@@ -158,7 +307,8 @@ extension SwitcherUI {
       }
       try await Task.sleep(for: .milliseconds(5))
     }
-    let miss = Favicon(pid: getpid(), windowID: 1, path: nil, data: nil, status: "Unavailable")
+    let miss = Favicon(
+      pid: getpid(), windowID: 1, pageID: nil, data: nil, status: "Unavailable")
     try ui.receive(.favicons(generation: 2, icons: [miss]))
     guard !ui.cards[0].browserBadge.isHidden else { throw UiError("Stale favicon accepted") }
     ui.hide()

@@ -49,6 +49,7 @@ pub(crate) enum Event {
     ReopenFinished(Option<String>),
     Favicons(favicons::Loaded),
     RequestFaviconAccess,
+    RetryFavicons(u64),
     UiClosed,
 }
 
@@ -446,6 +447,13 @@ impl App {
         Ok(())
     }
 
+    fn retry_favicons(&mut self, generation: u64, now: Instant) {
+        if self.ui.accepts(generation) {
+            self.favicon_reload_at
+                .get_or_insert(now + Duration::from_millis(500));
+        }
+    }
+
     fn request_favicons(&mut self) -> Result<()> {
         if self.favicon_access_pending {
             if self.favicons.submit(favicons::Request {
@@ -836,6 +844,9 @@ pub fn run() -> Result<()> {
                             }
                         }
                         Event::RequestFaviconAccess => app.favicon_access_pending = true,
+                        Event::RetryFavicons(generation) => {
+                            app.retry_favicons(generation, Instant::now());
+                        }
                     }
                     if !STOP.load(Ordering::Relaxed) {
                         app.drain_actions()?;

@@ -3,43 +3,43 @@ import Foundation
 import ImageIO
 
 actor FaviconImages {
-  var images: [String: (CGImage, TimeInterval)] = [:]
-  private var inlineImages: [Data: CGImage] = [:]
+  private struct Cached {
+    let image: CGImage
+    let data: Data
+    var usedAt: TimeInterval
+  }
+
+  private var images: [UInt64: Cached] = [:]
+  private let now: @Sendable () -> TimeInterval
   private static let maximumBytes = 256 * 1024
 
-  func image(at path: String) throws -> CGImage {
-    try Task.checkCancellation()
-    let now = ProcessInfo.processInfo.systemUptime
-    if let (image, time) = images[path], now - time < 30 { return image }
-    let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
-    defer {
-      do { try file.close() } catch { log("Cannot close favicon file: \(error)") }
-    }
-    let data = try file.read(upToCount: Self.maximumBytes + 1) ?? Data()
-    let image = try Self.decode(data)
-    trim()
-    images[path] = (image, now)
-    return image
+  init(now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+    self.now = now
+  }
+
+  func previousImage(for pageID: UInt64) -> CGImage? {
+    images[pageID]?.usedAt = now()
+    return images[pageID]?.image
   }
 
   func image(for favicon: Favicon) throws -> CGImage {
     try Task.checkCancellation()
-    if let data = favicon.data {
-      if let image = inlineImages[data] { return image }
-      let image = try Self.decode(data)
-      trim()
-      inlineImages[data] = image
-      return image
+    guard let pageID = favicon.pageID else { throw UiError("Favicon has no page identity") }
+    guard let data = favicon.data else { throw UiError(favicon.status) }
+    let time = now()
+    if let cached = images[pageID], cached.data == data {
+      images[pageID]?.usedAt = time
+      return cached.image
     }
-    guard let path = favicon.path else { throw UiError("Favicon has no image source") }
-    return try image(at: path)
-  }
-
-  private func trim() {
-    if images.count + inlineImages.count >= 128 {
-      images.removeAll()
-      inlineImages.removeAll()
+    let image = try Self.decode(data)
+    try Task.checkCancellation()
+    if images[pageID] == nil, images.count >= 128,
+      let oldest = images.min(by: { $0.value.usedAt < $1.value.usedAt })?.key
+    {
+      images.removeValue(forKey: oldest)
     }
+    images[pageID] = Cached(image: image, data: data, usedAt: time)
+    return image
   }
 
   static func decode(_ data: Data) throws -> CGImage {

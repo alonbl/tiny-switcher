@@ -286,6 +286,11 @@ reads. Missing or changed page URLs take priority over revalidating known URLs,
 so a tab change does not wait behind every other Safari window.
 Discovered window URLs stay in memory and are not logged or sent to the UI. Swift decodes images
 off-main with size/cache limits and preserves their aspect ratio.
+The worker assigns opaque page IDs per window, replacing them when its URL changes
+or becomes unknown. Swift retains the last successfully decoded image for that
+page across overlay sessions. Images are reused while their bytes are unchanged;
+failed refreshes retain the image and label it as previous in the tooltip. The 128-entry
+cache evicts least-recently-used pages individually, not the entire cache.
 
 Firefox uses the same bounded URL search and retry scheduling. Mozilla's
 [`MOXWebAreaAccessible`](https://github.com/mozilla/gecko-dev/blob/master/accessible/mac/MOXWebAreaAccessible.mm)
@@ -314,9 +319,13 @@ Firefox snapshots are limited to 16 profiles and 64 MiB in total. Copying checks
 cancellation between 64 KiB chunks with a 250 ms deadline; SQLite queries use
 the same deadline/cancellation handling as Safari. Exact page matches across
 profiles precede same-origin fallbacks, including root `/favicon.ico` records
-that Firefox does not associate with individual pages. Raster icons travel as
-base64 image data over IPC, limited to 256 KiB per image and 16 MiB of raw image
-data per lookup batch. A separate single-batch queue keeps only the latest
+that Firefox does not associate with individual pages. For both browsers, Rust
+loads the image bytes and sends them as base64 over IPC, with shared limits of
+256 KiB per image and 16 MiB of raw image data per lookup batch. Safari icon
+files are opened read-only and checked for regular-file type and bounded size;
+reads check cancellation and a 250 ms deadline between 64 KiB chunks.
+Swift receives no cache-file paths and never reopens a browser's icon files.
+A separate single-batch queue keeps only the latest
 pending favicon update; it cannot consume control-message queue capacity.
 The pipe writer prioritizes control messages between frames and serializes
 one icon per frame, once, off the core event-processing thread. Each frame stays
@@ -324,11 +333,13 @@ below the 1 MiB protocol limit. Hiding the overlay discards pending icons; an
 already-started frame must finish before the next command to preserve framing.
 Swift merges frames by window
 identity, rejects retired sessions, and bounds its shared decoded-image cache
-to 128 entries. Safari retains its existing cache-file paths.
+to 128 entries.
 SVG-only records are not passed to the raster decoder. No intermediate icon
 files are created; temporary snapshots are removed on orderly worker shutdown. No network requests
-are made. Missing Firefox cache entries retry after 500 ms, allowing Firefox
-to finish writing a newly loaded tab's icon.
+are made. Missing Safari and Firefox cache entries retry after 500 ms, allowing
+the browser to finish writing a newly loaded tab's icon. Image-read/decode failures
+request a new lookup through generation-checked IPC with the same delay; requests
+coalesce and retired or hidden sessions cannot schedule retries.
 
 Favicon shutdown cancels the active batch before joining its worker. Cancellation
 is checked between windows and by SQLite's progress handler during queries.

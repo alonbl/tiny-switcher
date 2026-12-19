@@ -60,6 +60,8 @@ struct Main {
           throw UiError("Favicon decoder enlarged a tiny bitmap")
         }
         try FaviconImages.testRepresentations()
+        try await FaviconImages.testCacheRecovery(imageData)
+        try await WindowCard.testFaviconRecovery(imageData)
         try await ui.testInlineFavicons(imageData)
         let faviconCard = WindowCard(entry: entry)
         try faviconCard.testFavicon(favicon)

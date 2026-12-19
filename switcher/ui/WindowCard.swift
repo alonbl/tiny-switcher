@@ -21,6 +21,9 @@ final class WindowCard: NSView {
   var appIcon: NSImage?
   private var faviconTask: Task<Void, Never>?
   private var faviconResult: Favicon?
+  private var faviconRetryAt: TimeInterval?
+  private var faviconError: String?
+  var onFaviconRetry: (() -> Void)?
   let closeButton = CloseButton()
   var onSelect: (() -> Void)?
   var onClose: (() -> Void)?
@@ -167,6 +170,8 @@ final class WindowCard: NSView {
     faviconTask?.cancel()
     faviconTask = nil
     faviconResult = nil
+    faviconRetryAt = nil
+    faviconError = nil
     icon.image = appIcon
     icon.imageScaling = .scaleProportionallyUpOrDown
     icon.toolTip = nil
@@ -184,22 +189,43 @@ final class WindowCard: NSView {
     needsLayout = true
   }
 
-  func favicon(_ result: Favicon, images: FaviconImages) {
-    guard faviconResult != result else { return }
-    clearFavicon()
+  func favicon(
+    _ result: Favicon, images: FaviconImages,
+    now: TimeInterval = ProcessInfo.processInfo.systemUptime
+  ) {
+    guard faviconResult != result || (faviconRetryAt.map { now >= $0 } ?? false) else { return }
+    if result.pageID == nil || faviconResult?.pageID != result.pageID {
+      clearFavicon()
+    } else {
+      faviconTask?.cancel()
+    }
     faviconResult = result
-    icon.toolTip = result.status
-    guard result.path != nil || result.data != nil else { return }
+    faviconRetryAt = nil
+    if browserBadge.isHidden { icon.toolTip = result.status }
+    guard let pageID = result.pageID else { return }
     faviconTask = Task { [weak self] in
+      let previous = await images.previousImage(for: pageID)
+      guard !Task.isCancelled else { return }
+      if let previous, let self, self.browserBadge.isHidden {
+        self.showFavicon(previous)
+      }
       do {
         let image = try await images.image(for: result)
         guard !Task.isCancelled, let self else { return }
         self.showFavicon(image)
+        self.icon.toolTip = result.status
+        self.faviconError = nil
       } catch is CancellationError {
       } catch {
         guard !Task.isCancelled, let self else { return }
-        self.icon.toolTip = "Favicon unavailable: \(error.localizedDescription)"
-        log("Favicon unavailable: \(error.localizedDescription)")
+        self.faviconRetryAt = now + 0.5
+        let detail = (error as? UiError)?.description ?? error.localizedDescription
+        let status = "Favicon unavailable: \(detail); retrying"
+        self.icon.toolTip =
+          self.browserBadge.isHidden ? status : "Previous favicon; \(status)"
+        if self.faviconError != status { log(status) }
+        self.faviconError = status
+        self.onFaviconRetry?()
       }
     }
   }

@@ -396,6 +396,10 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return card
       } else {
         let card = WindowCard(entry: entry)
+        card.onFaviconRetry = { [weak self] in
+          guard let self, self.prepared, self.sessionGeneration == token else { return }
+          self.send(.retryFavicons(generation: token))
+        }
         card.onSelect = { [weak self, weak card] in
           guard let card else { return }
           self?.sendMouseAction(.select, card: card, generation: token)
