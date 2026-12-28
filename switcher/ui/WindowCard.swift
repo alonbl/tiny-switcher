@@ -195,11 +195,8 @@ final class WindowCard: NSView {
     needsLayout = true
   }
 
-  func favicon(
-    _ result: Favicon, images: FaviconImages,
-    now: TimeInterval = ProcessInfo.processInfo.systemUptime
-  ) {
-    faviconPresentation.apply(result, images: images, now: now) { [weak self] update in
+  func favicon(_ result: Favicon, images: FaviconImages) {
+    faviconPresentation.apply(result, images: images) { [weak self] update in
       switch update {
       case .appIcon: self?.showAppIcon()
       case .image(let image): self?.showFavicon(image)

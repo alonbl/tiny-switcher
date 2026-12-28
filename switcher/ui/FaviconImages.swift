@@ -15,8 +15,7 @@ final class FaviconPresentation {
   private(set) var task: Task<Void, Never>?
   private var page: UInt64?
   private var identity: FaviconImages.Identity?
-  private var retryAt: TimeInterval?
-  private var lastError: String?
+  private var failure: (digest: SHA256.Digest, status: String)?
   private var hasImage = false
 
   func clear() {
@@ -24,14 +23,12 @@ final class FaviconPresentation {
     task = nil
     page = nil
     identity = nil
-    retryAt = nil
-    lastError = nil
+    failure = nil
     hasImage = false
   }
 
   func apply(
     _ result: Favicon, images: FaviconImages,
-    now: TimeInterval = ProcessInfo.processInfo.systemUptime,
     render: @escaping (Update) -> Void
   ) {
     if result.pageID == nil || page != result.pageID {
@@ -48,13 +45,16 @@ final class FaviconPresentation {
     task = Task { [weak self] in
       guard let incoming = await images.identity(for: result), !Task.isCancelled, let self
       else { return }
-      if identity == incoming {
-        if let deadline = retryAt, now >= deadline {
-          retryAt = now + 0.5
-          onRetry?(pageID)
+      // Rust schedules retries. Report every failed lookup, even when its bytes are unchanged.
+      if let failure, incoming.digest == failure.digest {
+        if identity != incoming {
+          identity = incoming
+          render(.status(hasImage ? "Previous favicon; \(failure.status)" : failure.status))
         }
+        onRetry?(pageID)
         return
       }
+      guard identity != incoming else { return }
       if !hasImage {
         render(.status(result.status))
         let previous = await images.previousImage(for: pageID)
@@ -64,10 +64,9 @@ final class FaviconPresentation {
           render(.image(previous))
         }
       }
-      guard result.data != nil else {
+      guard let digest = incoming.digest else {
         // Rust already schedules retries for cache misses.
         identity = incoming
-        retryAt = nil
         if hasImage { render(.status("Previous favicon; \(result.status)")) }
         return
       }
@@ -75,8 +74,7 @@ final class FaviconPresentation {
         let image = try await images.image(for: result)
         guard !Task.isCancelled else { return }
         identity = incoming
-        retryAt = nil
-        lastError = nil
+        failure = nil
         hasImage = true
         render(.image(image))
         render(.status(result.status))
@@ -84,12 +82,11 @@ final class FaviconPresentation {
       } catch {
         guard !Task.isCancelled else { return }
         identity = incoming
-        retryAt = now + 0.5
         let detail = (error as? UiError)?.description ?? error.localizedDescription
         let status = "Favicon unavailable: \(detail); retrying"
         render(.status(hasImage ? "Previous favicon; \(status)" : status))
-        if lastError != status { log(status) }
-        lastError = status
+        if failure?.status != status { log(status) }
+        failure = (digest, status)
         onRetry?(pageID)
       }
     }

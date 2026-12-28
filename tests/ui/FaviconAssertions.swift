@@ -120,13 +120,13 @@ extension WindowCard {
     }
     let initial = Favicon(
       pid: entry.pid, windowID: 1, pageID: 1, data: data, status: "Page icon")
-    card.favicon(initial, images: images, now: 0)
+    card.favicon(initial, images: images)
     try await wait { !card.browserBadge.isHidden }
     let previous = card.icon.image
     let missing = Favicon(
       pid: entry.pid, windowID: 1, pageID: 1, data: Data(repeating: 0, count: data.count),
       status: "Page icon")
-    card.favicon(missing, images: images, now: 1)
+    card.favicon(missing, images: images)
     guard card.icon.image === previous else {
       throw UiError("Refresh cleared the existing favicon")
     }
@@ -135,17 +135,18 @@ extension WindowCard {
     else {
       throw UiError("Failed refresh did not retain and label the previous favicon")
     }
-    card.favicon(missing, images: images, now: 1.1)
+    var rendered = false
+    card.faviconPresentation.apply(missing, images: images) { _ in rendered = true }
     await card.faviconPresentation.task?.value
-    guard retries == 1 else { throw UiError("Duplicate payload retried before its deadline") }
-    card.favicon(missing, images: images, now: 1.5)
-    try await wait { retries == 2 }
-    card.favicon(initial, images: images, now: 1.6)
+    guard retries == 2, !rendered else {
+      throw UiError("Unchanged invalid bytes were decoded again or not reported to Rust")
+    }
+    card.favicon(initial, images: images)
     try await wait { card.icon.toolTip == "Page icon" }
     card.favicon(
       Favicon(
         pid: entry.pid, windowID: 1, pageID: 1, data: data, status: "Updated icon"),
-      images: images, now: 2)
+      images: images)
     try await wait { card.icon.toolTip == "Updated icon" }
     guard retries == 2, !card.browserBadge.isHidden else {
       throw UiError("Favicon decode failure was not retried and recovered")
