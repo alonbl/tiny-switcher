@@ -348,6 +348,10 @@ impl App {
             eprintln!("tiny-switcher: ignoring mouse action from a retired overlay");
             return Ok(());
         }
+        if action.command == ui::MouseCommand::Select {
+            // Resolve the click by identity before it can cancel input or commit a fallback.
+            self.refresh_snapshot(Instant::now())?;
+        }
         let Some(session) = self.switching.session.as_mut() else {
             return Ok(());
         };
@@ -511,6 +515,10 @@ impl App {
             self.switching.overlay_refresh = now + super::OVERLAY_REFRESH;
             self.synchronize()?;
         }
+        self.refresh_snapshot(now)
+    }
+
+    fn refresh_snapshot(&mut self, now: Instant) -> Result<()> {
         let Some(changed) = self.refresh_session() else {
             return Ok(());
         };

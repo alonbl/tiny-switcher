@@ -910,6 +910,38 @@ fn later_release_is_replayed_after_the_earlier_layout_commit() {
 }
 
 #[test]
+fn stale_click_does_not_commit_a_surviving_window_or_discard_input() {
+    let (_directory, _events, mut app) = fixture();
+    app.tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    let mut entries = app.entries(Mode::AllWindows, None);
+    entries.push(Entry { pid, ..entry(99) });
+    app.switching.session = Session::new(Mode::AllWindows, entries, false, false);
+    app.ui
+        .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
+        .unwrap();
+    let generation = app.ui.generation();
+    app.switching.overlay_revision = u64::MAX;
+    app.switching.overlay_refresh = Instant::now() + OVERLAY_REFRESH;
+    app.switching
+        .pending_actions
+        .push_back(Input::new(Action::Navigate(Direction::Down)).unwrap());
+    app.mouse_action(ui::MouseAction {
+        command: ui::MouseCommand::Select,
+        generation,
+        pid,
+        window_id: Some(99),
+        sequence: input::next_sequence().unwrap(),
+    })
+    .unwrap();
+    assert!(app.ui.accepts(generation));
+    assert_eq!(app.switching.pending_actions.len(), 1);
+    let session = app.switching.session.as_ref().unwrap();
+    assert_eq!(session.entries.len(), 2);
+    assert_eq!(session.selected, 0);
+}
+
+#[test]
 fn mouse_selection_retires_only_older_input_and_commits_the_clicked_target() {
     let (_directory, _events, mut app) = fixture();
     app.ui
