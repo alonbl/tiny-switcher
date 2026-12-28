@@ -348,10 +348,8 @@ impl App {
             eprintln!("tiny-switcher: ignoring mouse action from a retired overlay");
             return Ok(());
         }
-        if action.command == ui::MouseCommand::Select {
-            // Resolve the click by identity before it can cancel input or commit a fallback.
-            self.refresh_snapshot(Instant::now())?;
-        }
+        // An app-only tile may already have been replaced by a window.
+        self.refresh_snapshot(Instant::now())?;
         let Some(session) = self.switching.session.as_mut() else {
             return Ok(());
         };

@@ -910,6 +910,41 @@ fn later_release_is_replayed_after_the_earlier_layout_commit() {
 }
 
 #[test]
+fn stale_app_close_is_ignored_after_windows_are_discovered() {
+    let (_directory, _events, mut app) = fixture();
+    let pid = std::process::id() as i32;
+    app.tracker.fixture_initializing();
+    let entries = app.entries(Mode::AllWindows, None);
+    assert_eq!(entries[0].window_id, None);
+    app.switching.session = Session::new(Mode::AllWindows, entries, false, false);
+    app.ui
+        .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
+        .unwrap();
+    let generation = app.ui.generation();
+    app.tracker.fixture_windows();
+    app.switching.overlay_revision = u64::MAX;
+    app.switching.overlay_refresh = Instant::now() + OVERLAY_REFRESH;
+    app.mouse_action(ui::MouseAction {
+        command: ui::MouseCommand::Close,
+        generation,
+        pid,
+        window_id: None,
+        sequence: input::next_sequence().unwrap(),
+    })
+    .unwrap();
+    assert!(app.ui.accepts(generation));
+    let session = app.switching.session.as_mut().unwrap();
+    assert!(!session.awaiting_close(Instant::now()));
+    assert_eq!(session.entries.len(), 2);
+    assert!(
+        session
+            .entries
+            .iter()
+            .all(|entry| entry.window_id.is_some())
+    );
+}
+
+#[test]
 fn stale_click_does_not_commit_a_surviving_window_or_discard_input() {
     let (_directory, _events, mut app) = fixture();
     app.tracker.fixture_windows();
