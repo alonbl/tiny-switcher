@@ -10,6 +10,8 @@ final class WindowCard: NSView {
   static let iconSide: CGFloat = 48
   private(set) var entry: Entry
   private(set) var previewRevision: UInt64 = 0
+  private enum PreviewState { case idle, active, denied }
+  private var previewState = PreviewState.idle
   let preview = NSImageView()
   let previewMessage = NSTextField(wrappingLabelWithString: "")
   let closedSymbol = NSImageView()
@@ -247,10 +249,22 @@ final class WindowCard: NSView {
   }
 
   func status(_ message: String?, detail: String? = nil) {
+    previewState = .active
     previewMessage.stringValue = [message, detail].compactMap { $0 }.joined(separator: "\n")
     previewMessage.toolTip = previewMessage.stringValue
     previewMessage.isHidden = message == nil
     needsLayout = true
+  }
+
+  func denyPreview() {
+    guard previewState != .denied else { return }
+    clearPreview()
+    status("Permission required", detail: "Enable Screen Recording from the menu.")
+    previewState = .denied
+  }
+
+  func retireOffscreenPreview() {
+    if previewState != .idle { clearPreview() }
   }
 
   func clearPreview() {
@@ -261,5 +275,6 @@ final class WindowCard: NSView {
     status(
       entry.closed
         ? "[Closed]" : entry.windowID == nil ? "[Application]" : "Waiting for preview...")
+    previewState = .idle
   }
 }

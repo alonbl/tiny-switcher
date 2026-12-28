@@ -49,6 +49,8 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let faviconImages = FaviconImages()
   private var cardsByIdentity: [Entry.Identity: WindowCard] = [:]
   private var columns = 1
+  private var gridSize: NSSize = .zero
+  private var requestedFrame: NSRect = .zero
   private var reportedLayout: LayoutResponse?
 
   init(
@@ -341,22 +343,40 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
           windowID: card.entry.windowID)))
   }
 
-  private func layoutPanel() {
+  private func panelFrame() -> NSRect {
     let screen =
       NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })
       ?? NSScreen.main
     let area = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
     let width = min(1440, area.width - 40)
     let height = min(720, area.height - 40)
-    panel.setFrame(
-      NSRect(x: area.midX - width / 2, y: area.midY - height / 2, width: width, height: height),
-      display: false)
+    return NSRect(x: area.midX - width / 2, y: area.midY - height / 2, width: width, height: height)
+  }
+
+  private func layoutPanel(_ frame: NSRect) {
+    panel.setFrame(frame, display: false)
+    let width = frame.width
+    let height = frame.height
     scroll.frame = NSRect(x: 16, y: 16, width: width - 32, height: height - 32)
     panelMessage.frame = NSRect(x: 24, y: height / 2 - 30, width: width - 48, height: 60)
   }
 
   func render(mode: SwitcherMode, entries: [Entry], selected: Int) {
     let newSession = self.mode != mode || renderedSessionGeneration != sessionGeneration
+    let frame = panelFrame()
+    panelMessage.isHidden = true
+    // AppKit can round the requested panel origin to whole points.
+    if !newSession, !entries.isEmpty, frame == requestedFrame, gridSize == scroll.contentSize,
+      entries.elementsEqual(cards, by: { $0 == $1.entry })
+    {
+      if selectedIndex != selected {
+        cards[selectedIndex].select(false)
+        selectedIndex = selected
+        cards[selected].select(true)
+        rows.scrollToVisible(cards[selected].frame)
+      }
+      return
+    }
     let previousSelection =
       cards.indices.contains(selectedIndex) ? cards[selectedIndex].entry.identity : nil
     let revealSelection =
@@ -364,8 +384,8 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
       || (entries.indices.contains(selected)
         && entries[selected].identity != previousSelection
         && entries.contains { $0.identity == previousSelection })
-    layoutPanel()
-    panelMessage.isHidden = true
+    requestedFrame = frame
+    layoutPanel(frame)
     if newSession {
       generation &+= 1
       pending.removeAll()
@@ -381,7 +401,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let token = sessionGeneration
     cards = entries.map { entry in
       if let card = cardsByIdentity.removeValue(forKey: entry.identity) {
-        card.update(entry)
+        if card.entry != entry { card.update(entry) }
         return card
       } else {
         let card = WindowCard(entry: entry)
@@ -413,7 +433,8 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     selectedIndex = selected
     let gap: CGFloat = 10
     let cardHeight: CGFloat = 180
-    let width = scroll.contentSize.width
+    gridSize = scroll.contentSize
+    let width = gridSize.width
     let columns = max(1, Int((width + gap) / 200))
     self.columns = columns
     let cardWidth = (width - CGFloat(columns - 1) * gap) / CGFloat(columns)
@@ -468,13 +489,12 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var eligible: [WindowCard] = []
     for card in cards {
       guard viewport.intersects(card.frame) else {
-        card.clearPreview()
+        card.retireOffscreenPreview()
         continue
       }
       guard card.entry.windowID != nil else { continue }
       guard allowed else {
-        card.clearPreview()
-        card.status("Permission required", detail: "Enable Screen Recording from the menu.")
+        card.denyPreview()
         continue
       }
       if card !== inFlight && (card.lastAttempt == nil || now - (card.lastAttempt ?? now) >= 3) {
@@ -540,6 +560,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     reportedLayout = nil
     prepared = false
     visible = false
+    mode = nil
     generation &+= 1
     pending.removeAll()
     refreshTimer?.invalidate()

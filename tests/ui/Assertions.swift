@@ -1038,14 +1038,23 @@ extension SwitcherUI {
       layout["command"] as? String == "layout", layout["generation"] as? Int == 1,
       layout["columns"] as? Int == ui.cards.prefix(while: { $0.frame.minY == 0 }).count
     else { throw UiError("UI did not report the actual grid columns") }
+    let first = ui.cards[0]
+    let last = ui.cards[39]
+    let untouched = ui.cards[20]
+    untouched.needsLayout = true
+    let revision = untouched.previewRevision
     ui.show(mode: .allWindows, entries: entries, selected: 39)
-    guard output.count == 1, ui.scroll.documentVisibleRect.contains(ui.cards[39].frame) else {
+    guard output.count == 1, ui.scroll.documentVisibleRect.contains(last.frame),
+      first.layer?.borderWidth == 0, last.layer?.borderWidth == 3,
+      untouched.needsLayout, untouched.previewRevision == revision
+    else {
       throw UiError("Selection update repeated layout feedback or failed to reveal its tile")
     }
     ui.hide()
     ui.sessionGeneration = 2
     ui.show(mode: .allWindows, entries: entries, selected: 0)
-    guard output.count == 2,
+    guard output.count == 2, ui.cards[0] !== first,
+      ui.scroll.documentVisibleRect.contains(ui.cards[0].frame),
       let layout = try JSONSerialization.jsonObject(with: output[1]) as? [String: Any],
       layout["generation"] as? Int == 2
     else { throw UiError("A new session did not report its layout") }
