@@ -9,6 +9,26 @@ fn target() -> DocumentTarget {
     }
 }
 
+impl BrowserIcons {
+    pub(crate) fn block_document_read(&mut self, generation: u64, events: SyncSender<Event>) {
+        let (started, start) = sync_channel(1);
+        self.reader = Reader::start(events, move |_, cancelled| {
+            started.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !cancelled.load(Ordering::Relaxed) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                cancelled.load(Ordering::Relaxed),
+                "Read blocked gesture processing"
+            );
+            Ok(None)
+        });
+        self.reader.submit(generation, target()).unwrap();
+        start.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+}
+
 #[test]
 fn document_reader_is_serial_and_retires_results_on_session_or_workspace_change() {
     let (events, results) = sync_channel(1);

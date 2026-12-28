@@ -48,6 +48,39 @@ fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
 }
 
 #[test]
+fn rapid_cycle_and_release_retire_a_blocked_document_read() {
+    let (_directory, _events, mut app) = fixture();
+    app.ui.show(app.session.as_ref().unwrap()).unwrap();
+    let generation = app.ui.generation();
+    app.browser_icons
+        .tick(
+            &mut app.tracker,
+            &mut app.ui,
+            app.session.as_ref(),
+            Instant::now(),
+        )
+        .unwrap();
+    let (events, results) = sync_channel(1);
+    app.browser_icons.block_document_read(generation, events);
+    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    let error = app.action(Action::Commit).unwrap_err();
+    assert!(error.to_string().contains("Selected window 10 has closed"));
+    assert!(!app.ui.accepts(generation));
+    app.browser_icons
+        .tick(
+            &mut app.tracker,
+            &mut app.ui,
+            app.session.as_ref(),
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(matches!(
+        results.recv_timeout(Duration::from_secs(2)),
+        Ok(Event::BrowserDocument(_))
+    ));
+}
+
+#[test]
 fn sleep_retires_inflight_discovery_even_if_results_arrive_after_unlock() {
     let (_directory, _events, mut app) = fixture();
     app.ui.show(app.session.as_ref().unwrap()).unwrap();
