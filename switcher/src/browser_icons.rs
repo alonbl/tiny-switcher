@@ -52,9 +52,18 @@ struct Schedule {
     changed: bool,
     documents_at: Option<Instant>,
     reload_at: Option<Instant>,
+    retry_delay: Duration,
 }
 
 impl Schedule {
+    fn retry(&mut self, now: Instant) -> Instant {
+        *self.reload_at.get_or_insert_with(|| {
+            self.retry_delay =
+                (self.retry_delay * 2).clamp(Duration::from_millis(500), Duration::from_secs(8));
+            now + self.retry_delay
+        })
+    }
+
     fn due(&self, now: Instant) -> bool {
         self.changed
             || self.documents_at.is_some_and(|at| at <= now)
@@ -110,16 +119,7 @@ impl BrowserIcons {
     }
 
     pub fn retry(&mut self, ui: &Ui, generation: u64, now: Instant) -> Option<Instant> {
-        if ui.accepts(generation) {
-            Some(
-                *self
-                    .schedule
-                    .reload_at
-                    .get_or_insert(now + Duration::from_millis(500)),
-            )
-        } else {
-            None
-        }
+        ui.accepts(generation).then(|| self.schedule.retry(now))
     }
 
     pub fn loaded(&mut self, ui: &mut Ui, loaded: favicons::Loaded) -> Result<()> {
@@ -127,6 +127,8 @@ impl BrowserIcons {
         let generation = loaded.request.generation;
         if generation == 0 {
             ui.favicon_access(loaded.cache_available)?;
+            self.schedule.retry_delay = Duration::ZERO;
+            self.schedule.reload_at = None;
             self.batches.latest.clear();
             self.changed();
         } else if ui.accepts(generation) && self.generation == Some(generation) {
@@ -202,6 +204,9 @@ impl BrowserIcons {
         let reload = self.schedule.reload_at.is_some_and(|due| now >= due);
         if reload || windows.is_empty() {
             self.schedule.reload_at = None;
+        }
+        if windows.is_empty() {
+            self.schedule.retry_delay = Duration::ZERO;
         }
         self.batches.update(windows, reload);
     }

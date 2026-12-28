@@ -324,7 +324,7 @@ the database and WAL, including their saved page-to-icon mappings, into a
 private temporary directory. Device/inode, size,
 modification and change timestamps must remain unchanged across the copy;
 SQLite validates the recovered copy before queries. Changed or failed snapshots
-are reported and retried after 500 ms while the overlay remains open.
+are reported and retried while the overlay remains open.
 Unchanged snapshots are reused. Source databases are never opened for writing.
 
 Firefox snapshots are limited to 16 profiles and 64 MiB in total. Copying checks
@@ -350,10 +350,10 @@ identity, rejects retired sessions, and bounds its shared decoded-image cache
 to 128 entries.
 SVG-only records are not passed to the raster decoder. No intermediate icon
 files are created; temporary snapshots are removed on orderly worker shutdown. No network requests
-are made. Missing Safari and Firefox cache entries retry after 500 ms, allowing
-the browser to finish writing a newly loaded tab's icon. Image-read/decode failures
-request a new lookup through generation-checked IPC with the same delay; requests
-coalesce and retired or hidden sessions cannot schedule retries.
+are made. Cache misses and read failures share one retry timer with
+generation-checked decode retry requests. Retries start at 500 ms and double
+up to eight seconds per overlay session. Notifications before a deadline do
+not advance or postpone it. Retired or hidden sessions cannot schedule retries.
 
 Favicon shutdown cancels the active batch before joining its worker. Cancellation
 is checked between windows and by SQLite's progress handler during queries.

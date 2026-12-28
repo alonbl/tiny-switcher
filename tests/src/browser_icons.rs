@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn cache_and_decode_failures_share_one_capped_backoff() {
+    let mut schedule = Schedule::default();
+    let mut now = Instant::now();
+    for millis in [500, 1000, 2000, 4000, 8000, 8000] {
+        let deadline = now + Duration::from_millis(millis);
+        assert_eq!(schedule.retry(now), deadline);
+        assert_eq!(schedule.retry(now + Duration::from_millis(50)), deadline);
+        assert!(!schedule.due(deadline - Duration::from_millis(1)));
+        assert!(schedule.due(deadline));
+        schedule.reload_at = None;
+        now = deadline;
+    }
+}
+
+#[test]
 fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes() {
     let mut batches = Batches::default();
     let mut windows: Vec<_> = (1..=130)
