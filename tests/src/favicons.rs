@@ -149,7 +149,7 @@ fn access_probes_and_zero_generation_batches_have_distinct_results() {
     assert!(matches!(receive(), Event::Favicons(Loaded::Access(true))));
     worker
         .submit(Job::Icons(Request {
-            generation: 0,
+            generation: SessionGeneration(0),
             windows: vec![],
         }))
         .unwrap();
@@ -177,7 +177,7 @@ fn dropping_worker_cancels_active_query_and_discards_queued_batches() {
         },
     );
     let request = Request {
-        generation: 1,
+        generation: SessionGeneration(1),
         windows: vec![],
     };
     worker.submit(Job::Icons(request.clone())).unwrap();
@@ -219,7 +219,7 @@ fn diagnostics_report_transitions_and_prune_retired_windows() {
     assert!(!diagnostics.changed(None, "Cache unavailable"));
     assert!(diagnostics.changed(None, "Cache available"));
     diagnostics.retain_windows(&Request {
-        generation: 2,
+        generation: SessionGeneration(2),
         windows: vec![WindowRequest {
             key: first,
             browser: Browser::Safari,
@@ -241,11 +241,11 @@ fn safari_retries_read_errors_but_not_cache_misses() {
     let cancelled = Arc::new(AtomicBool::new(false));
     let mut diagnostics = Diagnostics::default();
     let request = Request {
-        generation: 1,
+        generation: SessionGeneration(1),
         windows: vec![WindowRequest {
             key: WindowKey { pid: 1, id: 10 },
             browser: Browser::Safari,
-            page_id: Some(1),
+            page_id: Some(PageId(1)),
             url: Some("https://example.test/page".into()),
             url_pending: false,
         }],
@@ -326,7 +326,7 @@ fn missing_and_unsupported_urls_do_not_retry_unavailable_caches() {
     .collect();
     let result = load(
         Request {
-            generation: 1,
+            generation: SessionGeneration(1),
             windows,
         },
         root.path(),

@@ -1,3 +1,4 @@
+use crate::model::{DocumentRevision, PageId};
 mod accessibility;
 mod activation;
 mod applications;
@@ -74,8 +75,8 @@ pub struct Window {
     pub minimized: bool,
     pub fullscreen: Option<bool>,
     pub document_url: Option<String>,
-    pub page_id: Option<u64>,
-    document_revision: u64,
+    pub page_id: Option<PageId>,
+    document_revision: DocumentRevision,
     remote_id: Option<u64>,
     document_retry_at: Option<Instant>,
     element: Element,
@@ -100,7 +101,7 @@ fn window(element: Element, info: &AppInfo) -> Result<Window> {
         fullscreen: None,
         document_url: None,
         page_id: None,
-        document_revision: next_revision(),
+        document_revision: DocumentRevision(next_revision()),
         remote_id: None,
         document_retry_at: info.browser.map(|_| Instant::now()),
         element,
@@ -230,7 +231,7 @@ fn next_revision() -> u64 {
 pub struct DocumentTarget {
     pub key: WindowKey,
     pub browser: Browser,
-    pub revision: u64,
+    pub revision: DocumentRevision,
     pub remote_id: Option<u64>,
 }
 
@@ -309,7 +310,7 @@ impl Window {
         match result {
             Ok(Some(url)) => {
                 if self.document_url.as_ref() != Some(&url) {
-                    self.page_id = Some(next_revision());
+                    self.page_id = Some(PageId(next_revision()));
                 }
                 self.document_url = Some(url);
                 self.document_retry_at = None;

@@ -1,3 +1,4 @@
+use crate::model::SessionGeneration;
 use objc::runtime::{BOOL, Class, Object, YES};
 use objc::{msg_send, sel, sel_impl};
 use std::ffi::c_void;
@@ -85,7 +86,7 @@ pub fn frontmost() -> Result<Option<i32>> {
     }
 }
 
-pub fn reopen(pid: i32, generation: u64) -> Result<()> {
+pub fn reopen(pid: i32, generation: SessionGeneration) -> Result<()> {
     let application_class = class("NSRunningApplication")?;
     let workspace = workspace()?;
     unsafe {

@@ -1,4 +1,5 @@
 use super::App;
+use crate::model::SessionGeneration;
 use crate::{
     input::{self, Action, Input},
     model::{Direction, Entry, LayoutUpdate, Mode, Session, WindowKey},
@@ -208,7 +209,11 @@ impl App {
         }
     }
 
-    pub(super) fn layout(&mut self, generation: u64, columns: NonZeroUsize) -> Result<()> {
+    pub(super) fn layout(
+        &mut self,
+        generation: SessionGeneration,
+        columns: NonZeroUsize,
+    ) -> Result<()> {
         if self.ui.accepts(generation)
             && let Some(session) = self.session.as_mut()
         {

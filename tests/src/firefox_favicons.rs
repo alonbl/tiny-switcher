@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::{PageId, SessionGeneration};
 
 fn fixture() -> (TempDir, Connection) {
     let root = tempfile::tempdir().unwrap();
@@ -256,19 +257,19 @@ fn mixed_browser_batches_retry_only_firefox_read_errors_not_misses() {
     let (root, db) = fixture();
     safari_fixture(root.path(), &[7, 8, 9]);
     let request = Request {
-        generation: 1,
+        generation: SessionGeneration(1),
         windows: vec![
             WindowRequest {
                 key: WindowKey { pid: 1, id: 10 },
                 browser: Browser::Safari,
-                page_id: Some(1),
+                page_id: Some(PageId(1)),
                 url: Some("https://example.test/page".into()),
                 url_pending: false,
             },
             WindowRequest {
                 key: WindowKey { pid: 2, id: 20 },
                 browser: Browser::Firefox,
-                page_id: Some(1),
+                page_id: Some(PageId(1)),
                 url: Some("https://example.test/page".into()),
                 url_pending: false,
             },
@@ -291,7 +292,7 @@ fn mixed_browser_batches_retry_only_firefox_read_errors_not_misses() {
     assert_eq!(result.icons[0].data.as_deref(), Some("BwgJ"));
     assert_eq!(result.icons[1].data.as_deref(), Some("AQID"));
     let mut pending = request.clone();
-    pending.generation = 2;
+    pending.generation = SessionGeneration(2);
     pending.windows[1].url_pending = true;
     let retained = load(pending, root.path(), &mut cache, &stop, &mut diagnostics).unwrap();
     assert_eq!(retained.icons[1].data, result.icons[1].data);
@@ -346,7 +347,7 @@ fn mixed_browser_image_batches_share_one_memory_budget() {
     )
     .unwrap();
     let request = Request {
-        generation: 1,
+        generation: SessionGeneration(1),
         windows: (1..=65)
             .map(|id| WindowRequest {
                 key: WindowKey { pid: 1, id },
@@ -355,7 +356,7 @@ fn mixed_browser_image_batches_share_one_memory_budget() {
                 } else {
                     Browser::Safari
                 },
-                page_id: Some(1),
+                page_id: Some(PageId(1)),
                 url: Some("https://example.test/page".into()),
                 url_pending: false,
             })

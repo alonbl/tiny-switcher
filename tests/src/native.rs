@@ -436,7 +436,7 @@ fn cached_window(id: u32, title: &str) -> Window {
         fullscreen: None,
         document_url: None,
         page_id: None,
-        document_revision: next_revision(),
+        document_revision: crate::model::DocumentRevision(next_revision()),
         remote_id: None,
         document_retry_at: None,
         // This test exercises cache reconciliation, not AX operations on the element.

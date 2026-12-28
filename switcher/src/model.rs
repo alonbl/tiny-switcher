@@ -5,6 +5,24 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct SessionGeneration(pub u64);
+
+impl SessionGeneration {
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub struct PageId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentRevision(pub u64);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct InputSequence(pub u64);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -39,7 +57,7 @@ struct PendingFocus {
     target: WindowKey,
     confirmed: bool,
     deadline: Instant,
-    generation: u64,
+    generation: SessionGeneration,
 }
 
 impl History {
@@ -87,7 +105,7 @@ impl History {
         self.current
     }
 
-    pub fn expect_focus(&mut self, target: WindowKey, generation: u64, now: Instant) {
+    pub fn expect_focus(&mut self, target: WindowKey, generation: SessionGeneration, now: Instant) {
         self.pending = Some(PendingFocus {
             target,
             confirmed: false,
@@ -96,7 +114,7 @@ impl History {
         });
     }
 
-    pub fn focus_due(&self, now: Instant) -> Option<(WindowKey, u64)> {
+    pub fn focus_due(&self, now: Instant) -> Option<(WindowKey, SessionGeneration)> {
         self.pending
             .as_ref()
             .filter(|pending| now >= pending.deadline)

@@ -82,7 +82,7 @@ fn mouse_retirement_stops_registered_repeats_but_preserves_a_newer_press() {
         state.press(1, now);
         next_input(&events);
         let click = crate::input::next_sequence().unwrap();
-        state.poll_at(CMD, now + state.delay, 0);
+        state.poll_at(CMD, now + state.delay, InputSequence(0));
         let queued_repeat = next_input(&events);
         assert!(queued_repeat.sequence <= click);
         if newer_press {

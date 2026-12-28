@@ -1,4 +1,5 @@
 use super::App;
+use crate::model::SessionGeneration;
 use crate::{model::WindowKey, native};
 use anyhow::Result;
 use std::time::Instant;
@@ -49,7 +50,11 @@ impl App {
         self.report_activation_error(generation, &message)
     }
 
-    pub(super) fn report_activation_error(&mut self, generation: u64, message: &str) -> Result<()> {
+    pub(super) fn report_activation_error(
+        &mut self,
+        generation: SessionGeneration,
+        message: &str,
+    ) -> Result<()> {
         eprintln!("tiny-switcher: {message}");
         if generation != self.ui.generation() || self.session.is_some() {
             self.ui.notice(message)

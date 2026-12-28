@@ -147,21 +147,28 @@ fn favicon_image_retries_coalesce_and_reject_hidden_or_retired_sessions() {
     let generation = app.ui.generation();
     let now = Instant::now();
     let due = Some(now + Duration::from_millis(500));
-    assert_eq!(app.browser_icons.retry(&app.ui, generation, 1, now), due);
     assert_eq!(
-        app.browser_icons
-            .retry(&app.ui, generation, 1, now + Duration::from_millis(100)),
+        app.browser_icons.retry(&app.ui, generation, PageId(1), now),
+        due
+    );
+    assert_eq!(
+        app.browser_icons.retry(
+            &app.ui,
+            generation,
+            PageId(1),
+            now + Duration::from_millis(100)
+        ),
         due
     );
     assert!(
         app.browser_icons
-            .retry(&app.ui, generation + 1, 1, now)
+            .retry(&app.ui, generation.next().unwrap(), PageId(1), now)
             .is_none()
     );
     app.ui.hide().unwrap();
     assert!(
         app.browser_icons
-            .retry(&app.ui, generation, 1, now)
+            .retry(&app.ui, generation, PageId(1), now)
             .is_none()
     );
 }
@@ -217,7 +224,7 @@ fn early_arrows_and_cycles_commit_in_order_only_after_the_current_layout_arrives
     app.action(Action::Commit).unwrap();
     app.action(Action::Commit).unwrap();
     assert!(app.ui.accepts(generation));
-    app.layout(generation + 1, NonZeroUsize::new(3).unwrap())
+    app.layout(generation.next().unwrap(), NonZeroUsize::new(3).unwrap())
         .unwrap();
     assert_eq!(app.session.as_ref().unwrap().selected, 0);
     let error = app
@@ -376,7 +383,7 @@ fn mouse_selection_retires_only_older_input_and_commits_the_clicked_target() {
     let click = input::next_sequence().unwrap();
     let newer = Input::new(Action::Cycle(Mode::AllWindows, false)).unwrap();
     app.apply_input(newer).unwrap();
-    for (generation, id) in [(generation + 1, 10), (generation, 99)] {
+    for (generation, id) in [(generation.next().unwrap(), 10), (generation, 99)] {
         app.mouse_action(ui::MouseAction {
             command: ui::MouseCommand::Select,
             generation,

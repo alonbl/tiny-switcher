@@ -1,3 +1,4 @@
+use crate::model::{PageId, SessionGeneration};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,13 +17,13 @@ use crate::{
 };
 
 struct Read {
-    generation: u64,
+    generation: SessionGeneration,
     target: DocumentTarget,
     cancelled: Arc<AtomicBool>,
 }
 
 impl Read {
-    fn current(&self, generation: Option<u64>) -> bool {
+    fn current(&self, generation: Option<SessionGeneration>) -> bool {
         generation == Some(self.generation) && !self.cancelled.load(Ordering::Relaxed)
     }
 }
@@ -74,7 +75,7 @@ impl Reader {
         }
     }
 
-    fn submit(&mut self, generation: u64, target: DocumentTarget) -> Result<()> {
+    fn submit(&mut self, generation: SessionGeneration, target: DocumentTarget) -> Result<()> {
         ensure!(
             self.active.is_none(),
             "Browser document read already active"
@@ -127,7 +128,7 @@ impl Batches {
     fn update(
         &mut self,
         windows: Vec<favicons::WindowRequest>,
-        decode: &mut HashMap<u64, Retry>,
+        decode: &mut HashMap<PageId, Retry>,
         now: Instant,
     ) {
         let pages: HashSet<_> = windows.iter().filter_map(|window| window.page_id).collect();
@@ -175,7 +176,7 @@ impl Batches {
         icons
     }
 
-    fn next(&mut self, generation: u64) -> Option<favicons::Request> {
+    fn next(&mut self, generation: SessionGeneration) -> Option<favicons::Request> {
         if self.draining || self.pending.is_empty() {
             return None;
         }
@@ -216,7 +217,7 @@ struct Schedule {
     changed: bool,
     documents_at: Option<Instant>,
     pause_until: Option<Instant>,
-    decode: HashMap<u64, Retry>,
+    decode: HashMap<PageId, Retry>,
 }
 
 impl Schedule {
@@ -244,7 +245,7 @@ pub struct BrowserIcons {
     loaded: Option<favicons::Batch>,
     worker: favicons::Worker,
     cache: CacheState,
-    generation: Option<u64>,
+    generation: Option<SessionGeneration>,
     schedule: Schedule,
     batches: Batches,
 }
@@ -280,7 +281,7 @@ impl BrowserIcons {
         self.completed = Some(document);
     }
 
-    pub fn drained(&mut self, generation: u64) {
+    pub fn drained(&mut self, generation: SessionGeneration) {
         if self.generation == Some(generation) {
             self.batches.draining = false;
         }
@@ -301,8 +302,8 @@ impl BrowserIcons {
     pub fn retry(
         &mut self,
         ui: &Ui,
-        generation: u64,
-        page_id: u64,
+        generation: SessionGeneration,
+        page_id: PageId,
         now: Instant,
     ) -> Option<Instant> {
         ui.accepts(generation).then(|| {

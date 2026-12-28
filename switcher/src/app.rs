@@ -1,3 +1,4 @@
+use crate::model::{PageId, SessionGeneration};
 mod close_handoff;
 mod focus;
 mod switching;
@@ -54,7 +55,7 @@ pub(crate) enum Event {
     Input(input::Input),
     Mouse(ui::MouseAction),
     Layout {
-        generation: u64,
+        generation: SessionGeneration,
         columns: NonZeroUsize,
     },
     Focus(i32, Option<u32>),
@@ -74,12 +75,12 @@ pub(crate) enum Event {
     DiscoveryFinished {
         more: bool,
     },
-    ReopenFinished(u64, Option<String>),
+    ReopenFinished(SessionGeneration, Option<String>),
     Favicons(favicons::Loaded),
     BrowserDocument(crate::browser_icons::Document),
-    FaviconBatchDrained(u64),
+    FaviconBatchDrained(SessionGeneration),
     RequestFaviconAccess,
-    RetryFavicons(u64, u64),
+    RetryFavicons(SessionGeneration, PageId),
     UiClosed,
 }
 

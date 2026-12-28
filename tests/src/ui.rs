@@ -95,7 +95,7 @@ fn mouse_protocol_uses_exact_targets_and_rejects_invalid_commands() {
     assert_eq!(close.command, MouseCommand::Close);
     assert_eq!(
         (close.generation, close.pid, close.window_id),
-        (2, 10, Some(42))
+        (SessionGeneration(2), 10, Some(42))
     );
     let Event::Mouse(select) =
         Response::parse(r#"{"command":"select","generation":3,"pid":10}"#).unwrap()
@@ -124,7 +124,7 @@ fn layout_protocol_validates_generation_and_bounded_nonzero_columns() {
     else {
         panic!("Expected layout response")
     };
-    assert_eq!((generation, columns.get()), (3, 7));
+    assert_eq!((generation, columns.get()), (SessionGeneration(3), 7));
     for invalid in [
         r#"{"command":"layout","generation":0,"columns":7}"#,
         r#"{"command":"layout","generation":1,"columns":0}"#,
@@ -163,7 +163,7 @@ fn swift_helper_accepts_fragmented_unicode_and_exits_on_eof() -> Result<()> {
         fullscreen: None,
     }];
     let mut bytes = serde_json::to_vec(&Message::Show {
-        generation: 1,
+        generation: SessionGeneration(1),
         mode: Mode::AllWindows,
         selected: 0,
         entries: &entries,
@@ -349,12 +349,12 @@ fn inline_favicons_split_into_bounded_frames_without_losing_targets() {
 
 fn favicon_batch(generation: u64, count: u32) -> FaviconBatch {
     FaviconBatch {
-        generation,
+        generation: SessionGeneration(generation),
         icons: (1..=count)
             .map(|id| crate::favicons::Icon {
                 pid: 42,
                 window_id: id,
-                page_id: Some(u64::from(id)),
+                page_id: Some(PageId(u64::from(id))),
                 data: Some("AQID".into()),
                 status: "Firefox page favicon".into(),
             })
@@ -366,7 +366,7 @@ fn favicon_batch(generation: u64, count: u32) -> FaviconBatch {
 fn favicon_retry_protocol_requires_a_valid_generation() {
     assert!(matches!(
         Response::parse(r#"{"command":"retryfavicons","generation":7,"page_id":9}"#).unwrap(),
-        Event::RetryFavicons(7, 9)
+        Event::RetryFavicons(SessionGeneration(7), PageId(9))
     ));
     for invalid in [
         r#"{"command":"retryfavicons"}"#,

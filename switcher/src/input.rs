@@ -1,3 +1,4 @@
+use crate::model::InputSequence;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::ptr;
@@ -26,28 +27,28 @@ pub fn set_overlay_open(open: bool) {
 }
 
 pub fn cancel_pending() {
-    cancel_through(INPUT_SEQUENCE.load(Ordering::SeqCst));
+    cancel_through(InputSequence(INPUT_SEQUENCE.load(Ordering::SeqCst)));
     set_overlay_open(false);
 }
 
-pub fn cancel_through(sequence: u64) {
-    CANCEL_THROUGH.fetch_max(sequence, Ordering::SeqCst);
+pub fn cancel_through(sequence: InputSequence) {
+    CANCEL_THROUGH.fetch_max(sequence.0, Ordering::SeqCst);
 }
 
-pub fn cancelled_through() -> u64 {
-    CANCEL_THROUGH.load(Ordering::SeqCst)
+pub fn cancelled_through() -> InputSequence {
+    InputSequence(CANCEL_THROUGH.load(Ordering::SeqCst))
 }
 
-pub fn acknowledge_cycle(sequence: u64) {
-    ACKNOWLEDGED_CYCLE.fetch_max(sequence, Ordering::SeqCst);
+pub fn acknowledge_cycle(sequence: InputSequence) {
+    ACKNOWLEDGED_CYCLE.fetch_max(sequence.0, Ordering::SeqCst);
 }
 
-pub fn next_sequence() -> Result<u64> {
+pub fn next_sequence() -> Result<InputSequence> {
     INPUT_SEQUENCE
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
             value.checked_add(1)
         })
-        .map(|previous| previous + 1)
+        .map(|previous| InputSequence(previous + 1))
         .map_err(|_| anyhow!("Input sequence exhausted"))
 }
 
@@ -88,7 +89,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug)]
 pub struct Input {
     pub action: Action,
-    pub sequence: u64,
+    pub sequence: InputSequence,
 }
 
 impl Input {
@@ -112,8 +113,8 @@ struct Keys {
     swallowed: HashSet<i64>,
     forwarded: HashSet<i64>,
     cycling: HashSet<i64>,
-    latest_cycle: u64,
-    cancelled_through: u64,
+    latest_cycle: InputSequence,
+    cancelled_through: InputSequence,
 }
 
 impl Keys {
@@ -121,14 +122,17 @@ impl Keys {
         self.active = false;
         self.awaiting_open = false;
         self.overlay_open = false;
-        self.latest_cycle = 0;
+        self.latest_cycle = InputSequence::default();
         self.swallowed.retain(|key| down(*key));
         self.forwarded.retain(|key| down(*key));
         self.cycling.retain(|key| down(*key));
     }
 
     fn input(&mut self, action: Action, repeating: bool) -> Result<Input> {
-        let input = if matches!(action, Action::Cycle(..)) && repeating && self.latest_cycle != 0 {
+        let input = if matches!(action, Action::Cycle(..))
+            && repeating
+            && self.latest_cycle != InputSequence::default()
+        {
             Input {
                 action,
                 sequence: self.latest_cycle,
@@ -142,13 +146,13 @@ impl Keys {
         Ok(input)
     }
 
-    fn acknowledge_cycle(&mut self, sequence: u64) {
+    fn acknowledge_cycle(&mut self, sequence: InputSequence) {
         if self.latest_cycle <= sequence {
             self.awaiting_open = false;
         }
     }
 
-    fn cancel_through(&mut self, sequence: u64) {
+    fn cancel_through(&mut self, sequence: InputSequence) {
         if sequence > self.cancelled_through {
             if self.latest_cycle <= sequence {
                 self.active = false;
@@ -309,7 +313,7 @@ extern "C" fn callback(
     // Observe the acknowledged prepare before reading its overlay visibility.
     state
         .keys
-        .acknowledge_cycle(ACKNOWLEDGED_CYCLE.load(Ordering::SeqCst));
+        .acknowledge_cycle(InputSequence(ACKNOWLEDGED_CYCLE.load(Ordering::SeqCst)));
     state
         .keys
         .set_overlay_open(OVERLAY_OPEN.load(Ordering::Relaxed));

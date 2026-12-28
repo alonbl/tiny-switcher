@@ -1,3 +1,4 @@
+use crate::model::{PageId, SessionGeneration};
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Read;
@@ -100,7 +101,7 @@ impl Diagnostics {
 pub struct WindowRequest {
     pub key: WindowKey,
     pub browser: Browser,
-    pub page_id: Option<u64>,
+    pub page_id: Option<PageId>,
     pub url: Option<String>,
     pub url_pending: bool,
 }
@@ -115,7 +116,7 @@ impl WindowRequest {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Request {
-    pub generation: u64,
+    pub generation: SessionGeneration,
     pub windows: Vec<WindowRequest>,
 }
 
@@ -123,7 +124,7 @@ pub struct Request {
 pub struct Icon {
     pub pid: i32,
     pub window_id: u32,
-    pub page_id: Option<u64>,
+    pub page_id: Option<PageId>,
     pub data: Option<String>,
     pub status: String,
 }

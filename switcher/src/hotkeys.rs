@@ -1,3 +1,4 @@
+use crate::model::InputSequence;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::mpsc::SyncSender;
@@ -108,7 +109,7 @@ fn action(id: u32) -> Option<Action> {
 struct Hold {
     active: bool,
     repeating: Option<(u32, Instant)>,
-    latest_cycle: u64,
+    latest_cycle: InputSequence,
 }
 
 impl Hold {
@@ -208,7 +209,7 @@ impl State {
         );
     }
 
-    fn poll_at(&mut self, flags: u64, now: Instant, cancelled_through: u64) {
+    fn poll_at(&mut self, flags: u64, now: Instant, cancelled_through: InputSequence) {
         if self
             .latest_input
             .is_some_and(|input| input.sequence <= cancelled_through)

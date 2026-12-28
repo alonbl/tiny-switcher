@@ -1,3 +1,4 @@
+use crate::model::{InputSequence, PageId, SessionGeneration};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::num::NonZeroUsize;
@@ -87,17 +88,17 @@ fn notify_closed(sender: &SyncSender<Event>) {
 #[serde(tag = "command", rename_all = "lowercase")]
 enum Message<'a> {
     Select {
-        generation: u64,
+        generation: SessionGeneration,
         selected: usize,
     },
     Prepare {
-        generation: u64,
+        generation: SessionGeneration,
         mode: Mode,
         selected: usize,
         entries: &'a [Entry],
     },
     Show {
-        generation: u64,
+        generation: SessionGeneration,
         mode: Mode,
         selected: usize,
         entries: &'a [Entry],
@@ -114,7 +115,7 @@ enum Message<'a> {
         message: &'a str,
     },
     Favicons {
-        generation: u64,
+        generation: SessionGeneration,
         icons: &'a [crate::favicons::Icon],
     },
     Faviconaccess {
@@ -130,7 +131,7 @@ fn encode(message: Message<'_>) -> Result<Vec<u8>> {
 }
 
 struct FaviconBatch {
-    generation: u64,
+    generation: SessionGeneration,
     icons: VecDeque<crate::favicons::Icon>,
 }
 
@@ -229,31 +230,31 @@ pub enum MouseCommand {
 #[derive(Debug)]
 pub struct MouseAction {
     pub command: MouseCommand,
-    pub generation: u64,
+    pub generation: SessionGeneration,
     pub pid: i32,
     pub window_id: Option<u32>,
-    pub sequence: u64,
+    pub sequence: InputSequence,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "lowercase", deny_unknown_fields)]
 enum Response {
     Select {
-        generation: u64,
+        generation: SessionGeneration,
         pid: i32,
         window_id: Option<u32>,
     },
     Close {
-        generation: u64,
+        generation: SessionGeneration,
         pid: i32,
         window_id: Option<u32>,
     },
     Layout {
-        generation: u64,
+        generation: SessionGeneration,
         columns: NonZeroUsize,
     },
     Retryfavicons {
-        generation: u64,
+        generation: SessionGeneration,
         page_id: std::num::NonZeroU64,
     },
 }
@@ -265,8 +266,8 @@ impl Response {
                 generation,
                 page_id,
             } => {
-                ensure!(generation > 0, "Invalid favicon retry generation");
-                return Ok(Event::RetryFavicons(generation, page_id.get()));
+                ensure!(generation.0 > 0, "Invalid favicon retry generation");
+                return Ok(Event::RetryFavicons(generation, PageId(page_id.get())));
             }
             Self::Select {
                 generation,
@@ -295,7 +296,7 @@ impl Response {
                 columns,
             } => {
                 ensure!(
-                    generation > 0 && columns.get() <= 256,
+                    generation.0 > 0 && columns.get() <= 256,
                     "Invalid switcher layout"
                 );
                 return Ok(Event::Layout {
@@ -305,7 +306,7 @@ impl Response {
             }
         };
         ensure!(
-            action.generation > 0 && action.pid > 0 && action.window_id != Some(0),
+            action.generation.0 > 0 && action.pid > 0 && action.window_id != Some(0),
             "Invalid switcher mouse target"
         );
         Ok(Event::Mouse(action))
@@ -327,7 +328,7 @@ pub struct Ui {
     reader: Option<JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
     shutdown_timeout: Duration,
-    generation: u64,
+    generation: SessionGeneration,
     presentation: Presentation,
     favicons: Arc<FaviconQueue>,
 }
@@ -369,7 +370,7 @@ impl Ui {
             reader: None,
             cancelled: Arc::new(AtomicBool::new(false)),
             shutdown_timeout,
-            generation: 0,
+            generation: SessionGeneration(0),
             presentation: Presentation::Idle,
             favicons: Arc::new(FaviconQueue::default()),
         };
@@ -508,10 +509,7 @@ impl Ui {
     fn update(&mut self, session: &Session, now: Instant) -> Result<()> {
         if self.presentation == Presentation::Idle {
             self.favicons.replace(None)?;
-            self.generation = self
-                .generation
-                .checked_add(1)
-                .context("UI generation exhausted")?;
+            self.generation = self.generation.next().context("UI generation exhausted")?;
             self.presentation = Presentation::Preparing(now + SHOW_DELAY);
             crate::input::set_overlay_open(true);
         }
@@ -557,10 +555,7 @@ impl Ui {
 
     pub fn replace_session(&mut self) -> Result<()> {
         self.favicons.replace(None)?;
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .context("UI generation exhausted")?;
+        self.generation = self.generation.next().context("UI generation exhausted")?;
         // Retire the UI snapshot without ending the held switching gesture.
         self.send(Message::Hide)
     }
@@ -582,15 +577,19 @@ impl Ui {
         self.send(Message::Notice { message })
     }
 
-    pub fn accepts(&self, generation: u64) -> bool {
+    pub fn accepts(&self, generation: SessionGeneration) -> bool {
         self.presentation != Presentation::Idle && self.generation == generation
     }
 
-    pub fn generation(&self) -> u64 {
+    pub fn generation(&self) -> SessionGeneration {
         self.generation
     }
 
-    pub fn favicons(&mut self, generation: u64, icons: Vec<crate::favicons::Icon>) -> Result<()> {
+    pub fn favicons(
+        &mut self,
+        generation: SessionGeneration,
+        icons: Vec<crate::favicons::Icon>,
+    ) -> Result<()> {
         self.favicons.replace(Some(FaviconBatch {
             generation,
             icons: icons.into(),
