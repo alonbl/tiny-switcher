@@ -266,7 +266,7 @@ impl App {
                 generation,
                 columns,
             } => {
-                if let Err(error) = self.layout(generation, columns) {
+                if let Err(error) = self.layout(generation, columns, Instant::now()) {
                     eprintln!("tiny-switcher: {error:#}");
                     self.cancel_session(Some(&format!("{error:#}")))?;
                 }
@@ -373,7 +373,7 @@ impl App {
             if self.tracker.reconcile() {
                 self.browser_icons.changed();
             }
-            self.resume_startup()?;
+            self.resume_startup(Instant::now())?;
             if was_reconciling && !self.tracker.is_reconciling() {
                 maintenance.reconciliation = Instant::now();
                 self.discover()?;

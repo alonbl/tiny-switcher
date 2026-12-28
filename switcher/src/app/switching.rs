@@ -293,8 +293,10 @@ impl App {
         &mut self,
         generation: SessionGeneration,
         columns: NonZeroUsize,
+        now: Instant,
     ) -> Result<()> {
         if self.ui.accepts(generation)
+            && !self.check_gesture_timeout(now)?
             && let Some(session) = self.switching.session.as_mut()
         {
             match session.set_columns(columns) {
@@ -379,11 +381,15 @@ impl App {
         Ok(true)
     }
 
-    pub(super) fn resume_startup(&mut self) -> Result<()> {
+    pub(super) fn resume_startup(&mut self, now: Instant) -> Result<()> {
         if let Some(startup) = &self.switching.startup
             && !self.tracker.initializing(startup.pid)
         {
-            if !self.tracker.apps.contains_key(&startup.pid) {
+            let pid = startup.pid;
+            if self.check_gesture_timeout(now)? {
+                return Ok(());
+            }
+            if !self.tracker.apps.contains_key(&pid) {
                 return self.cancel_session(None);
             }
             self.switching.startup = None;

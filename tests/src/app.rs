@@ -80,7 +80,7 @@ fn expect_layout(app: &mut App, events: &std::sync::mpsc::Receiver<Event>) {
         panic!("Swift did not prepare the new session")
     };
     assert!(app.ui.accepts(generation));
-    app.layout(generation, columns).unwrap();
+    app.layout(generation, columns, Instant::now()).unwrap();
 }
 
 fn expect_selection(app: &App, events: &std::sync::mpsc::Receiver<Event>, id: u32) {
@@ -184,7 +184,7 @@ fn release_during_initial_inventory_can_be_cancelled_before_replay() {
     assert_eq!(app.switching.pending_actions.len(), 2);
     app.action(Action::Cancel).unwrap();
     app.tracker.fixture_windows();
-    app.resume_startup().unwrap();
+    app.resume_startup(Instant::now()).unwrap();
     assert!(!app.gesture_active());
     assert!(app.switching.pending_actions.is_empty());
 }
@@ -251,7 +251,7 @@ fn release_before_first_layout_ignores_the_retired_reply() {
     else {
         panic!("missing layout")
     };
-    app.layout(generation, columns).unwrap();
+    app.layout(generation, columns, Instant::now()).unwrap();
     assert!(app.switching.session.is_none());
     assert!(!app.ui.accepts(generation));
 }
@@ -348,7 +348,8 @@ fn late_activation_failure_keeps_new_layout_and_navigation_active() {
     app.report_activation_error(previous, "Previous switch failed")
         .unwrap();
     assert!(app.ui.accepts(current));
-    app.layout(current, NonZeroUsize::new(1).unwrap()).unwrap();
+    app.layout(current, NonZeroUsize::new(1).unwrap(), Instant::now())
+        .unwrap();
     assert_eq!(app.switching.session.as_ref().unwrap().selected, 1);
 }
 
@@ -450,17 +451,21 @@ fn early_arrows_and_cycles_commit_in_order_only_after_the_current_layout_arrives
     app.action(Action::Commit).unwrap();
     app.action(Action::Commit).unwrap();
     assert!(app.ui.accepts(generation));
-    app.layout(generation.next().unwrap(), NonZeroUsize::new(3).unwrap())
-        .unwrap();
+    app.layout(
+        generation.next().unwrap(),
+        NonZeroUsize::new(3).unwrap(),
+        Instant::now(),
+    )
+    .unwrap();
     assert_eq!(app.switching.session.as_ref().unwrap().selected, 0);
     let error = app
-        .layout(generation, NonZeroUsize::new(3).unwrap())
+        .layout(generation, NonZeroUsize::new(3).unwrap(), Instant::now())
         .unwrap_err();
     // The empty tracker proves which target was dispatched without focusing real windows.
     assert!(error.to_string().contains("Selected window 8 has closed"));
     assert!(app.switching.session.is_none());
     assert!(!app.ui.accepts(generation));
-    app.layout(generation, NonZeroUsize::new(3).unwrap())
+    app.layout(generation, NonZeroUsize::new(3).unwrap(), Instant::now())
         .unwrap();
     app.action(Action::Commit).unwrap();
 }
@@ -491,11 +496,42 @@ fn cancellation_retires_arrows_waiting_for_layout() {
     app.action(Action::Navigate(Direction::Right)).unwrap();
     app.action(Action::Cancel).unwrap();
     app.drain_actions().unwrap();
-    app.layout(generation, NonZeroUsize::new(3).unwrap())
+    app.layout(generation, NonZeroUsize::new(3).unwrap(), Instant::now())
         .unwrap();
     assert!(app.switching.session.is_none());
     assert!(app.switching.pending_actions.is_empty());
     assert!(!app.ui.accepts(generation));
+}
+
+#[test]
+fn expired_layout_cannot_dispatch_a_deferred_commit_before_maintenance() {
+    let (_directory, _events, mut app) = fixture();
+    app.ui
+        .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
+        .unwrap();
+    let generation = app.ui.generation();
+    app.action(Action::Navigate(Direction::Down)).unwrap();
+    app.action(Action::Commit).unwrap();
+    app.layout(
+        generation,
+        NonZeroUsize::MIN,
+        Instant::now() + Duration::from_secs(3),
+    )
+    .unwrap();
+    assert!(!app.gesture_active());
+    assert!(!app.ui.accepts(generation));
+}
+
+#[test]
+fn expired_startup_cannot_replay_after_a_slow_final_read() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    app.tracker.fixture_initializing();
+    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.tracker.fixture_windows();
+    app.resume_startup(Instant::now() + Duration::from_secs(3))
+        .unwrap();
+    assert!(!app.gesture_active());
+    assert!(app.switching.pending_actions.is_empty());
 }
 
 #[test]
@@ -514,7 +550,7 @@ fn missing_layout_cancels_waiting_and_queued_gestures_and_retires_late_replies()
     assert!(app.switching.session.is_none());
     assert!(app.switching.pending_actions.is_empty());
     assert!(!app.ui.accepts(generation));
-    app.layout(generation, NonZeroUsize::new(3).unwrap())
+    app.layout(generation, NonZeroUsize::new(3).unwrap(), Instant::now())
         .unwrap();
     app.drain_actions().unwrap();
     app.action(Action::Commit).unwrap();
@@ -547,7 +583,7 @@ fn later_gesture_survives_a_deferred_commit_even_when_the_old_target_closed() {
         ]
     );
     let error = app
-        .layout(generation, NonZeroUsize::new(3).unwrap())
+        .layout(generation, NonZeroUsize::new(3).unwrap(), Instant::now())
         .unwrap_err();
     assert!(error.to_string().contains("Selected window 7 has closed"));
     assert!(app.switching.session.is_none());
@@ -608,7 +644,7 @@ fn later_release_is_replayed_after_the_earlier_layout_commit() {
             .collect::<Vec<_>>(),
         [Action::Cycle(Mode::AllWindows, false), Action::Commit]
     );
-    app.layout(generation, NonZeroUsize::new(1).unwrap())
+    app.layout(generation, NonZeroUsize::new(1).unwrap(), Instant::now())
         .unwrap_err();
     app.switching.session =
         Session::new(Mode::AllWindows, vec![entry(10), entry(20)], false, false);
