@@ -1,5 +1,46 @@
 use super::*;
 
+fn lookup(db: &Connection, root: &Path, raw: &str) -> Result<Option<CachedIcon>> {
+    lookup_with(db, root, raw, |icon, _| Ok(icon))
+}
+
+#[test]
+fn unusable_safari_page_files_allow_site_icons_without_losing_retries() {
+    let root =
+        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE page_url (url TEXT, uuid TEXT);
+      INSERT INTO page_url VALUES ('https://example.test/page','abc'), ('https://example.test/','def');").unwrap();
+    let dir = root.path().join("favicons");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(format!("{:X}", md5::compute(b"def"))), [2]).unwrap();
+    let path = dir.join(format!("{:X}", md5::compute(b"abc")));
+    let stop = Arc::new(AtomicBool::new(false));
+    let read = || {
+        safari_icon(
+            &db,
+            root.path(),
+            "https://example.test/page",
+            &stop,
+            Instant::now() + BATCH_TIMEOUT,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    for size in [None, Some(0), Some(MAXIMUM_ICON_BYTES + 1)] {
+        if let Some(size) = size {
+            std::fs::write(&path, vec![1; size]).unwrap();
+        }
+        let icon = read();
+        assert!(icon.site_icon && icon.retry);
+        assert_eq!(icon.data, [2]);
+    }
+    std::fs::write(path, [1]).unwrap();
+    let icon = read();
+    assert!(!icon.site_icon && !icon.retry);
+    assert_eq!(icon.data, [1]);
+}
+
 #[test]
 fn exact_page_lookup_handles_fragments_and_safari_slashes_before_site_fallback() {
     let db = Connection::open_in_memory().unwrap();

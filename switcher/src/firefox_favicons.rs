@@ -387,6 +387,7 @@ impl Cache {
                         return Ok(Some(IconData {
                             data: bytes,
                             site_icon,
+                            retry: false,
                         }));
                     }
                     Some(Raster::Invalid) => invalid = true,

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use url::Url;
 
@@ -174,10 +174,11 @@ struct CachedIcon {
 struct IconData {
     data: Vec<u8>,
     site_icon: bool,
+    retry: bool,
 }
 
 impl IconData {
-    fn encode(self, total: &mut usize) -> Result<(String, bool)> {
+    fn encode(self, total: &mut usize) -> Result<Lookup> {
         ensure!(
             !self.data.is_empty() && self.data.len() <= MAXIMUM_ICON_BYTES,
             "Favicon is empty or exceeds its image size limit"
@@ -187,12 +188,20 @@ impl IconData {
             "Favicon batch exceeds its image memory limit"
         );
         *total += self.data.len();
-        Ok((STANDARD.encode(self.data), self.site_icon))
+        Ok(Lookup::Found {
+            data: STANDARD.encode(self.data),
+            site: self.site_icon,
+            retry: self.retry,
+        })
     }
 }
 
 enum Lookup {
-    Found(String, bool),
+    Found {
+        data: String,
+        site: bool,
+        retry: bool,
+    },
     NoUrl,
     Unsupported,
     Missing,
@@ -203,6 +212,7 @@ impl Lookup {
     fn retry(&self) -> Option<RetryReason> {
         match self {
             Self::Missing => Some(RetryReason::Missing),
+            Self::Found { retry: true, .. } => Some(RetryReason::Read),
             Self::Failed(reason, _) => Some(*reason),
             _ => None,
         }
@@ -211,11 +221,15 @@ impl Lookup {
     fn present(self, window: &WindowRequest) -> Icon {
         let name = window.browser.name();
         let (data, mut status) = match self {
-            Self::Found(data, true) => (
+            Self::Found {
+                data, site: true, ..
+            } => (
                 Some(data),
                 format!("{name} cached site icon (exact page unavailable)"),
             ),
-            Self::Found(data, false) => (Some(data), format!("{name} page favicon")),
+            Self::Found {
+                data, site: false, ..
+            } => (Some(data), format!("{name} page favicon")),
             Self::NoUrl => (
                 None,
                 format!("{name} page URL not yet available; retrying through Accessibility"),
@@ -302,7 +316,7 @@ impl BatchCache {
             icon.map(|icon| icon.encode(&mut self.image_bytes))
                 .transpose()
         }) {
-            Ok(Some((data, site))) => Lookup::Found(data, site),
+            Ok(Some(found)) => found,
             Ok(None) => Lookup::Missing,
             Err(error) => Lookup::Failed(RetryReason::Read, error),
         }
@@ -316,16 +330,17 @@ fn safari_icon(
     cancelled: &Arc<AtomicBool>,
     deadline: Instant,
 ) -> Result<Option<IconData>> {
-    let icon = query(db, cancelled, query_budget(deadline)?, |db| {
-        lookup(db, root, url)
-    })?;
-    icon.map(|icon| {
-        Ok(IconData {
-            data: read_icon(&icon.path, cancelled)?,
-            site_icon: icon.site_icon,
+    let deadline = deadline.min(Instant::now() + QUERY_TIMEOUT);
+    query(db, cancelled, query_budget(deadline)?, |db| {
+        lookup_with(db, root, url, |icon, retry| {
+            query_budget(deadline)?;
+            Ok(IconData {
+                data: read_icon(&icon.path, cancelled)?,
+                site_icon: icon.site_icon,
+                retry,
+            })
         })
     })
-    .transpose()
 }
 
 fn read_icon(path: &Path, cancelled: &AtomicBool) -> Result<Vec<u8>> {
@@ -412,48 +427,56 @@ impl<'a> Candidates<'a> {
     }
 }
 
-fn lookup(db: &Connection, root: &Path, raw: &str) -> Result<Option<CachedIcon>> {
+fn lookup_with<T>(
+    db: &Connection,
+    root: &Path,
+    raw: &str,
+    mut read: impl FnMut(CachedIcon, bool) -> Result<T>,
+) -> Result<Option<T>> {
     let Some(candidates) = Candidates::new(raw)? else {
         return Ok(None);
     };
-    let mut query = db.prepare_cached("SELECT uuid FROM page_url WHERE url = ?1 LIMIT 1")?;
-    let mut uuid: Option<String> = None;
-    for page in candidates.pages {
-        uuid = query.query_row([page], |row| row.get(0)).optional()?;
-        if uuid.is_some() {
-            break;
-        }
-    }
-    let site_icon = uuid.is_none();
-    if site_icon {
-        for candidate in [&candidates.root, &candidates.origin] {
-            uuid = query.query_row([candidate], |row| row.get(0)).optional()?;
-            if uuid.is_some() {
-                break;
+    let mut failed = None;
+    let mut tried = std::collections::HashSet::new();
+    let searches = candidates
+        .pages
+        .into_iter()
+        .map(|page| (page, false, false))
+        .chain([
+            (&*candidates.root, true, false),
+            (&*candidates.origin, true, false),
+            (&*candidates.pattern, true, true),
+        ]);
+    for (value, site_icon, shared) in searches {
+        let mut statement = db.prepare_cached(if shared {
+            "SELECT uuid FROM page_url WHERE url LIKE ?1 ESCAPE '\\'
+             GROUP BY uuid ORDER BY COUNT(*) DESC, uuid LIMIT 8"
+        } else {
+            "SELECT uuid FROM page_url WHERE url = ?1 LIMIT 8"
+        })?;
+        for uuid in statement.query_map([value], |row| row.get::<_, String>(0))? {
+            let uuid = uuid?;
+            ensure!(
+                !uuid.is_empty() && uuid.len() <= 1024,
+                "Invalid Safari favicon identifier"
+            );
+            if !tried.insert(uuid.clone()) {
+                continue;
+            }
+            let name = format!("{:X}", md5::compute(uuid.as_bytes()));
+            let icon = CachedIcon {
+                path: root.join("favicons").join(name),
+                site_icon,
+            };
+            match read(icon, failed.is_some()) {
+                Ok(result) => return Ok(Some(result)),
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
             }
         }
-        if uuid.is_none() {
-            // Prefer the site's shared icon over a one-off page or unread-count icon.
-            uuid = db
-                .query_row(
-                    "SELECT uuid FROM page_url WHERE url LIKE ?1 ESCAPE '\\'
-                     GROUP BY uuid ORDER BY COUNT(*) DESC, uuid LIMIT 1",
-                    [candidates.pattern],
-                    |row| row.get(0),
-                )
-                .optional()?;
-        }
     }
-    let Some(uuid) = uuid else { return Ok(None) };
-    ensure!(
-        !uuid.is_empty() && uuid.len() <= 1024,
-        "Invalid Safari favicon identifier"
-    );
-    let name = format!("{:X}", md5::compute(uuid.as_bytes()));
-    Ok(Some(CachedIcon {
-        path: root.join("favicons").join(name),
-        site_icon,
-    }))
+    failed.map_or(Ok(None), Err)
 }
 
 fn safari_database(
