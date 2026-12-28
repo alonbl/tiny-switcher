@@ -40,6 +40,14 @@ add_custom_target(
 )
 
 add_custom_target(
+	check-all
+	DEPENDS
+		check
+		package-check
+		incremental-check
+)
+
+add_custom_target(
 	style
 	COMMAND
 		${CARGO_ENV_COMMAND}

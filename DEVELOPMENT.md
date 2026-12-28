@@ -587,7 +587,7 @@ destinations outside the build directory.
 
 ## CI signing and artifacts
 
-`.github/workflows/check.yml` runs the CMake `check` target for pull requests
+`.github/workflows/check.yml` runs the CMake `check-all` target for pull requests
 in separate Debug and Release jobs,
 using the same macOS/Xcode toolchain as the signed build and ad-hoc signing.
 It has read-only repository permissions, does not use the signing environment
@@ -777,6 +777,12 @@ a fragmented-UTF-8 Rust-to-Swift pipe/EOF test, bounded UI transport and
 readiness/shutdown fault tests, and the separate Swift
 protocol/grid/capture-scheduling test executable. It also compiles and signs
 the production app and the separate capture-test bundle.
+
+Run `cmake --build build --target check-all` for the full automated build
+checks: `check`, `package-check` (extract and verify the ZIP) and
+`incremental-check` (rebuild tracked sources in a disposable clone).
+Each target can also run independently. This does not run `capture-check`,
+install the app or request permissions.
 
 ```bash
 cmake --build build --target style

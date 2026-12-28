@@ -58,15 +58,10 @@ jobs:
           PROFILE: ${{ matrix.profile }}
         run: |
           cmake -S . -B build "-DCMAKE_BUILD_TYPE=${PROFILE}" -DSIGNING_IDENTITY=-
-          cmake --build build --target check
+          cmake --build build --target check-all
 
-      - name: Check incremental and unchanged builds
-        run: cmake --build build --target incremental-check
-
-      - name: Verify extracted package twice in the same build
-        run: |
-          cmake --build build --target package-check
-          bash .github/scripts/check-package.sh
+      - name: Repeat package verification in the same build
+        run: bash .github/scripts/check-package.sh
 
   executable-loading:
     name: macOS 15 executable loading and Swift tests
