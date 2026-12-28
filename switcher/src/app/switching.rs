@@ -12,12 +12,14 @@ use std::time::Instant;
 impl App {
     fn cycle(&mut self, mode: Mode, reverse: bool) -> Result<()> {
         if let Some(session) = self.session.as_mut().filter(|s| s.mode == mode) {
-            session.navigate(if reverse {
+            if session.navigate(if reverse {
                 Direction::Left
             } else {
                 Direction::Right
-            })?;
-            return self.ui.select(session);
+            })? {
+                self.ui.select(session)?;
+            }
+            return Ok(());
         }
         let replacing = self.session.take().is_some();
         if self.awaiting_workspace_activation {
@@ -133,7 +135,7 @@ impl App {
                 if let Some(session) = self.session.as_mut()
                     && session.navigate(direction)?
                 {
-                    self.ui.show(session)?;
+                    self.ui.select(session)?;
                 }
                 Ok(())
             }

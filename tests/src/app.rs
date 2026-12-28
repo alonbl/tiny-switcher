@@ -110,6 +110,16 @@ fn first_shortcut_prepares_and_reveals_the_previous_window_in_swift() {
 }
 
 #[test]
+fn arrow_updates_the_prepared_swift_selection_without_rebuilding() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    expect_layout(&mut app, &events);
+    app.action(Action::Navigate(Direction::Right)).unwrap();
+    expect_selection(&app, &events, 10);
+    app.action(Action::Cancel).unwrap();
+}
+
+#[test]
 fn swift_receives_replacement_snapshots_before_and_after_reveal() {
     let (_directory, events, mut app) = make_fixture(true);
     for mode in [Mode::AllWindows, Mode::AppWindows, Mode::AllWindows] {
