@@ -71,7 +71,8 @@ impl Drop for Fixture {
     }
 }
 
-fn enqueue(ui: &Ui, mut bytes: Vec<u8>) -> Result<()> {
+fn enqueue(ui: &Ui, bytes: Vec<u8>) -> Result<()> {
+    let mut bytes = Frame::Control(bytes);
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         match ui.outgoing.as_ref().unwrap().try_send(bytes) {
@@ -207,18 +208,29 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
         false,
     )
     .unwrap();
-    let next =
-        || serde_json::from_slice::<serde_json::Value>(&messages.try_recv().unwrap()).unwrap();
+    let next = || {
+        serde_json::from_slice::<serde_json::Value>(&messages.try_recv().unwrap().take().unwrap())
+            .unwrap()
+    };
     let start = Instant::now();
     ui.update(&session, start)?;
     let prepared = next();
     assert_eq!(prepared["command"], "prepare");
     session.step(false);
+    for _ in 0..101 {
+        ui.select(&session)?;
+        session.step(false);
+    }
+    session.step(false);
+    ui.notice("barrier")?;
     ui.select(&session)?;
     let selection = next();
     assert_eq!(selection["command"], "select");
     assert_eq!(selection["selected"], 1);
     assert!(selection.get("entries").is_none());
+    assert_eq!(next()["command"], "notice");
+    assert_eq!(next()["command"], "select");
+    assert!(messages.try_recv().is_err());
     let preparing = ui.presentation;
     let old_generation = ui.generation();
     ui.replace_session()?;
@@ -437,7 +449,7 @@ fn blocked_favicons_leave_control_capacity_and_yield_between_frames() {
         })
         .collect();
     for bytes in &controls {
-        sender.try_send(bytes.clone()).unwrap();
+        sender.try_send(Frame::Control(bytes.clone())).unwrap();
     }
     advance.send(()).unwrap();
     for expected in controls {

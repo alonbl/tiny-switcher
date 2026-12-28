@@ -176,20 +176,40 @@ impl FaviconQueue {
     }
 }
 
+type PendingSelection = Arc<Mutex<Option<Vec<u8>>>>;
+
+enum Frame {
+    Control(Vec<u8>),
+    Selection(PendingSelection),
+}
+
+impl Frame {
+    fn take(self) -> Result<Vec<u8>> {
+        match self {
+            Self::Control(bytes) => Ok(bytes),
+            Self::Selection(slot) => slot
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Selection queue poisoned"))?
+                .take()
+                .context("Selection already sent"),
+        }
+    }
+}
+
 fn write_messages(
     writer: &mut impl Write,
-    messages: Receiver<Vec<u8>>,
+    messages: Receiver<Frame>,
     favicons: &FaviconQueue,
     cancelled: &AtomicBool,
 ) -> Result<()> {
     while !cancelled.load(Ordering::Relaxed) {
         let bytes = match messages.try_recv() {
-            Ok(bytes) => bytes,
+            Ok(frame) => frame.take()?,
             Err(TryRecvError::Disconnected) => break,
             Err(TryRecvError::Empty) => match favicons.next_frame()? {
                 Some(bytes) => bytes,
                 None => match messages.recv_timeout(POLL_INTERVAL) {
-                    Ok(bytes) => bytes,
+                    Ok(frame) => frame.take()?,
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => break,
                 },
@@ -297,7 +317,8 @@ enum Presentation {
 
 pub struct Ui {
     child: Child,
-    outgoing: Option<SyncSender<Vec<u8>>>,
+    outgoing: Option<SyncSender<Frame>>,
+    pending_selection: Option<PendingSelection>,
     writer: Option<JoinHandle<()>>,
     reader: Option<JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
@@ -339,6 +360,7 @@ impl Ui {
         let mut ui = Self {
             child,
             outgoing: None,
+            pending_selection: None,
             writer: None,
             reader: None,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -351,7 +373,7 @@ impl Ui {
         let stdout = ui.child.stdout.take().context("UI stdout pipe missing")?;
         nonblocking(&stdin)?;
         nonblocking(&stdout)?;
-        let (outgoing, messages) = sync_channel::<Vec<u8>>(16);
+        let (outgoing, messages) = sync_channel(16);
         let cancelled = Arc::clone(&ui.cancelled);
         let favicons = Arc::clone(&ui.favicons);
         let writer_sender = sender.clone();
@@ -437,12 +459,31 @@ impl Ui {
         if let Some(status) = self.child.try_wait()? {
             bail!("UI exited: {status}");
         }
+        let selection = matches!(message, Message::Select { .. });
         let bytes = encode(message)?;
-        self.outgoing
-            .as_ref()
-            .context("UI channel closed")?
-            .try_send(bytes)
-            .context("UI queue is full or closed")?;
+        let sender = self.outgoing.as_ref().context("UI channel closed")?;
+        // Only consecutive selections may share a slot. A control frame is a barrier.
+        if selection {
+            if let Some(slot) = &self.pending_selection {
+                let mut pending = slot
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Selection queue poisoned"))?;
+                if pending.is_some() {
+                    *pending = Some(bytes);
+                    return Ok(());
+                }
+            }
+            let slot = Arc::new(Mutex::new(Some(bytes)));
+            sender
+                .try_send(Frame::Selection(slot.clone()))
+                .context("UI queue is full or closed")?;
+            self.pending_selection = Some(slot);
+        } else {
+            self.pending_selection = None;
+            sender
+                .try_send(Frame::Control(bytes))
+                .context("UI queue is full or closed")?;
+        }
         Ok(())
     }
 
