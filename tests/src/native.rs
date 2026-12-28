@@ -54,6 +54,10 @@ impl Tracker {
         self.queue_app(pid, EnumerationReason::Periodic);
     }
 
+    pub(crate) fn fixture_close_window(&mut self, key: WindowKey) {
+        self.refresh_changed_window(key, Change::State, Instant::now(), Ok(None));
+    }
+
     pub(crate) fn fixture_windows(&mut self) {
         let mut app = tracked_app();
         self.cancel_app_tasks(&HashSet::from([app.info.pid]));

@@ -200,6 +200,10 @@ impl Tracker {
         })
     }
 
+    pub fn closed_windows(&self) -> &HashSet<WindowKey> {
+        &self.closed_windows
+    }
+
     pub fn live_windows(&self) -> HashSet<WindowKey> {
         self.inventory
             .live

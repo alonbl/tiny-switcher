@@ -234,15 +234,39 @@ fn commit_reconciles_a_departed_app_before_the_overlay_refresh_deadline() {
     }
 }
 
+struct Controls;
+impl hotkeys::GestureControl for Controls {
+    fn cancel(&mut self) {
+        panic!("unexpected cancellation")
+    }
+    fn finish_input(&mut self, _: Input) {}
+}
+
+#[test]
+fn confirmed_closure_requires_fresh_focus_before_the_next_shortcut() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let key = app.history.pending_focus().unwrap();
+    app.tracker.fixture_close_window(key);
+    let now = Instant::now();
+    let mut maintenance = Maintenance {
+        reconciliation: now,
+        last_permissions: None,
+    };
+    app.finish_batch(EventBatch::default(), &mut Controls, &mut maintenance, now)
+        .unwrap();
+    assert_eq!(app.history.current_focus(), Some((key.pid, None)));
+    assert_eq!(app.history.window_rank(key.pid, key.id), 0);
+    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, key.pid);
+    let input = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.cycle_for_frontmost(Mode::AppWindows, false, input, Some(key.pid))
+        .unwrap();
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, key.pid);
+    assert!(!app.tracker.enumerating(key.pid));
+}
+
 #[test]
 fn shortcut_before_initial_inventory_reaches_swift_after_the_first_batch() {
-    struct Controls;
-    impl hotkeys::GestureControl for Controls {
-        fn cancel(&mut self) {
-            panic!("unexpected cancellation")
-        }
-        fn finish_input(&mut self, _: Input) {}
-    }
     for mode in [Mode::AppWindows, Mode::AllWindows] {
         let (_directory, events, mut app) = make_fixture(true);
         app.tracker.fixture_initializing();

@@ -174,6 +174,16 @@ impl History {
         }
     }
 
+    pub fn forget_window(&mut self, key: WindowKey) {
+        self.windows.remove(&key);
+        if self.pending_focus() == Some(key) {
+            self.cancel_focus();
+        }
+        if self.current_window(key.pid) == Some(key.id) {
+            self.current = Some((key.pid, None));
+        }
+    }
+
     pub fn prune_windows(&mut self, live: &HashSet<WindowKey>) {
         self.windows.retain(|key, _| live.contains(key));
         if let Some((pid, Some(id))) = self.current
