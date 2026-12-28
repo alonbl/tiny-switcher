@@ -697,16 +697,11 @@ impl Ui {
         // A child (or an inherited pipe in its descendant) can keep either pipe
         // blocked indefinitely. Cancel nonblocking I/O before joining, even on error.
         self.cancelled.store(true, Ordering::Relaxed);
-        let mut transport = Ok(());
-        for thread in [&mut self.writer, &mut self.reader]
-            .into_iter()
-            .filter_map(Option::take)
-        {
-            let result = thread
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("UI transport thread panicked")));
-            transport = transport.and(result);
-        }
+        let transport = join_transport(
+            [self.writer.take(), self.reader.take()]
+                .into_iter()
+                .flatten(),
+        );
         let status = if let Some(status) = exited? {
             status
         } else if let Some(status) = self.child.try_wait()? {
@@ -732,6 +727,19 @@ impl Ui {
         }
         transport
     }
+}
+
+fn join_transport(threads: impl IntoIterator<Item = JoinHandle<Result<()>>>) -> Result<()> {
+    let mut failures = Vec::new();
+    for thread in threads {
+        match thread.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => failures.push(format!("{error:#}")),
+            Err(_) => failures.push("UI transport thread panicked".into()),
+        }
+    }
+    ensure!(failures.is_empty(), "{}", failures.join("; "));
+    Ok(())
 }
 
 impl Drop for Ui {

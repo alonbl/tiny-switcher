@@ -206,6 +206,20 @@ fn unexpected_ui_exit_reports_closure_and_status() {
 }
 
 #[test]
+fn shutdown_preserves_both_transport_failures() {
+    let error = join_transport([
+        std::thread::spawn(|| Err(anyhow::anyhow!("broken pipe").context("writer"))),
+        std::thread::spawn(|| Err(anyhow::anyhow!("bad frame").context("reader"))),
+    ])
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("writer: broken pipe") && error.contains("reader: bad frame"),
+        "{error}"
+    );
+}
+
+#[test]
 fn protocol_failure_and_child_exit_are_both_reported() -> Result<()> {
     let mut fixture = Fixture::new();
     fixture.start(
