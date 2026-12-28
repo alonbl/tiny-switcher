@@ -103,10 +103,15 @@ impl Switching {
             return;
         }
         self.session = None;
+        // A trailing autorepeat can belong to an earlier physical press.
         if self.startup.take().is_some()
-            && let Some(last) = self.pending_actions.back()
+            && let Some(latest) = self
+                .pending_actions
+                .iter()
+                .map(|input| input.sequence)
+                .max()
         {
-            input::cancel_through(last.sequence);
+            input::cancel_through(latest);
         }
         self.pending_actions.clear();
         if failed {
