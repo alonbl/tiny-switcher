@@ -105,6 +105,14 @@ pub struct WindowRequest {
     pub url_pending: bool,
 }
 
+impl WindowRequest {
+    fn cache_url(&self) -> Option<&str> {
+        self.url.as_deref().filter(|url| {
+            (url.starts_with("https://") || url.starts_with("http://")) && Url::parse(url).is_ok()
+        })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub generation: u64,
@@ -254,7 +262,7 @@ fn load(
         || request
             .windows
             .iter()
-            .any(|window| window.browser == Browser::Safari);
+            .any(|window| window.browser == Browser::Safari && window.cache_url().is_some());
     let database = needs_safari.then(|| -> Result<Connection> {
         let db =
             Connection::open_with_flags(root.join("favicons.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -268,7 +276,7 @@ fn load(
     let firefox_ready = if request
         .windows
         .iter()
-        .any(|window| window.browser == Browser::Firefox && window.url.is_some())
+        .any(|window| window.browser == Browser::Firefox && window.cache_url().is_some())
     {
         firefox.refresh(cancelled)
     } else {
@@ -301,7 +309,7 @@ fn load(
         if stopping(cancelled) {
             return None;
         }
-        let found = match (url, browser) {
+        let found = match (window.cache_url(), browser) {
             (None, _) => Ok(None),
             (Some(url), Browser::Safari) => match database.as_ref() {
                 Some(Ok(db)) => query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, root, url))
@@ -336,9 +344,6 @@ fn load(
             }).transpose()
         });
         let name = browser.name();
-        if url.is_some() && !matches!(found, Ok(Some(_))) {
-            retry.insert(*key);
-        }
         let (data, mut status) = if url.is_none() {
             (
                 None,
@@ -358,7 +363,10 @@ fn load(
                     None,
                     format!("No cached favicon for this {name} page or site"),
                 ),
-                Err(error) => (None, format!("{name} favicon unavailable: {error:#}")),
+                Err(error) => {
+                    retry.insert(*key);
+                    (None, format!("{name} favicon unavailable: {error:#}"))
+                }
             }
         };
         if *url_pending && url.is_some() {

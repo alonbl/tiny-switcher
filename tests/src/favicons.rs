@@ -207,7 +207,7 @@ fn diagnostics_report_transitions_and_prune_retired_windows() {
 }
 
 #[test]
-fn safari_cache_misses_and_errors_retry_without_changing_page_identity() {
+fn safari_retries_read_errors_but_not_cache_misses() {
     let root =
         tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
     let mut firefox = firefox::Cache::new(root.path().to_owned());
@@ -243,7 +243,7 @@ fn safari_cache_misses_and_errors_retry_without_changing_page_identity() {
     db.execute_batch("CREATE TABLE page_url (url TEXT, uuid TEXT);")
         .unwrap();
     let missing = read();
-    assert!(missing.retry.contains(&request.windows[0].key));
+    assert!(missing.retry.is_empty());
     assert!(missing.icons[0].status.contains("No cached favicon"));
     db.execute_batch("INSERT INTO page_url VALUES ('https://example.test/page', 'abc');")
         .unwrap();
@@ -272,6 +272,50 @@ fn safari_cache_misses_and_errors_retry_without_changing_page_identity() {
     for result in [incompatible, missing, missing_file, recovered] {
         assert_eq!(result.icons[0].page_id, unavailable.icons[0].page_id);
     }
+}
+
+#[test]
+fn missing_and_unsupported_urls_do_not_retry_unavailable_caches() {
+    let root =
+        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let windows = [
+        None,
+        Some("about:blank"),
+        Some("file:///local"),
+        Some("https://"),
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|(url, id)| WindowRequest {
+        key: WindowKey { pid: 1, id },
+        browser: if id % 2 == 0 {
+            Browser::Safari
+        } else {
+            Browser::Firefox
+        },
+        page_id: None,
+        url: url.map(String::from),
+        url_pending: false,
+    })
+    .collect();
+    let result = load(
+        Request {
+            generation: 1,
+            windows,
+        },
+        root.path(),
+        &mut firefox::Cache::new(root.path().to_owned()),
+        &Arc::new(AtomicBool::new(false)),
+        &mut Diagnostics::default(),
+    )
+    .unwrap();
+    assert!(result.retry.is_empty());
+    assert!(result.icons[0].status.contains("Accessibility"));
+    assert!(
+        result.icons[1..]
+            .iter()
+            .all(|icon| icon.status.contains("No cached favicon"))
+    );
 }
 
 #[test]

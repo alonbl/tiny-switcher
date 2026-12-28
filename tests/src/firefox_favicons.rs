@@ -222,7 +222,7 @@ fn safari_fixture(root: &Path, data: &[u8]) {
 }
 
 #[test]
-fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
+fn mixed_browser_batches_retry_only_firefox_read_errors_not_misses() {
     use super::super::{Browser, Diagnostics, Request, WindowRequest, load};
     use crate::model::WindowKey;
     let (root, db) = fixture();
@@ -278,12 +278,25 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
         &mut diagnostics,
     )
     .unwrap();
-    assert_eq!(
-        missing.retry,
-        std::collections::HashSet::from([request.windows[1].key])
-    );
+    assert!(missing.retry.is_empty());
     assert!(missing.icons[1].data.is_none());
     assert_eq!(missing.icons[0].data.as_deref(), Some("BwgJ"));
+    let registry = root.path().join("profiles.ini");
+    let profiles = fs::read(&registry).unwrap();
+    fs::remove_file(&registry).unwrap();
+    let unavailable = load(
+        request.clone(),
+        root.path(),
+        &mut cache,
+        &stop,
+        &mut diagnostics,
+    )
+    .unwrap();
+    assert_eq!(
+        unavailable.retry,
+        std::collections::HashSet::from([request.windows[1].key])
+    );
+    fs::write(registry, profiles).unwrap();
     db.execute(
         "INSERT INTO moz_icons (id, width, data) VALUES (1, 32, x'040506')",
         [],
