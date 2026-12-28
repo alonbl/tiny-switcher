@@ -29,6 +29,13 @@ const BUILD: &str = env!(
 use tiny_switcher_common::{STOP, install_signal_handlers, state_lock};
 static EVENTS: OnceLock<SyncSender<Event>> = OnceLock::new();
 const EVENT_BATCH: usize = 256;
+const EVENT_CAPACITY: usize = 1024;
+const DISCOVERY_PAUSE: Duration = Duration::from_millis(50);
+const PERMISSION_POLL: Duration = Duration::from_millis(100);
+const TAP_RETRY: Duration = Duration::from_secs(2);
+const EVENT_POLL: Duration = Duration::from_millis(20);
+const OVERLAY_REFRESH: Duration = Duration::from_millis(500);
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(2);
 
 fn running_batch(events: impl Iterator<Item = Event>) -> Option<Vec<Event>> {
     events
@@ -173,7 +180,7 @@ impl App {
     fn discovery_finished(&mut self, more: bool) {
         let restart = matches!(self.scan, DiscoveryState::Retiring);
         let retry_at = (!self.awaiting_workspace_activation && (more || restart))
-            .then(|| Instant::now() + Duration::from_millis(50));
+            .then(|| Instant::now() + DISCOVERY_PAUSE);
         self.scan = DiscoveryState::Ready { restart, retry_at };
     }
 
@@ -208,7 +215,7 @@ pub fn run() -> Result<()> {
     let _lock = state_lock("instance.lock")
         .context("tiny-switcher is already running or its instance lock is unavailable")?;
     install_signal_handlers()?;
-    let (sender, receiver) = sync_channel(1024);
+    let (sender, receiver) = sync_channel(EVENT_CAPACITY);
     EVENTS
         .set(sender.clone())
         .map_err(|_| anyhow::anyhow!("Event channel already initialized"))?;
@@ -235,7 +242,7 @@ pub fn run() -> Result<()> {
     let mut last_permissions = None;
     let mut retry_tap_at = Instant::now();
     let tap = loop {
-        workspace.pump_events(Duration::from_millis(100))?;
+        workspace.pump_events(PERMISSION_POLL)?;
         if STOP.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -256,7 +263,7 @@ pub fn run() -> Result<()> {
                 break tap;
             }
             eprintln!("tiny-switcher: macOS refused to create the hotkey event tap; retrying");
-            retry_tap_at = Instant::now() + Duration::from_secs(2);
+            retry_tap_at = Instant::now() + TAP_RETRY;
         }
         if changed || attempt_tap {
             app.ui.permissions(permissions, permissions.accessibility)?;
@@ -293,7 +300,7 @@ pub fn run() -> Result<()> {
         let mut reconciliation = Instant::now();
         while !STOP.load(Ordering::Relaxed) {
             objc::rc::autoreleasepool(|| -> Result<()> {
-                workspace.pump_events(Duration::from_millis(20))?;
+                workspace.pump_events(EVENT_POLL)?;
                 hotkeys.poll(app.session.is_some())?;
                 if STOP.load(Ordering::Relaxed) {
                     return Ok(());
@@ -448,7 +455,7 @@ pub fn run() -> Result<()> {
                     }
                     if was_reconciling && !app.tracker.is_reconciling() {
                         reconciliation = Instant::now();
-                        app.overlay_refresh = Instant::now() + Duration::from_millis(500);
+                        app.overlay_refresh = Instant::now() + OVERLAY_REFRESH;
                         app.discover()?;
                     }
                     for pid in refresh {
@@ -481,9 +488,7 @@ pub fn run() -> Result<()> {
                     Instant::now(),
                 )?;
                 // Reconcile application lifecycle only, not a substitute for focus notifications.
-                if !app.tracker.is_reconciling()
-                    && reconciliation.elapsed() >= Duration::from_secs(2)
-                {
+                if !app.tracker.is_reconciling() && reconciliation.elapsed() >= RECONCILE_INTERVAL {
                     let permissions = native::Permissions::read();
                     if last_permissions != Some(permissions) {
                         app.ui.permissions(permissions, false)?;

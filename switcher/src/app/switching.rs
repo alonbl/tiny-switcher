@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use std::num::NonZeroUsize;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl App {
     fn cycle(&mut self, mode: Mode, reverse: bool) -> Result<()> {
@@ -291,7 +291,7 @@ impl App {
             self.browser_icons.changed();
             self.ui.show(session)?;
         }
-        self.overlay_refresh = Instant::now() + Duration::from_millis(500);
+        self.overlay_refresh = Instant::now() + super::OVERLAY_REFRESH;
         Ok(())
     }
 }
