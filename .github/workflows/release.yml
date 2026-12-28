@@ -39,10 +39,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          if [[ ! "${GITHUB_REF_NAME}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-[0-9]+$ ]]; then
-            echo "::error::Release tags must use vVERSION-BUILD, for example v0.1.0-2."
-            exit 1
-          fi
+          ruby .github/scripts/release-tag.rb "$GITHUB_REF_NAME"
           source_sha="$(git rev-parse HEAD)"
           ruby .github/scripts/select-artifact.rb "$source_sha" >> "$GITHUB_OUTPUT"
 
@@ -57,23 +54,8 @@ jobs:
       - name: Prepare Homebrew cask
         id: release
         run: |
-          version_and_build="${GITHUB_REF_NAME#v}"
-          version="${version_and_build%-*}"
-          build="${version_and_build##*-}"
-          archive="tiny-switcher-${version}-${build}-arm64.zip"
-          archives=(release/*.zip)
-          if [[ "${#archives[@]}" != 1 || "${archives[0]}" != "release/${archive}" || ! -s "release/${archive}" ]]; then
-            echo "::error::The signed artifact must contain exactly one ZIP matching the release tag: ${archive}."
-            exit 1
-          fi
-          checksum="$(shasum -a 256 "release/${archive}" | cut -d ' ' -f1)"
-          VERSION="${version}" BUILD="${build}" SHA256="${checksum}" ruby -e '
-            template = File.read("Casks/tiny-switcher.rb.in")
-            cask = template.gsub(/@(VERSION|BUILD|SHA256)@/) { ENV.fetch(Regexp.last_match(1)) }
-            File.write("release/tiny-switcher.rb", cask)
-          '
+          ruby .github/scripts/prepare-cask.rb "$GITHUB_REF_NAME" release >> "$GITHUB_OUTPUT"
           ruby -c release/tiny-switcher.rb
-          printf 'archive=%s\n' "${archive}" >> "${GITHUB_OUTPUT}"
 
       - name: Save generated cask for recovery
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

@@ -20,6 +20,8 @@ jobs:
           persist-credentials: false
       - name: Test release ordering
         run: ruby .github/scripts/check-release-test.rb
+      - name: Test release archive validation and cask generation
+        run: ruby .github/scripts/prepare-cask-test.rb
       - name: Test signed build and artifact selection
         run: ruby .github/scripts/select-artifact-test.rb
       - name: Test incremental source isolation

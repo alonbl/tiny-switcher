@@ -1,10 +1,8 @@
 require "json"
+require_relative "release-tag"
 
 def version_key(tag)
-  match = tag.is_a?(String) && /\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-(\d+)\z/.match(tag)
-  abort "::error::Cannot compare release tag #{tag.inspect}" unless match
-
-  match.captures.map { |part| Integer(part, 10) }
+  release_parts(tag).map { |part| Integer(part, 10) }
 end
 
 candidate = ENV.fetch("RELEASE_TAG")

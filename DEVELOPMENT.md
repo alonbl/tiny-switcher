@@ -595,8 +595,10 @@ or its credentials, and does not publish artifacts. New commits cancel an
 older check run for the same PR. These checks do not exercise live permission
 grants or replace interactive acceptance.
 
-PR checks run ShellCheck and actionlint and exercise release ordering and signed
-artifact selection with Ruby fixtures. In both profiles, `incremental-check`
+PR checks run ShellCheck and actionlint and exercise release ordering, signed
+artifact selection, ZIP validation and cask generation with Ruby fixtures.
+Run `ruby .github/scripts/prepare-cask-test.rb` to test release preparation
+without publishing. In both profiles, `incremental-check`
 applies staged and unstaged tracked changes to a disposable clone of HEAD
 (untracked files are excluded), injects markers at the unique
 `// tiny-switcher: incremental-check` comment inside each Rust core and Swift UI
