@@ -25,8 +25,16 @@ find . -mindepth 1 -print | sed 's|^\./||' | sort | diff -u ../expected-package.
 [[ -z "$(find . -type l -print)" ]]
 diff -r "../out/$bundle" "$bundle"
 codesign --verify --deep --strict "$bundle"
+minimum=$(plutil -extract LSMinimumSystemVersion raw "$contents/Info.plist")
+[[ "$minimum" == 14.0 ]]
 for name in "${executables[@]}"; do
   binary="$contents/MacOS/$name"
   [[ -x "$binary" ]]
   codesign --verify --strict "$binary"
+  arch=$(xcrun lipo -archs "$binary")
+  deployment=$(xcrun vtool -show-build "$binary" | awk '$1 == "platform" || $1 == "minos" {print $2}')
+  if [[ "$arch" != arm64 || "$deployment" != "MACOS"$'\n'"$minimum" ]]; then
+    echo "::error::$name must target arm64 macOS $minimum; found $arch $deployment"
+    exit 1
+  fi
 done
