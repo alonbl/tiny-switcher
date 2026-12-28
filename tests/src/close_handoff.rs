@@ -44,13 +44,39 @@ fn delayed_command_w_uses_the_original_press_for_polling_and_expiry() {
         pending.stage,
         CloseStage::WaitingForClose { next_check } if next_check <= delivered
     ));
-    app.check_closed_window(deadline).unwrap();
+    app.check_closed_window(deadline, || false).unwrap();
     assert!(app.pending_close.is_none());
     app.watch_close(Some(pid), pressed, deadline, || {
         panic!("expired input queried focus")
     })
     .unwrap();
     assert!(app.pending_close.is_none());
+}
+
+#[test]
+fn ready_handoff_waits_for_queued_interaction_without_extending_its_deadline() {
+    let (_directory, _events, mut app) = super::super::tests::fixture();
+    app.action(Action::Cancel).unwrap();
+    app.tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    app.history.observe(pid, Some(10));
+    let now = Instant::now();
+    for expire in [false, true] {
+        app.watch_close(Some(pid), now, now, || Ok(Some(pid)))
+            .unwrap();
+        let pending = app.pending_close.as_mut().unwrap();
+        pending.stage = CloseStage::Ready;
+        let deadline = pending.deadline;
+        app.check_closed_window(now, || true).unwrap();
+        assert_eq!(app.pending_close.as_ref().unwrap().deadline, deadline);
+        if expire {
+            app.check_closed_window(deadline, || true).unwrap();
+        } else {
+            app.user_interaction(|| panic!("no pending focus")).unwrap();
+        }
+        assert!(app.pending_close.is_none());
+        assert!(app.history.pending_focus().is_none());
+    }
 }
 
 #[test]
@@ -76,12 +102,12 @@ fn late_enumeration_cannot_resume_an_expired_or_cancelled_handoff() {
         if cancel {
             app.action(Action::Cancel).unwrap();
         } else {
-            app.check_closed_window(deadline).unwrap();
+            app.check_closed_window(deadline, || false).unwrap();
         }
         assert!(app.pending_close.is_none());
         assert!(app.tracker.enumerating(pid));
         app.tracker.fixture_windows();
-        app.check_closed_window(deadline).unwrap();
+        app.check_closed_window(deadline, || false).unwrap();
         assert!(app.history.pending_focus().is_none());
     }
 }

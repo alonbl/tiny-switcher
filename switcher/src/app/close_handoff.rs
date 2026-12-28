@@ -63,7 +63,11 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn check_closed_window(&mut self, now: Instant) -> Result<()> {
+    pub(super) fn check_closed_window(
+        &mut self,
+        now: Instant,
+        events_waiting: impl FnOnce() -> bool,
+    ) -> Result<()> {
         let Some(pending) = self.pending_close.as_mut() else {
             return Ok(());
         };
@@ -77,6 +81,10 @@ impl App {
             return Ok(());
         }
         if matches!(pending.stage, CloseStage::WaitingForClose { next_check } if now < next_check) {
+            return Ok(());
+        }
+        // A click or key press beyond the batch boundary can still cancel this handoff.
+        if matches!(pending.stage, CloseStage::Ready) && events_waiting() {
             return Ok(());
         }
         let pid = pending.window.key.pid;

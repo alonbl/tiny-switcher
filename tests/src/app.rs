@@ -336,7 +336,8 @@ fn shortcut_before_initial_inventory_reaches_swift_after_the_first_batch() {
         app.finish_batch(batch, &mut Controls, &mut maintenance, now)
             .unwrap();
         expect_layout(&mut app, &events);
-        app.maintain(&mut maintenance, now, || true).unwrap();
+        app.maintain(&mut maintenance, now, || true, || false)
+            .unwrap();
         expect_selection(&app, &events, 20);
         app.action(Action::Cancel).unwrap();
     }

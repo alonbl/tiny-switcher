@@ -317,7 +317,8 @@ samples the foreground PID on Cmd-W using the legacy Process Manager calls
 or a mismatch with the foreground app at delivery skips the handoff. Cmd-W
 prioritizes the source PID and waits for a fresh queued enumeration before
 checking WindowServer inventory. Timeout or user interaction cancels the
-handoff without abandoning the tracker's work.
+handoff without abandoning the tracker's work. A ready handoff waits for
+queued events to drain without extending the original two-second deadline.
 Cmd-W monitoring is discarded during an active or deferred switch. The key
 already went to its original app, so replaying it could monitor the wrong PID.
 Partial lists do not delete cached windows; AX liveness distinguishes

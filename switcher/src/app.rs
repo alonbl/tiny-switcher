@@ -413,11 +413,12 @@ impl App {
         maintenance: &mut Maintenance,
         now: Instant,
         command_down: impl FnOnce() -> bool,
+        events_waiting: impl FnOnce() -> bool,
     ) -> Result<()> {
         if self.stopping() {
             return Ok(());
         }
-        if let Err(error) = self.check_closed_window(now) {
+        if let Err(error) = self.check_closed_window(now, events_waiting) {
             self.pending_close = None;
             eprintln!("tiny-switcher: close handoff: {error:#}");
             self.ui.error(&format!(
@@ -545,6 +546,7 @@ pub fn run() -> Result<()> {
             reconciliation: Instant::now(),
             last_permissions,
         };
+        let mut deferred = None;
         while !app.stopping() {
             objc::rc::autoreleasepool(|| -> Result<()> {
                 workspace.pump_events(EVENT_POLL)?;
@@ -553,7 +555,8 @@ pub fn run() -> Result<()> {
                 }
                 hotkeys.poll(app.switching.active())?;
                 let mut batch = EventBatch::default();
-                for event in receiver.try_iter().take(EVENT_BATCH) {
+                let events = deferred.take().into_iter().chain(receiver.try_iter());
+                for event in events.take(EVENT_BATCH) {
                     if app.stopping()
                         || !app.handle_event(event, &mut batch, &mut hotkeys, &mut maintenance)?
                         || app.stopping()
@@ -564,7 +567,15 @@ pub fn run() -> Result<()> {
                 }
                 if !app.stopping() {
                     app.finish_batch(batch, &mut hotkeys, &mut maintenance, Instant::now())?;
-                    app.maintain(&mut maintenance, Instant::now(), hotkeys::command_down)?;
+                    app.maintain(
+                        &mut maintenance,
+                        Instant::now(),
+                        hotkeys::command_down,
+                        || {
+                            deferred = receiver.try_recv().ok();
+                            deferred.is_some()
+                        },
+                    )?;
                 }
                 Ok(())
             })?;
