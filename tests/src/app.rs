@@ -51,6 +51,16 @@ fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
 }
 
 #[test]
+fn unreadable_front_window_preserves_app_focus_until_ax_recovers() {
+    let (_directory, _events, mut app) = fixture();
+    app.history.observe(17, Some(9));
+    app.observe_frontmost(42, Err(anyhow::anyhow!("AX timeout")));
+    assert_eq!(app.history.current_focus(), Some((42, None)));
+    app.observe_frontmost(42, Ok(Some(10)));
+    assert_eq!(app.history.current_window(42), Some(10));
+}
+
+#[test]
 fn late_activation_failure_keeps_new_layout_and_navigation_active() {
     let (_directory, _events, mut app) = fixture();
     app.ui.show(app.session.as_ref().unwrap()).unwrap();

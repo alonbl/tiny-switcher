@@ -90,6 +90,14 @@ struct PendingClose {
 }
 
 impl App {
+    fn observe_frontmost(&mut self, pid: i32, focused: Result<Option<u32>>) {
+        let id = focused.unwrap_or_else(|error| {
+            eprintln!("tiny-switcher: focused window for PID {pid}: {error:#}");
+            None
+        });
+        self.history.observe_activation(pid, id);
+    }
+
     fn synchronize(&mut self) -> Result<()> {
         if self.awaiting_workspace_activation {
             return Ok(());
@@ -165,18 +173,14 @@ impl App {
                 .map_or((None, None), |(pid, window)| (Some(pid), window))
         } else {
             let front = native::frontmost()?;
-            let focused = match front {
-                Some(pid) => match self.history.current_window(pid) {
-                    Some(id) => Some(id),
-                    None => native::focused(pid)?,
-                },
-                None => None,
-            };
+            if let Some(pid) = front
+                && self.history.current_window(pid).is_none()
+            {
+                self.observe_frontmost(pid, native::focused(pid));
+            }
+            let focused = front.and_then(|pid| self.history.current_window(pid));
             (front, focused)
         };
-        if let Some(pid) = front {
-            self.history.observe_activation(pid, focused);
-        }
         let mut entries = self.entries(mode, front);
         self.history
             .order(&mut entries, front.map(|pid| (pid, focused)));
@@ -700,7 +704,7 @@ pub fn run() -> Result<()> {
         objc::rc::autoreleasepool(|| -> Result<()> {
             app.synchronize()?;
             if let Some(pid) = native::frontmost()? {
-                app.history.observe(pid, native::focused(pid)?);
+                app.observe_frontmost(pid, native::focused(pid));
             }
             Ok(())
         })?;
