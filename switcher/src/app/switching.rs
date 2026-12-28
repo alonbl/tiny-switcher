@@ -303,13 +303,14 @@ impl App {
             }
             Action::Cancel => self.cancel_session(None),
             Action::Commit | Action::Confirm => {
-                if self
-                    .switching
-                    .session
-                    .as_mut()
-                    .is_some_and(Session::defer_commit)
-                {
-                    return Ok(());
+                if let Some(session) = self.switching.session.as_mut() {
+                    if session.defer_commit() {
+                        return Ok(());
+                    }
+                    // Return confirms the displayed highlight, not a fallback created below.
+                    if action == Action::Confirm {
+                        session.select(session.selected);
+                    }
                 }
                 // Only repainting is throttled; commit against the latest cached inventory.
                 self.refresh_session();

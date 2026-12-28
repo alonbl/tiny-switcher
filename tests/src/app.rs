@@ -154,6 +154,33 @@ fn unchanged_inventory_skips_refresh_until_a_tracked_app_exits() {
 }
 
 #[test]
+fn return_but_not_release_confirms_a_highlighted_app_after_the_last_window_closes() {
+    for action in [Action::Commit, Action::Confirm] {
+        let (_directory, _events, mut app) = fixture();
+        let session = app.switching.session.as_mut().unwrap();
+        // An impossible PID makes reopen observable without launching an application.
+        session.refresh(vec![Entry {
+            pid: i32::MAX,
+            window_id: None,
+            closed: true,
+            ..entry(20)
+        }]);
+        assert!(session.commit_target().is_none());
+        app.ui.begin_session(session, Instant::now()).unwrap();
+        let result = app.action(action);
+        if action == Action::Confirm {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("Application {} has exited", i32::MAX)
+            );
+        } else {
+            result.unwrap();
+        }
+        assert!(app.switching.session.is_none());
+    }
+}
+
+#[test]
 fn commit_reconciles_a_departed_app_before_the_overlay_refresh_deadline() {
     for action in [Action::Commit, Action::Confirm] {
         let (_directory, _events, mut app) = fixture();

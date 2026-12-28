@@ -46,6 +46,7 @@ architecture, signing, and release maintenance are documented in
   switcher and activate the selected remaining window; Escape cancels.
   If the selected window disappears and only app tiles remain, release
   dismisses the switcher without reopening an app unless you select one.
+  Press Return to explicitly confirm the highlighted tile.
   Tiles update only when macOS confirms the change.
   Save prompts and refused closes do not remove tiles or force-quit apps.
 
