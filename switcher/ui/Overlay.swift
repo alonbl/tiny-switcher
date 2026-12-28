@@ -270,13 +270,41 @@ final class OverlayController: NSObject {
       previousSelection != nil
       && scroll.documentVisibleRect.intersects(cards[selectedIndex].frame)
     layoutPanel(frame)
-    let revealSelection =
-      newSession || previousSelection == nil
-      || (selectionWasVisible && (gridSize != scroll.contentSize || selectedIndex != selected)
-        && entries.indices.contains(selected) && entries[selected].identity == previousSelection)
-      || (entries.indices.contains(selected)
-        && entries[selected].identity != previousSelection
-        && entries.contains { $0.identity == previousSelection })
+    let revealSelection = shouldRevealSelection(
+      entries, selected: selected, previous: previousSelection, wasVisible: selectionWasVisible,
+      newSession: newSession)
+    reconcileCards(entries, newSession: newSession)
+    self.mode = mode
+    selectedIndex = selected
+    layoutGrid()
+    guard !entries.isEmpty else {
+      panelMessage.stringValue = "No remaining windows. Press Escape to close the switcher."
+      panelMessage.toolTip = panelMessage.stringValue
+      panelMessage.isHidden = false
+      return
+    }
+    let selectedFrame = cards[selected].frame
+    let movedOffscreen =
+      selectionWasVisible && !scroll.documentVisibleRect.intersects(selectedFrame)
+    if revealSelection || movedOffscreen {
+      rows.scrollToVisible(selectedFrame)
+    }
+  }
+
+  private func shouldRevealSelection(
+    _ entries: [Entry], selected: Int, previous: Entry.Identity?, wasVisible: Bool,
+    newSession: Bool
+  ) -> Bool {
+    guard !newSession, let previous else { return true }
+    guard entries.indices.contains(selected) else { return false }
+    if entries[selected].identity == previous {
+      return wasVisible && (gridSize != scroll.contentSize || selectedIndex != selected)
+    }
+    // A replacement after closure must not undo manual scrolling.
+    return entries.contains { $0.identity == previous }
+  }
+
+  private func reconcileCards(_ entries: [Entry], newSession: Bool) {
     if newSession {
       previews.stop()
       for card in cards {
@@ -316,21 +344,6 @@ final class OverlayController: NSObject {
       card.removeFromSuperview()
     }
     cardsByIdentity = Dictionary(uniqueKeysWithValues: cards.map { ($0.entry.identity, $0) })
-    self.mode = mode
-    selectedIndex = selected
-    layoutGrid()
-    guard !entries.isEmpty else {
-      panelMessage.stringValue = "No remaining windows. Press Escape to close the switcher."
-      panelMessage.toolTip = panelMessage.stringValue
-      panelMessage.isHidden = false
-      return
-    }
-    let selectedFrame = cards[selected].frame
-    let movedOffscreen =
-      selectionWasVisible && !scroll.documentVisibleRect.intersects(selectedFrame)
-    if revealSelection || movedOffscreen {
-      rows.scrollToVisible(selectedFrame)
-    }
   }
 
   private func layoutGrid() {
