@@ -63,6 +63,23 @@ jobs:
           cmake -S . -B build "-DCMAKE_BUILD_TYPE=${PROFILE}" -DSIGNING_IDENTITY=-
           cmake --build build --target check
 
+      - name: Check that unchanged builds preserve binaries and signatures
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          snapshot() {
+            stat -f '%i %m %N' \
+              "build/cargo/${PROFILE}/tiny-switcher" \
+              "build/cargo/${PROFILE}/tiny-switcher-hotkey-guard" \
+              build/swift/tiny-switcher-ui build/switcher/app/app.stamp \
+              build/out/tiny-switcher.app/Contents/MacOS/* \
+              build/out/tiny-switcher.app/Contents/_CodeSignature/CodeResources
+          }
+          PROFILE=$(printf '%s' "$PROFILE" | tr '[:upper:]' '[:lower:]')
+          snapshot > build/before.txt
+          cmake --build build --target app
+          snapshot | diff -u build/before.txt -
+
       - name: Verify extracted package
         if: matrix.profile == 'Release'
         run: |
