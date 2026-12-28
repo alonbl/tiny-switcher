@@ -52,6 +52,13 @@ final class PreviewScheduler {
     scheduleRefresh(at: min(refreshDeadline ?? .infinity, retry))
   }
 
+  private func currentOverlay(for card: WindowCard) -> OverlayController? {
+    guard generation == inFlightGeneration, card.previewRevision == inFlightRevision,
+      let overlay, overlay.isVisible(card)
+    else { return nil }
+    return overlay
+  }
+
   func requestPreviews() {
     pending.removeAll()
     guard let overlay, overlay.visible else { return }
@@ -108,18 +115,14 @@ final class PreviewScheduler {
       while let card = pending.popFirst() {
         guard self.overlay?.isVisible(card) == true, let id = card.entry.windowID
         else { continue }
-        let token = generation
-        let revision = card.previewRevision
         inFlight = card
-        inFlightGeneration = token
-        inFlightRevision = revision
+        inFlightGeneration = generation
+        inFlightRevision = card.previewRevision
         defer {
-          inFlight = nil
-          if generation == token, card.previewRevision == revision,
-            self.overlay?.isVisible(card) == true, let attempt = card.lastAttempt
-          {
+          if currentOverlay(for: card) != nil, let attempt = card.lastAttempt {
             scheduleRefresh(at: min(refreshDeadline ?? .infinity, attempt + refreshInterval))
           }
+          inFlight = nil
         }
         let start = ProcessInfo.processInfo.systemUptime
         card.lastAttempt = start
@@ -127,32 +130,35 @@ final class PreviewScheduler {
         if card.preview.image == nil && card.lastError == nil {
           card.status("Loading preview...")
         }
+        let result: Result<CGImage, Error>
         do {
-          let image = try await capture.image(
-            pid: card.entry.pid, id: id, fullscreen: card.entry.fullscreen, metrics: metrics)
+          result = .success(
+            try await capture.image(
+              pid: card.entry.pid, id: id, fullscreen: card.entry.fullscreen, metrics: metrics)
+          )
           metrics?.captured(since: start, failed: false)
-          guard generation == token else { continue }
-          guard capture.allowed else {
-            denyPreviews()
-            continue
-          }
-          guard card.previewRevision == revision,
-            let overlay = self.overlay, overlay.isVisible(card)
-          else { continue }
+        } catch {
+          result = .failure(error)
+          metrics?.captured(since: start, failed: true)
+        }
+        guard generation == inFlightGeneration else { continue }
+        if case .failure(is PreviewPermissionDenied) = result {
+          denyPreviews()
+          continue
+        }
+        guard capture.allowed else {
+          denyPreviews()
+          continue
+        }
+        guard let overlay = currentOverlay(for: card) else { continue }
+        switch result {
+        case .success(let image):
           card.preview.image = NSImage(cgImage: image, size: .zero)
           metrics?.previewDisplayed(
             selected: overlay.cards[overlay.selectedIndex] === card, visible: visibleCards)
           card.lastError = nil
           card.status(nil)
-        } catch {
-          metrics?.captured(since: start, failed: true)
-          guard generation == token else { continue }
-          if error is PreviewPermissionDenied || !capture.allowed {
-            denyPreviews()
-            continue
-          }
-          guard card.previewRevision == revision, self.overlay?.isVisible(card) == true
-          else { continue }
+        case .failure(let error):
           let message = "Preview unavailable: \(error)"
           if card.lastError != message { log("Capture \(card.entry.pid)/\(id): \(error)") }
           card.lastError = message
