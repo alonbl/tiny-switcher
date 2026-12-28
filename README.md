@@ -166,7 +166,7 @@ message instead. Ordinary capture failures retain the previous image.
 ## Compatibility and limitations
 
 - Some features depend on undocumented macOS interfaces and may break after
-  OS updates. See [native dependencies](DEVELOPMENT.md#undocumented-dependencies).
+  OS updates. See [native dependencies](docs/native-apis.md#undocumented-dependencies).
 - Focus history from before launch is unavailable; recency builds as you work.
 - Apps with limited Accessibility support may have incomplete window lists.
   An unavailable title keeps its last readable value or shows **Title unavailable**.
