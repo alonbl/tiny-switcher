@@ -65,6 +65,30 @@ fn open_overlay_accepts_escape_and_return() {
 }
 
 #[test]
+fn held_terminal_keys_cannot_end_a_new_gesture_until_repressed() {
+    for (key, action) in [
+        (key::ESCAPE, Action::Cancel),
+        (key::RETURN, Action::Confirm),
+    ] {
+        for forwarded in [false, true] {
+            let mut keys = Keys::default();
+            if forwarded {
+                assert_eq!(keys.handle(KEY_DOWN, key, 0), (false, None));
+            } else {
+                keys.handle(KEY_DOWN, key::TAB, CMD);
+                assert_eq!(keys.handle(KEY_DOWN, key, CMD), (true, Some(action)));
+                keys.handle(KEY_UP, key::TAB, CMD);
+            }
+            keys.handle(KEY_DOWN, key::GRAVE, CMD);
+            assert_eq!(keys.handle(KEY_DOWN, key, CMD), (true, None));
+            assert_eq!(keys.handle(KEY_UP, key, CMD), (!forwarded, None));
+            assert_eq!(keys.handle(KEY_DOWN, key, CMD), (true, Some(action)));
+            assert_eq!(keys.handle(KEY_UP, key, CMD), (true, None));
+        }
+    }
+}
+
+#[test]
 fn terminal_keys_retire_held_cycles_until_their_own_keyup() {
     for (terminal, action) in [
         (key::ESCAPE, Action::Cancel),

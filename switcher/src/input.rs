@@ -224,6 +224,9 @@ impl Keys {
             return (true, None);
         }
         if matches!(key, key::ESCAPE | key::RETURN) && self.suppresses_input() {
+            if self.swallowed.contains(&key) || self.forwarded.contains(&key) {
+                return (true, None);
+            }
             // The overlay can still be open when the next held shortcut repeats.
             self.retire_cycles();
             self.active = false;
