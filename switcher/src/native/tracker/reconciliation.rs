@@ -41,8 +41,14 @@ impl Source {
     }
 }
 
+pub struct ReconciliationResult {
+    pub browser_metadata_changed: bool,
+    pub sweep_completed: bool,
+}
+
 impl Tracker {
-    pub fn reconcile(&mut self) -> bool {
+    pub fn reconcile(&mut self) -> ReconciliationResult {
+        let was_reconciling = self.is_reconciling();
         let deadline = Instant::now() + Duration::from_millis(10);
         let mut changed = false;
         while Instant::now() < deadline {
@@ -92,10 +98,14 @@ impl Tracker {
                 }
             }
         }
-        if !self.is_reconciling() {
+        let idle = !self.is_reconciling();
+        if idle {
             self.recovering = false;
         }
-        changed
+        ReconciliationResult {
+            browser_metadata_changed: changed,
+            sweep_completed: was_reconciling && idle,
+        }
     }
 
     fn continue_read(&mut self, lane: ReadLane, now: Instant) -> bool {

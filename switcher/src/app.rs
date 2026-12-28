@@ -381,12 +381,12 @@ impl App {
             for pid in batch.refresh {
                 self.tracker.queue_refresh(pid);
             }
-            let was_reconciling = self.tracker.is_reconciling();
-            if self.tracker.reconcile() {
+            let result = self.tracker.reconcile();
+            if result.browser_metadata_changed {
                 self.browser_icons.changed();
             }
             self.resume_startup(Instant::now())?;
-            if was_reconciling && !self.tracker.is_reconciling() {
+            if result.sweep_completed {
                 maintenance.reconciliation = Instant::now();
                 self.discover()?;
             }

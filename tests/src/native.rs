@@ -471,6 +471,18 @@ fn inventory_recovery_enumerates_even_a_previously_readable_application() {
 }
 
 #[test]
+fn reconciliation_reports_sweep_completion_once_without_browser_changes() {
+    let mut tracker = Tracker::default();
+    tracker
+        .reconciliation
+        .push_back((WindowKey { pid: 1, id: 2 }, Check::Live));
+    let result = tracker.reconcile();
+    assert!(result.sweep_completed);
+    assert!(!result.browser_metadata_changed);
+    assert!(!tracker.reconcile().sweep_completed);
+}
+
+#[test]
 fn individual_refreshes_do_not_restart_the_periodic_sweep_clock() {
     let mut tracker = Tracker::default();
     let app = tracked_app();
