@@ -51,6 +51,27 @@ fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
 }
 
 #[test]
+fn sleep_retires_inflight_discovery_even_if_results_arrive_after_unlock() {
+    let (_directory, _events, mut app) = fixture();
+    app.ui.show(app.session.as_ref().unwrap()).unwrap();
+    app.discovery_pending = true;
+    app.suspend_workspace().unwrap();
+    assert!(app.session.is_none());
+    app.awaiting_workspace_activation = false;
+    app.discover().unwrap();
+    let refresh = app.overlay_refresh;
+    app.discovered(vec![discovery::RemoteWindow {
+        pid: 42,
+        id: 10,
+        element_id: 1,
+    }]);
+    assert_eq!(app.overlay_refresh, refresh);
+    app.discovery_finished(false);
+    assert!(app.discovery_retry_at.is_some());
+    assert!(app.discovery_restart);
+}
+
+#[test]
 fn unreadable_front_window_preserves_app_focus_until_ax_recovers() {
     let (_directory, _events, mut app) = fixture();
     app.history.observe(17, Some(9));

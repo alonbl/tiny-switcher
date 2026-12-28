@@ -126,6 +126,35 @@ impl App {
         Ok(())
     }
 
+    fn suspend_workspace(&mut self) -> Result<()> {
+        self.awaiting_workspace_activation = true;
+        self.discovery_restart = true;
+        self.discovery_retry_at = None;
+        self.history.cancel_focus();
+        self.focus_deadline = None;
+        self.action(Action::Cancel)
+    }
+
+    fn discovered(&mut self, windows: Vec<discovery::RemoteWindow>) {
+        // The serial worker finishes its old batch before accepting the restart.
+        if self.awaiting_workspace_activation || self.discovery_restart {
+            return;
+        }
+        for window in windows {
+            if let Err(error) = self.tracker.discovered(window) {
+                eprintln!("tiny-switcher: adopt discovered window: {error:#}");
+            }
+        }
+        self.overlay_refresh = Instant::now();
+    }
+
+    fn discovery_finished(&mut self, more: bool) {
+        self.discovery_pending = false;
+        self.discovery_retry_at = (!self.awaiting_workspace_activation
+            && (more || self.discovery_restart))
+            .then(|| Instant::now() + Duration::from_millis(50));
+    }
+
     fn resume_workspace(&mut self) -> Result<()> {
         eprintln!("tiny-switcher: refreshing window discovery and preview inventory");
         self.discovery_restart = true;
@@ -804,13 +833,8 @@ pub fn run() -> Result<()> {
                         }
                         Event::WorkspaceSuspended => {
                             hotkeys.cancel();
-                            app.awaiting_workspace_activation = true;
-                            app.discovery_restart = true;
-                            app.discovery_retry_at = None;
                             resume_workspace = false;
-                            app.history.cancel_focus();
-                            app.focus_deadline = None;
-                            app.action(Action::Cancel)?;
+                            app.suspend_workspace()?;
                         }
                         Event::WorkspaceResumed => resume_workspace = true,
                         Event::UserInteraction => {
@@ -834,23 +858,8 @@ pub fn run() -> Result<()> {
                             STOP.store(true, Ordering::Relaxed);
                         }
                         Event::RequestPermission(permission) => permission.request(),
-                        Event::Discovered(windows) => {
-                            if app.awaiting_workspace_activation {
-                                continue;
-                            }
-                            for window in windows {
-                                if let Err(error) = app.tracker.discovered(window) {
-                                    eprintln!("tiny-switcher: adopt discovered window: {error:#}");
-                                }
-                            }
-                            app.overlay_refresh = Instant::now();
-                        }
-                        Event::DiscoveryFinished { more } => {
-                            app.discovery_pending = false;
-                            app.discovery_retry_at = (!app.awaiting_workspace_activation
-                                && (more || app.discovery_restart))
-                                .then(|| Instant::now() + Duration::from_millis(50));
-                        }
+                        Event::Discovered(windows) => app.discovered(windows),
+                        Event::DiscoveryFinished { more } => app.discovery_finished(more),
                         Event::ReopenFinished(generation, error) => {
                             if let Some(message) = error {
                                 app.report_activation_error(generation, &message)?;
