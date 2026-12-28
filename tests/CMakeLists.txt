@@ -80,6 +80,21 @@ tiny_switcher_build_rust(
 )
 tiny_switcher_check_rust(TARGET rust-check)
 tiny_switcher_build_rust(
+	TARGET compatibility-fixture
+	PACKAGE tiny-switcher-test-fixtures
+	BINARY tiny-switcher-compatibility-fixture
+)
+add_custom_target(
+	compatibility-check
+	COMMAND
+		"${CARGO_BINARY_DIRECTORY}/tiny-switcher-compatibility-fixture"
+			"$<TARGET_PROPERTY:app,TINY_SWITCHER_BUNDLE>"
+	DEPENDS
+		app
+		compatibility-fixture
+	VERBATIM
+)
+tiny_switcher_build_rust(
 	TARGET ui-fixture
 	PACKAGE tiny-switcher-test-fixtures
 	BINARY tiny-switcher-ui-fixture

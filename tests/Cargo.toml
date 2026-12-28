@@ -5,6 +5,10 @@ edition = "2024"
 license = "BSD-3-Clause"
 
 [[bin]]
+name = "tiny-switcher-compatibility-fixture"
+path = "src/compatibility_fixture.rs"
+
+[[bin]]
 name = "tiny-switcher-guard-fixture"
 path = "src/guard_fixture.rs"
 

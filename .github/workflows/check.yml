@@ -98,12 +98,4 @@ jobs:
         run: |
           [[ "$(sw_vers -productVersion)" == 15.* ]]
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSIGNING_IDENTITY=-
-          cmake --build build --target app swift-check
-          for name in tiny-switcher tiny-switcher-hotkey-guard tiny-switcher-ui; do
-            status=0
-            output=$("build/out/tiny-switcher.app/Contents/MacOS/${name}" --smoke-test 2>&1) || status=$?
-            if [[ "${status}" != 1 || "${output}" != *"Expected no arguments"* ]]; then
-              echo "::error::${name} failed to reach argument validation (status ${status}): ${output}"
-              exit 1
-            fi
-          done
+          cmake --build build --target compatibility-check swift-check
