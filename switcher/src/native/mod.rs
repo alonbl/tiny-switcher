@@ -50,10 +50,25 @@ fn focused_element(pid: i32) -> Result<Option<Element>> {
         .transpose()
 }
 
-pub fn focused(pid: i32) -> Result<Option<u32>> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Focus {
+    Window(std::num::NonZeroU32),
+    Windowless,
+}
+
+impl Focus {
+    pub fn window_id(self) -> Option<u32> {
+        match self {
+            Self::Window(id) => Some(id.get()),
+            Self::Windowless => None,
+        }
+    }
+}
+
+pub fn focused(pid: i32) -> Result<Focus> {
     match focused_element(pid)? {
         Some(window) => focused_window_id(pid, window.window_number()),
-        None => Ok(None),
+        None => Ok(Focus::Windowless),
     }
 }
 
@@ -67,7 +82,7 @@ impl ActivationRead {
         Self { pid, window: None }
     }
 
-    pub fn step(mut self) -> Result<std::ops::ControlFlow<Option<u32>, Self>> {
+    pub fn step(mut self) -> Result<std::ops::ControlFlow<Focus, Self>> {
         use std::ops::ControlFlow::{Break, Continue};
         if let Some(window) = self.window {
             return Ok(Break(focused_window_id(self.pid, window.window_number())?));
@@ -76,22 +91,21 @@ impl ActivationRead {
         Ok(if self.window.is_some() {
             Continue(self)
         } else {
-            Break(None)
+            Break(Focus::Windowless)
         })
     }
 }
 
-fn focused_window_id(pid: i32, identity: Result<u32>) -> Result<Option<u32>> {
+fn focused_window_id(pid: i32, identity: Result<u32>) -> Result<Focus> {
     classify_focus(identity, || applications::is_finder(pid))
 }
 
 fn classify_focus(
     identity: Result<u32>,
     is_finder: impl FnOnce() -> Result<bool>,
-) -> Result<Option<u32>> {
+) -> Result<Focus> {
     match identity {
-        Ok(0) => Ok(None),
-        Ok(id) => Ok(Some(id)),
+        Ok(id) => Ok(std::num::NonZeroU32::new(id).map_or(Focus::Windowless, Focus::Window)),
         Err(error) => {
             if !error
                 .downcast_ref::<accessibility::AxFailure>()
@@ -102,7 +116,7 @@ fn classify_focus(
             }
             // Finder can focus its desktop without a switchable WindowServer window.
             eprintln!("tiny-switcher: Finder focus has no resolved window ID: {error:#}");
-            Ok(None)
+            Ok(Focus::Windowless)
         }
     }
 }

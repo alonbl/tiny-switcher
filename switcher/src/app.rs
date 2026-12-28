@@ -69,8 +69,7 @@ pub(crate) enum Event {
         generation: SessionGeneration,
         columns: NonZeroUsize,
     },
-    Focus(i32, Option<u32>),
-    FocusUnresolved(i32, anyhow::Error),
+    Focus(i32, Result<native::Focus>),
     Activated {
         pid: i32,
         regular: bool,
@@ -296,7 +295,8 @@ impl App {
         }
         match read.step() {
             Ok(Continue(next)) => self.activation_read = Some(next),
-            Ok(Break(id)) if native::frontmost()? == Some(pid) => {
+            Ok(Break(focus)) if native::frontmost()? == Some(pid) => {
+                let id = focus.window_id();
                 self.history.observe_activation(pid, id);
                 self.queue_focus(batch, pid, id);
             }
@@ -348,13 +348,14 @@ impl App {
                     self.cancel_session(Some(&format!("{error:#}")))?;
                 }
             }
-            Event::FocusUnresolved(pid, error) => {
+            Event::Focus(pid, Err(error)) => {
                 eprintln!("tiny-switcher: unresolved focus PID {pid}: {error:#}");
                 if native::frontmost()? == Some(pid) {
                     self.retry_focus(batch, pid);
                 }
             }
-            Event::Focus(pid, id) => {
+            Event::Focus(pid, Ok(focus)) => {
+                let id = focus.window_id();
                 if native::frontmost()? == Some(pid) {
                     self.observe_focus(batch, pid, id);
                 } else {
@@ -420,7 +421,9 @@ impl App {
         if matches!(self.scan, DiscoveryState::Ready {retry_at: Some(due), ..} if now >= due) {
             self.discover()?;
         }
-        self.check_focus_transition(now, native::frontmost, native::focused)?;
+        self.check_focus_transition(now, native::frontmost, |pid| {
+            native::focused(pid).map(native::Focus::window_id)
+        })?;
         if !self.awaiting_workspace_activation {
             self.advance_activation(&mut batch)?;
             for pid in batch.refresh {
@@ -594,7 +597,7 @@ fn run_events(
         app.synchronize()?;
         if let Some(pid) = native::frontmost()? {
             app.tracker.prioritize_startup(pid);
-            app.observe_frontmost(pid, native::focused(pid));
+            app.observe_frontmost(pid, native::focused(pid).map(native::Focus::window_id));
         }
         Ok(())
     })?;

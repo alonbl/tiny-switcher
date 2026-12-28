@@ -17,7 +17,7 @@ use objc::runtime::{BOOL, Object, Sel, YES};
 use objc::{msg_send, sel, sel_impl};
 
 use super::{
-    Element, Id, OwnedCf, ax_result, class, focused_window_id, frontmost, string, workspace,
+    Element, Focus, Id, OwnedCf, ax_result, class, focused_window_id, frontmost, string, workspace,
 };
 use crate::{Event, STOP, emit, model::WindowKey};
 
@@ -209,7 +209,7 @@ impl FocusRecovery {
         }
     }
 
-    fn resolve(&mut self, now: Instant, pid: i32, identity: Result<u32>) -> Result<Option<u32>> {
+    fn resolve(&mut self, now: Instant, pid: i32, identity: Result<u32>) -> Result<Focus> {
         focused_window_id(pid, identity).inspect_err(|_| self.retry(now))
     }
 }
@@ -271,7 +271,7 @@ impl Observer {
                 .map(Element::new)
                 .transpose()?;
             if window.is_none() {
-                emit(Event::Focus(pid, None));
+                emit(Event::Focus(pid, Ok(Focus::Windowless)));
             }
             Ok(window)
         })? {
@@ -290,7 +290,7 @@ impl Observer {
                     .resync
                     .resolve(Instant::now(), pid, window.window_number())
                 {
-                    Ok(id) => emit(Event::Focus(pid, id)),
+                    Ok(focus) => emit(Event::Focus(pid, Ok(focus))),
                     Err(error) => {
                         eprintln!("tiny-switcher: focus identity for PID {pid}: {error:#}")
                     }
@@ -342,10 +342,7 @@ unsafe extern "C" fn ax_notification(
             Ok(Some(front)) if front == pid => {
                 let identity = Element::new(OwnedCf(unsafe { CFRetain(element.cast()) }))
                     .and_then(|element| focused_window_id(pid, element.window_number()));
-                match identity {
-                    Ok(id) => emit(Event::Focus(pid, id)),
-                    Err(error) => emit(Event::FocusUnresolved(pid, error)),
-                }
+                emit(Event::Focus(pid, identity));
                 return;
             }
             Ok(_) => {}

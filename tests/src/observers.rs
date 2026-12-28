@@ -11,8 +11,8 @@ fn focus_identity_distinguishes_transient_failures_from_the_desktop() {
         assert!(focused_window_id(42, Err(error)).is_err());
     }
     assert!(focused_window_id(42, Err(anyhow::anyhow!("unexpected failure"))).is_err());
-    assert_eq!(focused_window_id(42, Ok(0)).unwrap(), None);
-    assert_eq!(focused_window_id(42, Ok(12)).unwrap(), Some(12));
+    assert_eq!(focused_window_id(42, Ok(0)).unwrap(), Focus::Windowless);
+    assert_eq!(focused_window_id(42, Ok(12)).unwrap().window_id(), Some(12));
 }
 
 #[test]

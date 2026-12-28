@@ -120,7 +120,8 @@ fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
         Err(crate::native::ax_result(kAXErrorFailure, "resolve WindowServer ID").unwrap_err()),
         || Ok(true),
     )
-    .unwrap();
+    .unwrap()
+    .window_id();
     history.observe(1, desktop);
     assert_eq!(history.current_window(1), None);
     let mut entries = vec![
@@ -154,6 +155,6 @@ fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
     assert_eq!(session.entries[session.selected].window_id, Some(20));
 
     let reopened = classify_focus(Ok(11), || Ok(true));
-    history.observe(1, reopened.unwrap());
+    history.observe(1, reopened.unwrap().window_id());
     assert_eq!(history.current_window(1), Some(11));
 }
