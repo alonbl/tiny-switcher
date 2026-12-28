@@ -63,6 +63,12 @@ jobs:
           cmake -S . -B build "-DCMAKE_BUILD_TYPE=${PROFILE}" -DSIGNING_IDENTITY=-
           cmake --build build --target check
 
+      - name: Verify extracted package
+        if: matrix.profile == 'Release'
+        run: |
+          cmake --build build --target package
+          bash .github/scripts/check-package.sh
+
   compatibility:
     name: macOS 15 smoke
     runs-on: macos-15
