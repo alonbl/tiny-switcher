@@ -184,18 +184,10 @@ impl Tracker {
             let outcome = retain_live_window(&mut app.windows, key, self.recovering, |window| {
                 window.is_live()
             });
-            if outcome == RefreshOutcome::Closed {
-                self.closed_windows.insert(key);
-            }
-            if matches!(outcome, RefreshOutcome::Closed | RefreshOutcome::Retired) {
-                self.revision += 1;
-                self.metadata_retries.remove(&key);
-                return app.info.browser.is_some();
-            }
             if outcome == RefreshOutcome::Live {
                 self.reconciliation.push_front((key, Check::Subscriptions));
             }
-            return false;
+            return self.record_retirement(key, outcome);
         }
         let Some(window) = app.windows.by_key_mut(key) else {
             return false;
@@ -279,21 +271,28 @@ impl Tracker {
                 other.map(|_| false)
             }),
         };
+        if outcome == RefreshOutcome::Failed {
+            self.metadata_retries
+                .insert(key, (now + Duration::from_secs(2), change));
+        }
+        self.record_retirement(key, outcome)
+    }
+
+    fn record_retirement(&mut self, key: WindowKey, outcome: RefreshOutcome) -> bool {
         match outcome {
-            RefreshOutcome::Failed => {
-                self.metadata_retries
-                    .insert(key, (now + Duration::from_secs(2), change));
+            RefreshOutcome::Closed => {
+                self.closed_windows.insert(key);
             }
-            RefreshOutcome::Missing | RefreshOutcome::Live => {}
-            RefreshOutcome::Closed | RefreshOutcome::Retired => {
-                self.revision += 1;
-                if outcome == RefreshOutcome::Closed {
-                    self.closed_windows.insert(key);
-                }
-                return app.info.browser.is_some();
+            RefreshOutcome::Retired => {}
+            RefreshOutcome::Missing | RefreshOutcome::Live | RefreshOutcome::Failed => {
+                return false;
             }
         }
-        false
+        self.revision += 1;
+        self.metadata_retries.remove(&key);
+        self.adoptions.remove(&key);
+        self.rescans.remove(&key);
+        self.apps[&key.pid].info.browser.is_some()
     }
 
     fn due_metadata(&self, now: Instant) -> Option<(WindowKey, Change)> {
