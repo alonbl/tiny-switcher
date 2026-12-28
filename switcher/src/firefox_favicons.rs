@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use super::Candidates;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use tempfile::TempDir;
-use url::Url;
 
 use super::{IconData, MAXIMUM_ICON_BYTES, QUERY_TIMEOUT, query, query_budget, stopping};
 
@@ -350,34 +350,21 @@ impl Cache {
         cancelled: &Arc<AtomicBool>,
         deadline: Instant,
     ) -> Result<Option<IconData>> {
-        if !(raw.starts_with("https://") || raw.starts_with("http://")) {
+        let Some(Candidates {
+            pages,
+            root,
+            origin,
+            pattern,
+        }) = Candidates::new(raw)?
+        else {
             return Ok(None);
-        }
+        };
         let snapshot = self
             .snapshot
             .as_ref()
             .context("Firefox favicon snapshot unavailable")?;
-        let url = raw.split('#').next().unwrap_or(raw);
-        let mut candidates = vec![raw];
-        if url != raw {
-            candidates.push(url);
-        }
-        if !url.contains('?')
-            && let Some(trimmed) = url.strip_suffix('/')
-        {
-            candidates.push(trimmed);
-        }
-        let parsed = Url::parse(url).context("Invalid Firefox page URL")?;
-        let origin = parsed.origin().ascii_serialization();
-        let root = format!("{origin}/");
         let root_icon = format!("{root}favicon.ico");
-        let pattern = format!(
-            "{}%",
-            root.replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        let searches = candidates
+        let searches = pages
             .into_iter()
             .map(|url| (url, Match::Page, false))
             .chain([

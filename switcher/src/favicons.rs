@@ -218,49 +218,75 @@ fn read_icon(path: &Path, cancelled: &AtomicBool) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+struct Candidates<'a> {
+    pages: Vec<&'a str>,
+    origin: String,
+    root: String,
+    pattern: String,
+}
+
+impl<'a> Candidates<'a> {
+    fn new(raw: &'a str) -> Result<Option<Self>> {
+        if !(raw.starts_with("https://") || raw.starts_with("http://")) {
+            return Ok(None);
+        }
+        let url = raw.split('#').next().unwrap_or(raw);
+        let mut pages = vec![raw];
+        if raw != url {
+            pages.push(url);
+        }
+        if !url.contains('?')
+            && let Some(trimmed) = url.strip_suffix('/')
+        {
+            pages.push(trimmed);
+        }
+        let origin = Url::parse(url)
+            .context("Invalid page URL")?
+            .origin()
+            .ascii_serialization();
+        let root = format!("{origin}/");
+        let pattern = format!(
+            "{}%",
+            root.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        Ok(Some(Self {
+            pages,
+            origin,
+            root,
+            pattern,
+        }))
+    }
+}
+
 fn lookup(db: &Connection, root: &Path, raw: &str) -> Result<Option<CachedIcon>> {
-    let url = raw.split('#').next().unwrap_or_default();
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    let Some(candidates) = Candidates::new(raw)? else {
         return Ok(None);
-    }
+    };
     let mut query = db.prepare_cached("SELECT uuid FROM page_url WHERE url = ?1 LIMIT 1")?;
-    let mut uuid: Option<String> = query.query_row([raw], |row| row.get(0)).optional()?;
-    if uuid.is_none() && raw != url {
-        uuid = query.query_row([url], |row| row.get(0)).optional()?;
-    }
-    if uuid.is_none()
-        && !url.contains('?')
-        && let Some(without_slash) = url.strip_suffix('/')
-    {
-        uuid = query
-            .query_row([without_slash], |row| row.get(0))
-            .optional()?;
+    let mut uuid: Option<String> = None;
+    for page in candidates.pages {
+        uuid = query.query_row([page], |row| row.get(0)).optional()?;
+        if uuid.is_some() {
+            break;
+        }
     }
     let site_icon = uuid.is_none();
     if site_icon {
-        let parsed = Url::parse(url).context("Invalid Safari page URL")?;
-        let origin = parsed.origin().ascii_serialization();
-        let root_url = format!("{origin}/");
-        for candidate in [&root_url, &origin] {
+        for candidate in [&candidates.root, &candidates.origin] {
             uuid = query.query_row([candidate], |row| row.get(0)).optional()?;
             if uuid.is_some() {
                 break;
             }
         }
         if uuid.is_none() {
-            let pattern = format!(
-                "{}%",
-                root_url
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
-            );
             // Prefer the site's shared icon over a one-off page or unread-count icon.
             uuid = db
                 .query_row(
                     "SELECT uuid FROM page_url WHERE url LIKE ?1 ESCAPE '\\'
                      GROUP BY uuid ORDER BY COUNT(*) DESC, uuid LIMIT 1",
-                    [pattern],
+                    [candidates.pattern],
                     |row| row.get(0),
                 )
                 .optional()?;
