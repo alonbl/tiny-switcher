@@ -126,6 +126,58 @@ fn retry_backoff_coalesces_and_caps_delays() {
 }
 
 #[test]
+fn one_attempt_per_batch_advances_past_failures_without_backing_off_the_tail() {
+    let mut now = Instant::now();
+    let mut batches = Batches::default();
+    let mut windows: Vec<_> = (1..=5)
+        .map(|id| favicons::WindowRequest {
+            key: WindowKey { pid: 1, id },
+            browser: favicons::Browser::Firefox,
+            page_id: PageId::new(id.into()),
+            url: Some(format!("https://example.test/{id}")),
+            url_pending: false,
+        })
+        .collect();
+    let mut decode = HashMap::new();
+    batches.update(windows.clone(), &mut decode, now);
+    for id in [1, 2, 4, 5, 1, 2] {
+        let request = batches.next(SessionGeneration::INITIAL).unwrap();
+        let first = &request.windows[0];
+        assert_eq!(first.key.id, id);
+        assert_eq!(first.url_pending, id == 2);
+        let key = first.key;
+        let icon = favicons::Icon {
+            pid: key.pid,
+            window_id: id,
+            page_id: first.page_id,
+            data: None,
+            status: String::new(),
+        };
+        if windows.len() == 5 {
+            windows[1].url_pending = true;
+            windows.remove(2);
+        }
+        now += Duration::from_secs(2);
+        batches.update(windows.clone(), &mut decode, now);
+        let loaded = favicons::Batch {
+            request,
+            icons: vec![icon],
+            retry: HashMap::from([(key, favicons::RetryReason::Read)]),
+        };
+        assert_eq!(batches.accept(loaded, now).len(), 1);
+        assert_eq!(batches.pending.len(), windows.len() - 1);
+    }
+    assert_eq!(
+        batches.retries[&windows[1].key].delay,
+        Duration::from_secs(1)
+    );
+    assert_eq!(
+        batches.retries[&windows[2].key].delay,
+        Duration::from_millis(500)
+    );
+}
+
+#[test]
 fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes() {
     let now = Instant::now();
     let mut batches = Batches::default();

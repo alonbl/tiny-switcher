@@ -149,6 +149,7 @@ pub enum Loaded {
 
 pub struct Batch {
     pub request: Request,
+    // One result per attempted request, in order. The remaining suffix is deferred.
     pub icons: Vec<Icon>,
     pub retry: HashMap<WindowKey, RetryReason>,
 }
@@ -305,31 +306,27 @@ fn load(
     cancelled: &Arc<AtomicBool>,
     diagnostics: &mut Diagnostics,
 ) -> Option<Batch> {
+    load_with_clock(request, root, firefox, cancelled, diagnostics, Instant::now)
+}
+
+fn load_with_clock(
+    request: Request,
+    root: &Path,
+    firefox: &mut firefox::Cache,
+    cancelled: &Arc<AtomicBool>,
+    diagnostics: &mut Diagnostics,
+    mut now: impl FnMut() -> Instant,
+) -> Option<Batch> {
     if stopping(cancelled) {
         return None;
     }
-    let deadline = Instant::now() + BATCH_TIMEOUT;
-    let database = request
-        .windows
-        .iter()
-        .any(|window| window.browser == Browser::Safari && window.cache_url().is_some())
-        .then(|| safari_database(root, cancelled, diagnostics));
-    let firefox_ready = if request
-        .windows
-        .iter()
-        .any(|window| window.browser == Browser::Firefox && window.cache_url().is_some())
-    {
-        firefox.refresh(cancelled, deadline)
-    } else {
-        Ok(())
-    };
-    if stopping(cancelled) {
-        return None;
-    }
+    let mut database = None;
+    let mut firefox_ready = None;
     diagnostics.retain_windows(&request);
     let mut icons = Vec::with_capacity(request.windows.len());
     let mut retry = HashMap::new();
     let mut image_bytes = 0;
+    let deadline = now() + BATCH_TIMEOUT;
     for window in &request.windows {
         let WindowRequest {
             key,
@@ -341,10 +338,14 @@ fn load(
         if stopping(cancelled) {
             return None;
         }
-        let found = query_budget(deadline).and_then(|budget| match (window.cache_url(), browser) {
+        // Open each cache on first use so setup cannot starve the head of the FIFO.
+        if !icons.is_empty() && now() >= deadline {
+            break;
+        }
+        let found = match (window.cache_url(), browser) {
             (None, _) => Ok(None),
-            (Some(url), Browser::Safari) => match database.as_ref() {
-                Some(Ok(db)) => query(db, cancelled, budget, |db| lookup(db, root, url))
+            (Some(url), Browser::Safari) => match database.get_or_insert_with(|| safari_database(root, cancelled, diagnostics)) {
+                Ok(db) => query_budget(deadline).and_then(|budget| query(db, cancelled, budget, |db| lookup(db, root, url)))
                     .and_then(|icon| {
                         icon.map(|icon| {
                             Ok(IconData {
@@ -357,11 +358,11 @@ fn load(
                     "Safari favicon cache unavailable; check Full Disk Access and restart tiny-switcher"
                 )),
             },
-            (Some(url), Browser::Firefox) => match &firefox_ready {
+            (Some(url), Browser::Firefox) => match firefox_ready.get_or_insert_with(|| firefox.refresh(cancelled, deadline)) {
                 Ok(()) => firefox.lookup(url, cancelled, deadline),
                 Err(error) => Err(anyhow::anyhow!("{error:#}")),
             },
-        }).and_then(|icon| {
+        }.and_then(|icon| {
             icon.map(|icon| {
                 ensure!(
                     !icon.data.is_empty() && icon.data.len() <= MAXIMUM_ICON_BYTES,

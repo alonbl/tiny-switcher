@@ -171,7 +171,8 @@ impl Batches {
 
     fn accept(&mut self, loaded: favicons::Batch, now: Instant) -> Vec<favicons::Icon> {
         let mut icons = Vec::new();
-        for (request, icon) in loaded.request.windows.into_iter().zip(loaded.icons) {
+        let mut requests = loaded.request.windows.into_iter();
+        for (icon, request) in loaded.icons.into_iter().zip(&mut requests) {
             if self.latest.get(&request.key) != Some(&request) {
                 continue;
             }
@@ -186,6 +187,20 @@ impl Batches {
                 self.retries.remove(&request.key);
             }
             icons.push(icon);
+        }
+        if !requests.as_slice().is_empty() {
+            // A metadata refresh may already have queued a replacement for a deferred key.
+            let deferred: HashSet<_> = requests
+                .as_slice()
+                .iter()
+                .map(|request| request.key)
+                .collect();
+            self.pending.retain(|key| !deferred.contains(key));
+            for request in requests.rev() {
+                if self.latest.contains_key(&request.key) {
+                    self.pending.push_front(request.key);
+                }
+            }
         }
         icons
     }

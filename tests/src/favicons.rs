@@ -274,6 +274,55 @@ fn diagnostics_report_transitions_and_prune_retired_windows() {
 }
 
 #[test]
+fn exhausted_batch_returns_only_attempted_icons_and_failures() {
+    let root =
+        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let windows = (1..=3)
+        .map(|id| WindowRequest {
+            key: WindowKey { pid: 1, id },
+            browser: if id == 1 {
+                Browser::Safari
+            } else {
+                Browser::Firefox
+            },
+            page_id: PageId::new(id.into()),
+            url: Some("https://example.test/page".into()),
+            url_pending: false,
+        })
+        .collect();
+    let mut now = Instant::now();
+    let mut diagnostics = Diagnostics::default();
+    let batch = load_with_clock(
+        Request {
+            generation: SessionGeneration::INITIAL,
+            windows,
+        },
+        root.path(),
+        &mut firefox::Cache::new(root.path().to_owned()),
+        &Arc::new(AtomicBool::new(false)),
+        &mut diagnostics,
+        || {
+            let start = now;
+            now += BATCH_TIMEOUT;
+            start
+        },
+    )
+    .unwrap();
+    assert_eq!(batch.request.windows.len(), 3);
+    assert_eq!(batch.icons.len(), 1);
+    assert_eq!(batch.icons[0].window_id, 1);
+    assert_eq!(
+        batch.retry,
+        HashMap::from([(batch.request.windows[0].key, RetryReason::Access)])
+    );
+    assert!(
+        !diagnostics
+            .statuses
+            .contains_key(&Some(batch.request.windows[1].key))
+    );
+}
+
+#[test]
 fn safari_distinguishes_access_errors_misses_and_transient_reads() {
     let root =
         tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
