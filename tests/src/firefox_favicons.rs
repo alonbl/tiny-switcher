@@ -22,7 +22,7 @@ fn expired_batch_does_not_start_another_profile_lookup() {
 }
 
 fn fixture() -> (TempDir, Connection) {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::process_fixture::test_directory();
     let profile = root.path().join("Profiles/default");
     fs::create_dir_all(&profile).unwrap();
     fs::write(
@@ -140,7 +140,7 @@ fn idle_snapshot_expires_and_worker_exit_releases_a_fresh_snapshot() {
 #[test]
 fn exact_icons_across_profiles_precede_same_origin_fallback() {
     let (root, db) = fixture();
-    let other = tempfile::tempdir().unwrap();
+    let other = crate::process_fixture::test_directory();
     let other_db = Connection::open(other.path().join("favicons.sqlite")).unwrap();
     other_db
         .execute_batch(

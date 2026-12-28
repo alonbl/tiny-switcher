@@ -42,8 +42,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>,
 }
 
 fn make_fixture(overlay: bool) -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
-    let directory =
-        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let directory = crate::process_fixture::test_directory();
     let mut command = if overlay {
         let mut command = Command::new(std::env::var_os("TINY_SWITCHER_TEST_OVERLAY").unwrap());
         command.arg("--overlay-fixture");

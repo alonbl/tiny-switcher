@@ -6,8 +6,7 @@ fn lookup(db: &Connection, root: &Path, raw: &str) -> Result<Option<CachedIcon>>
 
 #[test]
 fn unusable_safari_page_files_allow_site_icons_without_losing_retries() {
-    let root =
-        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let root = crate::process_fixture::test_directory();
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE page_url (url TEXT, uuid TEXT);
       INSERT INTO page_url VALUES ('https://example.test/page','abc'), ('https://example.test/','def');").unwrap();
@@ -176,8 +175,7 @@ fn query_deadline_interrupts_sqlite_and_does_not_poison_later_queries() {
 
 #[test]
 fn access_probes_and_zero_generation_batches_have_distinct_results() {
-    let root =
-        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let root = crate::process_fixture::test_directory();
     let (events, results) = sync_channel(1);
     let mut worker = Worker::start_at(events, root.path());
     let receive = || results.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -313,8 +311,7 @@ fn diagnostics_remember_transitions_across_batches_and_bound_history() {
 
 #[test]
 fn exhausted_batch_returns_only_attempted_icons_and_failures() {
-    let root =
-        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let root = crate::process_fixture::test_directory();
     let windows = (1..=3)
         .map(|id| WindowRequest {
             key: WindowKey { pid: 1, id },
@@ -362,8 +359,7 @@ fn exhausted_batch_returns_only_attempted_icons_and_failures() {
 
 #[test]
 fn safari_distinguishes_access_errors_misses_and_transient_reads() {
-    let root =
-        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let root = crate::process_fixture::test_directory();
     let mut firefox = firefox::Cache::new(root.path().to_owned());
     let cancelled = Arc::new(AtomicBool::new(false));
     let mut diagnostics = Diagnostics::default();
@@ -438,8 +434,7 @@ fn safari_distinguishes_access_errors_misses_and_transient_reads() {
 
 #[test]
 fn missing_and_unsupported_urls_do_not_retry_unavailable_caches() {
-    let root =
-        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let root = crate::process_fixture::test_directory();
     let windows = [
         None,
         Some("about:blank"),
@@ -482,8 +477,7 @@ fn missing_and_unsupported_urls_do_not_retry_unavailable_caches() {
 
 #[test]
 fn safari_icon_reads_are_size_bounded_and_cancellable() {
-    let root =
-        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let root = crate::process_fixture::test_directory();
     let path = root.path().join("icon");
     let stop = AtomicBool::new(false);
     for size in [0, MAXIMUM_ICON_BYTES, MAXIMUM_ICON_BYTES + 1] {
