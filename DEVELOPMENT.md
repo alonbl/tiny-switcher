@@ -255,6 +255,9 @@ use deterministic title/PID/ID ordering until focus is observed.
 Workspace activation queues a fallback focused-window read. The core advances
 one step per event batch, checks the frontmost PID before accepting the result
 and discards pending work when newer foreground focus evidence arrives.
+When the current window is unknown, a shortcut shares that read or queues one
+instead of querying AX during input handling. An unavailable window does not
+restart the read when the queued gesture resumes.
 An unavailable AX application leaves its regular app selectable with unknown
 window state. Observer creation failures do not prevent window enumeration.
 Failed initialization and application or window notification subscriptions retry during reconciliation,

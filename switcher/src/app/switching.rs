@@ -41,7 +41,7 @@ impl Switching {
         self.session.is_some() || self.startup.is_some()
     }
 
-    fn wait_for_inventory(&mut self, pid: i32, input: Input) {
+    fn wait_for_startup(&mut self, pid: i32, input: Input) {
         self.startup = Some(PendingStartup {
             pid,
             deadline: input.pressed_at + STARTUP_TIMEOUT,
@@ -137,28 +137,52 @@ impl App {
             self.awaiting_workspace_activation = false;
             self.resume_workspace()?;
         }
-        let (front, focused) = if self.history.pending_focus().is_some() {
-            self.history
-                .current_focus()
-                .map_or((None, None), |(pid, window)| (Some(pid), window))
+        let front = if self.history.pending_focus().is_some() {
+            self.history.current_focus().map(|(pid, _)| pid)
         } else {
-            let front = native::frontmost()?;
-            if let Some(pid) = front
-                && self.history.current_window(pid).is_none()
-            {
-                self.observe_frontmost(pid, native::focused(pid));
-            }
-            let focused = front.and_then(|pid| self.history.current_window(pid));
-            (front, focused)
+            native::frontmost()?
         };
+        self.cycle_for_frontmost(mode, reverse, input, front)
+    }
+
+    pub(super) fn cycle_for_frontmost(
+        &mut self,
+        mode: Mode,
+        reverse: bool,
+        input: Input,
+        front: Option<i32>,
+    ) -> Result<()> {
         if self.switching.session.is_none()
             && let Some(pid) = front
-            && self.tracker.initializing(pid)
         {
-            self.tracker.prioritize_startup(pid);
-            self.switching.wait_for_inventory(pid, input);
-            return Ok(());
+            let needs_focus = self.history.pending_focus().is_none()
+                && self.history.current_window(pid).is_none()
+                && self.tracker.apps.contains_key(&pid);
+            if needs_focus
+                && self
+                    .activation_read
+                    .as_ref()
+                    .is_none_or(|read| read.pid != pid)
+            {
+                self.activation_read = Some(native::ActivationRead::new(pid));
+            }
+            if needs_focus || self.tracker.initializing(pid) {
+                self.tracker.prioritize_startup(pid);
+                self.switching.wait_for_startup(pid, input);
+                return Ok(());
+            }
         }
+        self.begin_cycle(mode, reverse, input, front)
+    }
+
+    fn begin_cycle(
+        &mut self,
+        mode: Mode,
+        reverse: bool,
+        input: Input,
+        front: Option<i32>,
+    ) -> Result<()> {
+        let focused = front.and_then(|pid| self.history.current_window(pid));
         let replacing = self.switching.session.take().is_some();
         let mut entries = self.entries(mode, front);
         self.history
@@ -397,15 +421,32 @@ impl App {
     pub(super) fn resume_startup(&mut self, now: Instant) -> Result<()> {
         if let Some(startup) = &self.switching.startup
             && !self.tracker.initializing(startup.pid)
+            && self
+                .activation_read
+                .as_ref()
+                .is_none_or(|read| read.pid != startup.pid)
         {
             let pid = startup.pid;
             if self.check_gesture_timeout(now)? {
                 return Ok(());
             }
-            if !self.tracker.apps.contains_key(&pid) {
+            if !self.tracker.apps.contains_key(&pid)
+                || (self.history.pending_focus().is_none() && native::frontmost()? != Some(pid))
+            {
                 return self.cancel_session(None);
             }
             self.switching.startup = None;
+            let Some(input) = self.switching.pending_actions.pop_front() else {
+                bail!("Missing initial switching input");
+            };
+            let Action::Cycle(mode, reverse) = input.action else {
+                bail!("Expected a cycle at the start of a switching gesture");
+            };
+            let result = self.begin_cycle(mode, reverse, input, Some(pid));
+            input::acknowledge_cycle(input.sequence);
+            if let Err(error) = result {
+                return self.cancel_session(Some(&format!("{error:#}")));
+            }
             self.drain_actions()?;
         }
         Ok(())

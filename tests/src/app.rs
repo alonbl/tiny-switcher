@@ -196,6 +196,32 @@ fn shortcut_before_initial_inventory_reaches_swift_after_the_first_batch() {
 }
 
 #[test]
+fn shortcut_waits_for_missing_focus_and_replays_after_an_ax_observation() {
+    let (_directory, events, mut app) = make_fixture(true);
+    let pid = std::process::id() as i32;
+    app.history = History::default();
+    let input = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.cycle_for_frontmost(Mode::AppWindows, false, input, Some(pid))
+        .unwrap();
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
+    app.action(Action::Navigate(Direction::Down)).unwrap();
+    app.resume_startup(Instant::now()).unwrap();
+    assert!(app.switching.session.is_none());
+    app.observe_focus(&mut EventBatch::default(), pid, Some(10));
+    // Pin the fixture frontmost without consulting the desktop.
+    app.history.expect_focus(
+        crate::model::WindowKey { pid, id: 10 },
+        SessionGeneration::INITIAL,
+        Instant::now(),
+    );
+    app.resume_startup(Instant::now()).unwrap();
+    assert!(app.switching.pending_actions.is_empty());
+    expect_layout(&mut app, &events);
+    assert_eq!(app.switching.session.as_ref().unwrap().selected, 1);
+    app.action(Action::Cancel).unwrap();
+}
+
+#[test]
 fn release_during_initial_inventory_can_be_cancelled_before_replay() {
     let (_directory, _events, mut app) = make_fixture(true);
     app.tracker.fixture_initializing();
