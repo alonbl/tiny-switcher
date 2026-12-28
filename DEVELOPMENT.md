@@ -141,6 +141,10 @@ Both helpers are signed individually before the enclosing app bundle is signed.
 fixture bundle under `build/tests/`. Test bundles are never installed or
 included in the release ZIP. The guard and UI process fixtures exercise readiness, pipe faults, EOF, and
 exit handling without changing native shortcuts and are not bundled.
+The Rust application tests also start the Swift test executable with synthetic
+tracked windows and a fixture capture provider. Starting without a session,
+they check layout and selection replies over the real IPC path for both
+shortcuts, mode changes, arrow navigation and early release.
 
 ### Runtime processes
 
@@ -194,6 +198,8 @@ Hidden `prepare` snapshots obtain the grid layout without showing the panel or
 starting preview capture. Selection changes preserve the original deadline;
 release, cancellation and errors retire it. The main loop checks current
 Command state before sending the visible snapshot, so quick switches do not flash.
+Each initial or replacement session sends a full snapshot with a fresh nonzero
+generation. Only an active session accepts selection or snapshot updates.
 `select` frames contain only the generation and selected index. Consecutive
 unsent selections share one queue slot; control frames and full snapshots
 are ordering barriers. Swift ignores retired generations and out-of-range indices.
@@ -275,11 +281,14 @@ WindowServer IDs, owning PIDs and retained AX elements identify windows.
 New switching sessions open from cached candidates without a full liveness
 sweep. Reconciliation indexes retained windows by PID and WindowServer ID
 so each cursor step checks only its target. Periodic checks yield between
-liveness, subscriptions, minimized state and full-screen state. These share
-a 10 ms budget with metadata refreshes. Individual operations can exceed that
+liveness, individual subscriptions, minimized state and full-screen state.
+Sweeps, new notifications, overdue retries, remote adoption and application
+enumeration take turns sharing a 10 ms budget. Reads resume between AX calls
+on the owning thread. Individual operations can exceed that
 budget; AX reads have a 200 ms timeout. Input is processed between batches.
-Periodic and post-close overlay sweeps are scheduled after completion, not from
-the beginning of a potentially slow sweep.
+The overlay skips rebuilding candidates when the tracker revision is unchanged.
+Successful tile close requests accelerate reconciliation until the target
+disappears, the session ends or two seconds elapse.
 Partial or unavailable `AXWindows` lists cannot establish closure. Cmd-W
 prioritizes the source PID and checks its list and current WindowServer inventory
 without waiting for unrelated PIDs to finish reconciliation.
@@ -287,6 +296,9 @@ Partial lists do not delete cached windows; AX liveness distinguishes
 closed handles from retained live windows, even when WindowServer temporarily
 omits their surfaces during a lock or Space transition. A bounded background worker
 resolves missing cross-Space handles and returns IDs to the core's main thread.
+The tracker queues up to 1024 unresolved identities, excludes them from
+duplicate scans and validates the window identity on each of up to three
+adoption attempts, two seconds apart.
 Unfinished scan batches resume after a 50 ms pause, independently of the
 two-second application reconciliation. Scans remain serial and bounded;
 unresponsive apps back off for two seconds rather than delaying healthy apps.
@@ -296,7 +308,7 @@ survive Space changes.
 Workspace session/display/system notifications arm recovery. Lock-screen
 activation through `com.apple.loginwindow` also suspends window reconciliation,
 including locks without a session-switch notification. The next regular-app
-activation or switcher shortcut refreshes every tracked app before reconciliation,
+activation or switcher shortcut queues every tracked app for refresh,
 restarts discovery and invalidates the UI's ScreenCaptureKit inventory. A shortcut
 can arrive after unlock while macOS still reports loginwindow as frontmost.
 Recovery retires old scan cursors/backoff and capture results, not window recency
@@ -319,7 +331,10 @@ main windows. A 250 ms deadline is checked between operations; an individual
 AX call can exceed the remaining budget. The bounded `AXWebArea` search does
 not traverse page contents or raise windows. Session retirement and workspace
 changes cancel reads, and results must match the latest window metadata
-revision. Shutdown cancels and joins the worker. A separate Rust worker queries
+revision. Minimize and restore events preserve pending reads. Repeated focus
+or enumeration requests coalesce while a read is pending, but a title
+notification can invalidate it even when the text is unchanged.
+Shutdown cancels and joins the worker. A separate Rust worker queries
 `~/Library/Safari/Favicon Cache/favicons.db` read-only. Missing URLs retry while
 the switcher is open; discovery never waits for icons. URL reads start as soon
 as the overlay opens, with one window read per pass and a 50 ms pause between
@@ -551,13 +566,16 @@ or its credentials, and does not publish artifacts. New commits cancel an
 older check run for the same PR. These checks do not exercise live permission
 grants or replace interactive acceptance.
 
-PR checks run actionlint, exercise release ordering with Ruby fixtures,
-and verify that an unchanged rebuild preserves binaries and signatures.
-Release builds extract the ZIP, compare its contents with the built bundle,
-and verify signatures, architectures and minimum OS versions. Dependabot
+PR checks run actionlint and exercise release ordering and signed artifact
+selection with Ruby fixtures. In both profiles, `incremental-check` edits Rust
+and Swift sources in a disposable local clone of HEAD, verifies the affected
+packaged executables and checks that an unchanged rebuild preserves binaries
+and signatures. `package-check` extracts the configured ZIP in a private
+directory, compares it with the built bundle and verifies signatures,
+architectures, versions and deployment targets. Dependabot
 proposes weekly Cargo and Actions updates for review.
 
-The compatibility job builds with Xcode 26.3 on macOS 15, the oldest available
+The executable-loading job builds with Xcode 26.3 on macOS 15, the oldest available
 GitHub-hosted Apple Silicon image. It runs the Swift checks and uses the
 build-only `compatibility-check` fixture to verify that
 each packaged executable reaches argument validation without starting normal
