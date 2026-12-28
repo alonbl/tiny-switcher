@@ -141,18 +141,36 @@ Grant permissions in **System Settings > Privacy & Security**:
 
 - **System & App Protection Override** (macOS 27.3 or newer; **Accessibility** on
   older versions): use **Allow control of this Mac...** in the app menu, then
-  enable tiny-switcher for window switching.
+  enable tiny-switcher for window switching. If no prompt appears and the app
+  is missing from the list, [add it manually](#adding-tiny-switcher-manually).
 - **Input Monitoring:** grant access only if tiny-switcher requests it for
   hotkeys; a separate grant is not always needed.
 - **Screen Recording:** use **Enable window previews...** in the app menu
   first, approve access in settings, then restart tiny-switcher.
-- **Full Disk Access:** optional for Safari favicons. Use **Browser favicons:
-  Full Disk Access...** in the menu, enable tiny-switcher, and restart.
-  Switching and previews do not depend on this permission.
+- **Full Disk Access:** optional for Safari favicons. **Browser favicons:
+  Full Disk Access...** checks the Safari cache and opens Settings if the cache
+  is unreadable. [Add tiny-switcher manually](#adding-tiny-switcher-manually)
+  if missing, enable it, then quit and reopen tiny-switcher. Switching and
+  previews do not depend on this permission.
 
 Without Screen Recording access, switching still works. When the switcher
 detects permission loss, it clears existing previews and shows a permission
 message instead. Ordinary capture failures retain the previous image.
+
+### Adding tiny-switcher manually
+
+On macOS 27.3 or newer, **System & App Protection Override** and **Full Disk
+Access** are separate permissions. Each can show a similar warning. Approving
+one does not grant the other.
+
+1. Open the relevant permission page in **System Settings > Privacy & Security**.
+2. Use the **Add (+)** button instead of dragging the app. In the file picker,
+   press **Shift-Command-G** and enter `~/Applications/tiny-switcher.app`
+   (or `/Applications/tiny-switcher.app` for Homebrew). Select the installed
+   copy, not a download or build copy.
+3. Review the warning. If you accept the access described, acknowledge each
+   item with **OK** to enable the final **Allow** button. These are
+   acknowledgments, not individual permission switches.
 
 ## Troubleshooting
 
