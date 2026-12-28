@@ -58,7 +58,7 @@ jobs:
           ruby -c release/tiny-switcher.rb
 
       - name: Save generated cask for recovery
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: homebrew-cask-${{ github.run_id }}-${{ github.run_attempt }}
           path: release/tiny-switcher.rb
