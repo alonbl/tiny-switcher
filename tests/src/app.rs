@@ -542,16 +542,53 @@ fn expired_layout_cannot_dispatch_a_deferred_commit_before_maintenance() {
     assert!(!app.ui.accepts(generation));
 }
 
+struct GestureSequence {
+    app: App,
+    now: Instant,
+}
+
+impl GestureSequence {
+    fn press(&mut self, action: Action) {
+        let mut input = Input::new(action).unwrap();
+        input.pressed_at = self.now;
+        self.app.apply_input(input).unwrap();
+    }
+
+    fn complete_inventory_after(&mut self, elapsed: Duration) {
+        self.now += elapsed;
+        self.app.tracker.fixture_windows();
+        self.app.resume_startup(self.now).unwrap();
+    }
+}
+
 #[test]
-fn expired_startup_cannot_replay_after_a_slow_final_read() {
-    let (_directory, _events, mut app) = make_fixture(true);
-    app.tracker.fixture_initializing();
-    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
-    app.tracker.fixture_windows();
-    app.resume_startup(Instant::now() + Duration::from_secs(3))
-        .unwrap();
-    assert!(!app.switching.active());
-    assert!(app.switching.pending_actions.is_empty());
+fn startup_replays_queued_navigation_only_before_the_deadline() {
+    for (delay_ms, replay) in [(1999, true), (2000, false), (2001, false)] {
+        let (_directory, _events, app) = make_fixture(true);
+        let mut sequence = GestureSequence {
+            app,
+            now: Instant::now(),
+        };
+        sequence.app.tracker.fixture_initializing();
+        sequence.press(Action::Cycle(Mode::AppWindows, false));
+        sequence.press(Action::Navigate(Direction::Down));
+        sequence.press(Action::Commit);
+        sequence.complete_inventory_after(Duration::from_millis(delay_ms));
+        assert!(sequence.app.switching.pending_actions.is_empty());
+        assert_eq!(sequence.app.switching.active(), replay);
+        if replay {
+            assert!(
+                sequence
+                    .app
+                    .switching
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .is_committing()
+            );
+            sequence.press(Action::Cancel);
+        }
+    }
 }
 
 #[test]
