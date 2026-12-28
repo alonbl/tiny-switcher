@@ -1,0 +1,13 @@
+version: 2
+# Updates are proposals only: review the lockfile and pinned action changes before merging.
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    assignees: [alonbl]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    assignees: [alonbl]
