@@ -1,6 +1,45 @@
 import AppKit
 
 extension SwitcherUI {
+  func measureOverlayInventories() async throws {
+    for count in [40, 100, 250, 500] {
+      let fixture = FixtureCapture()
+      let overlay = OverlayController(
+        capture: fixture, output: ResponseOutput { _ in },
+        panelFrame: { NSRect(x: 0, y: 0, width: 900, height: 450) })
+      defer { overlay.hide() }
+      var entries = (1...count).map {
+        Entry(
+          pid: getpid(), windowID: UInt32($0), title: "Window \($0)", appName: "Fixture",
+          minimized: false, closed: false, fullscreen: nil)
+      }
+      let start = ProcessInfo.processInfo.systemUptime
+      overlay.prepare(generation: 1, mode: .allWindows, entries: entries, selected: 0)
+      let prepared = ProcessInfo.processInfo.systemUptime
+      overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 0)
+      let shown = ProcessInfo.processInfo.systemUptime
+      overlay.select(count - 1, generation: 1)
+      let selected = ProcessInfo.processInfo.systemUptime
+      try await waitUntil { !overlay.previews.capturing }
+      let visible = overlay.visibleCards
+      guard fixture.requests.first == UInt32(count), fixture.requests.count == visible.count,
+        visible.allSatisfy({ $0.preview.image != nil }),
+        overlay.cards.count(where: { $0.preview.image != nil }) == visible.count
+      else { throw UiError("Large inventory did not limit previews to visible tiles") }
+      entries[count - 1] = Entry(
+        pid: getpid(), windowID: UInt32(count), title: "Updated", appName: "Fixture",
+        minimized: false, closed: false, fullscreen: nil)
+      let update = ProcessInfo.processInfo.systemUptime
+      overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: count - 1)
+      let updated = ProcessInfo.processInfo.systemUptime
+      log(
+        String(
+          format: "tiles=%d previews=%d prepare_ms=%.2f show_ms=%.2f select_ms=%.2f title_ms=%.2f",
+          count, visible.count, (prepared - start) * 1000, (shown - prepared) * 1000,
+          (selected - shown) * 1000, (updated - update) * 1000))
+    }
+  }
+
   func testOverlayMetrics() async throws {
     let fixture = FixtureCapture()
     fixture.failIDs = [2]

@@ -454,7 +454,9 @@ cache without evicting other entries. Consumed windows bypass that delay.
 Within an overlay session, cards are reconciled by PID/window ID. Metadata
 updates and additions retain other cards' previews and favicons; removed cards
 release their images. Per-card revisions reject captures started before a
-metadata update, removal or visibility change without resetting the entire grid.
+minimized, full-screen or closed state change, removal or visibility change.
+Title changes keep in-flight captures and update only affected cards. Display
+changes relayout the prepared grid without waiting for another snapshot.
 
 On macOS 26+, ordinary windows use `captureScreenshot`; full-screen windows use
 `captureSampleBuffer` to avoid error `-3811` on inactive Spaces. Older systems

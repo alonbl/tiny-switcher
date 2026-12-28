@@ -255,8 +255,12 @@ final class OverlayController: NSObject {
     panelMessage.isHidden = true
     // AppKit can round the requested panel origin to whole points.
     if !newSession, !entries.isEmpty, frame == requestedFrame, gridSize == scroll.contentSize,
-      entries.elementsEqual(cards, by: { $0 == $1.entry })
+      entries.elementsEqual(cards, by: { $0.identity == $1.entry.identity })
     {
+      for (entry, card) in zip(entries, cards) where entry != card.entry {
+        card.update(entry)
+        card.layoutSubtreeIfNeeded()
+      }
       updateSelection(selected)
       return
     }

@@ -102,6 +102,9 @@ struct Main {
         try await ui.testPreviewScheduling()
         try await ui.testOverlayMetrics()
         try await ui.testPreviewScrolling()
+        if ProcessInfo.processInfo.environment["TINY_SWITCHER_PERF"] == "1" {
+          try await ui.measureOverlayInventories()
+        }
         print(
           "Swift protocol, permission menu, thumbnail scheduling and 40-tile layout checks passed"
         )

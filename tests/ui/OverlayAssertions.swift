@@ -146,6 +146,13 @@ extension SwitcherUI {
     else {
       throw UiError("Selection update repeated layout feedback or failed to reveal its tile")
     }
+    var updated = entries
+    updated[39] = Entry(
+      pid: getpid(), windowID: 40, title: "Changed", appName: "Test",
+      minimized: false, closed: false, fullscreen: nil)
+    ui.overlay.show(generation: 1, mode: .allWindows, entries: updated, selected: 39)
+    guard last.title.stringValue == "Test: Changed", untouched.needsLayout, output.count == 1
+    else { throw UiError("Updating a single title unnecessarily laid out unrelated cards") }
     ui.overlay.hide()
     ui.overlay.show(generation: 2, mode: .allWindows, entries: entries, selected: 0)
     guard output.count == 2, ui.overlay.cards[0] !== first,
