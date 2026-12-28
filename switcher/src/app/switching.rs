@@ -166,13 +166,26 @@ impl App {
             {
                 self.activation_read = Some(native::ActivationRead::new(pid));
             }
-            if needs_focus || self.tracker.initializing(pid) {
+            let missing_window = self.focused_window_missing(pid);
+            if missing_window && !self.tracker.enumerating(pid) {
+                self.tracker.queue_refresh(pid);
+            }
+            if needs_focus || missing_window || self.tracker.initializing(pid) {
                 self.tracker.prioritize_startup(pid);
                 self.switching.wait_for_startup(pid, input);
                 return Ok(());
             }
         }
         self.begin_cycle(mode, reverse, input, front)
+    }
+
+    fn focused_window_missing(&self, pid: i32) -> bool {
+        self.history.current_window(pid).is_some_and(|id| {
+            self.tracker
+                .apps
+                .get(&pid)
+                .is_some_and(|app| app.windows.by_key(WindowKey { pid, id }).is_none())
+        })
     }
 
     fn begin_cycle(
@@ -421,6 +434,7 @@ impl App {
     pub(super) fn resume_startup(&mut self, now: Instant) -> Result<()> {
         if let Some(startup) = &self.switching.startup
             && !self.tracker.initializing(startup.pid)
+            && !(self.tracker.enumerating(startup.pid) && self.focused_window_missing(startup.pid))
             && self
                 .activation_read
                 .as_ref()

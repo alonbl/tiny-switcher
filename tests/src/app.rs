@@ -222,6 +222,45 @@ fn shortcut_waits_for_missing_focus_and_replays_after_an_ax_observation() {
 }
 
 #[test]
+fn uncached_foreground_window_waits_for_enumeration_before_replaying_release() {
+    for focus_first in [true, false] {
+        let (_directory, events, mut app) = make_fixture(true);
+        let pid = std::process::id() as i32;
+        app.tracker.apps.get_mut(&pid).unwrap().windows = Default::default();
+        if focus_first {
+            app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+        } else {
+            app.history = History::default();
+            let input = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
+            app.cycle_for_frontmost(Mode::AppWindows, false, input, Some(pid))
+                .unwrap();
+            let mut batch = EventBatch::default();
+            app.observe_focus(&mut batch, pid, Some(10));
+            for target in batch.refresh {
+                app.tracker.queue_refresh(target);
+            }
+            app.history.expect_focus(
+                crate::model::WindowKey { pid, id: 10 },
+                SessionGeneration::INITIAL,
+                Instant::now(),
+            );
+        }
+        app.action(Action::Navigate(Direction::Down)).unwrap();
+        app.action(Action::Commit).unwrap();
+        app.resume_startup(Instant::now()).unwrap();
+        assert!(app.tracker.enumerating(pid));
+        assert!(app.switching.session.is_none());
+        assert!(events.try_recv().is_err());
+        app.tracker.fixture_windows();
+        app.resume_startup(Instant::now()).unwrap();
+        let session = app.switching.session.as_ref().unwrap();
+        assert!(session.is_committing());
+        assert_eq!(session.entries[session.selected].window_id, Some(20));
+        app.action(Action::Cancel).unwrap();
+    }
+}
+
+#[test]
 fn release_during_initial_inventory_can_be_cancelled_before_replay() {
     let (_directory, _events, mut app) = make_fixture(true);
     app.tracker.fixture_initializing();

@@ -270,7 +270,9 @@ events coalesce by key on the main run loop (up to 1024 distinct pending keys).
 The core verifies the retained target and refreshes only that window. Failed
 metadata reads retry after two seconds, and recovering a window subscription
 queues a fresh read. Known focus targets use the same queue; unknown targets
-trigger app enumeration. Workspace recovery discards pre-sleep changes.
+trigger app enumeration. If the observed foreground window is missing, switching
+waits for its arrival or the end of that enumeration under the same startup
+deadline. Workspace recovery discards pre-sleep changes.
 When focus notifications recover, a fresh focused-window read resynchronizes
 the foreground app; missed historical focus order is not reconstructed.
 Recovering window-creation notifications also forces enumeration, even for
