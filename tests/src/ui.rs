@@ -235,7 +235,7 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     let start = Instant::now();
     assert!(ui.select(&session).is_err());
     assert!(ui.update_snapshot(&session).is_err());
-    assert!(ui.replace_session(&session).is_err());
+    assert!(ui.start_replacement().is_err());
     ui.begin_session(&session, start)?;
     assert!(ui.begin_session(&session, start).is_err());
     let prepared = next();
@@ -257,7 +257,8 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     assert!(messages.try_recv().is_err());
     let old_generation = ui.generation();
     session.mode = Mode::AppWindows;
-    ui.replace_session(&session)?;
+    ui.start_replacement()?;
+    ui.update_snapshot(&session)?;
     assert_eq!(next()["command"], "hide");
     assert!(ui.accepts(ui.generation()));
     assert!(!ui.accepts(old_generation));
@@ -280,7 +281,8 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     ui.update_snapshot(&session)?;
     assert_eq!(next()["command"], "show");
     session.mode = Mode::AllWindows;
-    ui.replace_session(&session)?;
+    ui.start_replacement()?;
+    ui.update_snapshot(&session)?;
     assert_eq!(next()["command"], "hide");
     assert_eq!(next()["command"], "show");
     ui.hide()?;

@@ -303,6 +303,42 @@ fn arrow_updates_the_prepared_swift_selection_without_rebuilding() {
 }
 
 #[test]
+fn mode_change_waits_for_focus_without_restarting_the_reveal_delay() {
+    for (first, next) in [
+        (Mode::AllWindows, Mode::AppWindows),
+        (Mode::AppWindows, Mode::AllWindows),
+    ] {
+        let (_directory, events, mut app) = make_fixture(true);
+        let pid = std::process::id() as i32;
+        let mut initial = Input::new(Action::Cycle(first, false)).unwrap();
+        initial.pressed_at -= Duration::from_millis(250);
+        app.apply_input(initial).unwrap();
+        expect_layout(&mut app, &events);
+        let retired = app.ui.generation();
+        app.history = History::default();
+        let input = Input::new(Action::Cycle(next, false)).unwrap();
+        app.cycle_for_frontmost(next, false, input, Some(pid))
+            .unwrap();
+        assert!(!app.ui.accepts(retired));
+        assert!(app.switching.session.is_none());
+        assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
+        app.observe_focus(&mut EventBatch::default(), pid, Some(20));
+        app.history.expect_focus(
+            crate::model::WindowKey { pid, id: 20 },
+            SessionGeneration::INITIAL,
+            Instant::now(),
+        );
+        app.resume_startup(Instant::now()).unwrap();
+        expect_layout(&mut app, &events);
+        let session = app.switching.session.as_ref().unwrap();
+        assert_eq!(session.mode, next);
+        app.ui.reveal(session, input.pressed_at, true).unwrap();
+        expect_selection(&app, &events, 10);
+        app.action(Action::Cancel).unwrap();
+    }
+}
+
+#[test]
 fn swift_receives_replacement_snapshots_before_and_after_reveal() {
     let (_directory, events, mut app) = make_fixture(true);
     for mode in [Mode::AllWindows, Mode::AppWindows, Mode::AllWindows] {

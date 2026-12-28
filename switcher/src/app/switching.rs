@@ -152,9 +152,10 @@ impl App {
         input: Input,
         front: Option<i32>,
     ) -> Result<()> {
-        if self.switching.session.is_none()
-            && let Some(pid) = front
-        {
+        if self.switching.session.take().is_some() {
+            self.ui.start_replacement()?;
+        }
+        if let Some(pid) = front {
             let needs_focus = self.history.pending_focus().is_none()
                 && self.history.current_window(pid).is_none()
                 && self.tracker.apps.contains_key(&pid);
@@ -196,7 +197,6 @@ impl App {
         front: Option<i32>,
     ) -> Result<()> {
         let focused = front.and_then(|pid| self.history.current_window(pid));
-        let replacing = self.switching.session.take().is_some();
         let mut entries = self.entries(mode, front);
         self.history
             .order(&mut entries, front.map(|pid| (pid, focused)));
@@ -206,15 +206,15 @@ impl App {
         self.switching.session = Session::new(mode, entries, reverse, current_present);
         self.switching.overlay_revision = self.tracker.revision();
         if let Some(session) = &self.switching.session {
-            self.ui.record_shortcut(input.uptime_ns);
             #[cfg(debug_assertions)]
             eprintln!(
                 "tiny-switcher: selected PID {} window {:?}; current PID {front:?} window {focused:?}",
                 session.entries[session.selected].pid, session.entries[session.selected].window_id
             );
-            if replacing {
-                self.ui.replace_session(session)?;
+            if self.ui.accepts(self.ui.generation()) {
+                self.ui.update_snapshot(session)?;
             } else {
+                self.ui.record_shortcut(input.uptime_ns);
                 self.ui.begin_session(session, input.pressed_at)?;
             }
         } else {

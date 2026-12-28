@@ -577,7 +577,7 @@ impl Ui {
         self.send(message)
     }
 
-    pub fn replace_session(&mut self, session: &Session) -> Result<()> {
+    pub fn start_replacement(&mut self) -> Result<()> {
         let next = self
             .generation()
             .next()
@@ -588,9 +588,8 @@ impl Ui {
             Presentation::Visible(_) => Presentation::Visible(next),
         };
         self.favicons.replace(None)?;
-        // Retire the UI snapshot without ending the held switching gesture.
-        self.send(Message::Hide)?;
-        self.update_snapshot(session)
+        // Retire old clicks and layout replies before waiting for the new mode's focus.
+        self.send(Message::Hide)
     }
 
     pub fn reset_previews(&mut self) -> Result<()> {
