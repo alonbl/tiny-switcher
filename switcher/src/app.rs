@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use crate::browser_icons::BrowserIcons;
@@ -517,15 +517,31 @@ fn run_core() -> Result<()> {
         pending_close: None,
         browser_icons: BrowserIcons::start(sender.clone())?,
     };
+    if let Some((tap, permissions)) = acquire_input(&mut app, &workspace, &sender, &receiver)? {
+        let outcome = run_events(&mut app, &workspace, sender, &receiver, permissions);
+        STOP.store(true, Ordering::Relaxed);
+        tap.join()
+            .map_err(|_| anyhow::anyhow!("Event tap thread panicked"))?;
+        outcome?;
+    }
+    app.ui.shutdown()
+}
+
+fn acquire_input(
+    app: &mut App,
+    workspace: &native::WorkspaceObserver,
+    sender: &SyncSender<Event>,
+    receiver: &Receiver<Event>,
+) -> Result<Option<(std::thread::JoinHandle<()>, native::Permissions)>> {
     if !native::Permissions::read().accessibility {
         native::Permission::Accessibility.request();
     }
     let mut last_permissions = None;
     let mut retry_tap_at = Instant::now();
-    let tap = loop {
+    loop {
         workspace.pump_events(PERMISSION_POLL)?;
         if app.stopping() {
-            return app.ui.shutdown();
+            return Ok(None);
         }
         let permissions = native::Permissions::read();
         let changed = last_permissions != Some(permissions);
@@ -540,8 +556,7 @@ fn run_core() -> Result<()> {
         let attempt_tap = permissions.accessibility && (changed || Instant::now() >= retry_tap_at);
         if attempt_tap {
             if let Some(tap) = input::start(sender.clone())? {
-                last_permissions = Some(permissions);
-                break tap;
+                return Ok(Some((tap, permissions)));
             }
             eprintln!("tiny-switcher: macOS refused to create the hotkey event tap; retrying");
             retry_tap_at = Instant::now() + TAP_RETRY;
@@ -555,75 +570,77 @@ fn run_core() -> Result<()> {
         }
         for event in receiver.try_iter().take(EVENT_BATCH) {
             match event {
-                Event::UiClosed => return app.ui.shutdown(),
+                Event::UiClosed => return Ok(None),
                 Event::RequestPermission(permission) => permission.request(),
                 Event::RequestFaviconAccess => app.browser_icons.request_access()?,
                 Event::Favicons(loaded) => app.browser_icons.loaded(&mut app.ui, loaded)?,
                 _ => {}
             }
         }
+    }
+}
+
+fn run_events(
+    app: &mut App,
+    workspace: &native::WorkspaceObserver,
+    sender: SyncSender<Event>,
+    receiver: &Receiver<Event>,
+    permissions: native::Permissions,
+) -> Result<()> {
+    let mut hotkeys = hotkeys::Hotkeys::start(sender)?;
+    app.ui.permissions(native::Permissions::read(), false)?;
+    app.ui.hide()?;
+    objc::rc::autoreleasepool(|| -> Result<()> {
+        app.synchronize()?;
+        if let Some(pid) = native::frontmost()? {
+            app.tracker.prioritize_startup(pid);
+            app.observe_frontmost(pid, native::focused(pid));
+        }
+        Ok(())
+    })?;
+    eprintln!(
+        "tiny-switcher {VERSION} (build {BUILD}): ready (PID {}); Cmd-Tab all windows, Cmd-` app windows, Shift reverses, Escape cancels",
+        std::process::id()
+    );
+    let mut maintenance = Maintenance {
+        reconciliation: Instant::now(),
+        last_permissions: Some(permissions),
     };
-    let outcome = (|| -> Result<()> {
-        let mut hotkeys = hotkeys::Hotkeys::start(sender.clone())?;
-        app.ui.permissions(native::Permissions::read(), false)?;
-        app.ui.hide()?;
+    let mut deferred = None;
+    while !app.stopping() {
         objc::rc::autoreleasepool(|| -> Result<()> {
-            app.synchronize()?;
-            if let Some(pid) = native::frontmost()? {
-                app.tracker.prioritize_startup(pid);
-                app.observe_frontmost(pid, native::focused(pid));
+            workspace.pump_events(EVENT_POLL)?;
+            if app.stopping() {
+                return Ok(());
+            }
+            hotkeys.poll(app.switching.active())?;
+            let mut batch = EventBatch::default();
+            let events = deferred.take().into_iter().chain(receiver.try_iter());
+            for event in events.take(EVENT_BATCH) {
+                if app.stopping()
+                    || !app.handle_event(event, &mut batch, &mut hotkeys, &mut maintenance)?
+                    || app.stopping()
+                {
+                    return Ok(());
+                }
+                app.drain_actions()?;
+            }
+            if !app.stopping() {
+                app.finish_batch(batch, &mut hotkeys, &mut maintenance, Instant::now())?;
+                app.maintain(
+                    &mut maintenance,
+                    Instant::now(),
+                    hotkeys::command_down,
+                    || {
+                        deferred = receiver.try_recv().ok();
+                        deferred.is_some()
+                    },
+                )?;
             }
             Ok(())
         })?;
-        eprintln!(
-            "tiny-switcher {VERSION} (build {BUILD}): ready (PID {}); Cmd-Tab all windows, Cmd-` app windows, Shift reverses, Escape cancels",
-            std::process::id()
-        );
-        let mut maintenance = Maintenance {
-            reconciliation: Instant::now(),
-            last_permissions,
-        };
-        let mut deferred = None;
-        while !app.stopping() {
-            objc::rc::autoreleasepool(|| -> Result<()> {
-                workspace.pump_events(EVENT_POLL)?;
-                if app.stopping() {
-                    return Ok(());
-                }
-                hotkeys.poll(app.switching.active())?;
-                let mut batch = EventBatch::default();
-                let events = deferred.take().into_iter().chain(receiver.try_iter());
-                for event in events.take(EVENT_BATCH) {
-                    if app.stopping()
-                        || !app.handle_event(event, &mut batch, &mut hotkeys, &mut maintenance)?
-                        || app.stopping()
-                    {
-                        return Ok(());
-                    }
-                    app.drain_actions()?;
-                }
-                if !app.stopping() {
-                    app.finish_batch(batch, &mut hotkeys, &mut maintenance, Instant::now())?;
-                    app.maintain(
-                        &mut maintenance,
-                        Instant::now(),
-                        hotkeys::command_down,
-                        || {
-                            deferred = receiver.try_recv().ok();
-                            deferred.is_some()
-                        },
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
-        hotkeys.shutdown()
-    })();
-    STOP.store(true, Ordering::Relaxed);
-    tap.join()
-        .map_err(|_| anyhow::anyhow!("Event tap thread panicked"))?;
-    outcome?;
-    app.ui.shutdown()
+    }
+    hotkeys.shutdown()
 }
 
 #[cfg(test)]
