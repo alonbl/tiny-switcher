@@ -95,6 +95,32 @@ fn only_a_complete_empty_list_confirms_closure() {
 }
 
 #[test]
+fn enumeration_skips_duplicate_metadata_only_after_a_successful_read() {
+    use std::ops::ControlFlow::{Break, Continue};
+    let window = cached_window(10, "First");
+    let pid = window.key.pid;
+    let mut task = AppTask::default();
+    let identified = |id| Ok(Continue(WindowRead::Title(window.element.clone(), id)));
+    task.accept_read(pid, identified(10)).unwrap();
+    assert!(task.reading.take().is_some());
+    assert!(
+        task.accept_read(pid, Err(anyhow::anyhow!("title failed")))
+            .is_err()
+    );
+    task.accept_read(pid, identified(10)).unwrap();
+    assert!(task.reading.take().is_some());
+    assert!(
+        task.accept_read(pid, Ok(Break(window.clone())))
+            .unwrap()
+            .is_some()
+    );
+    task.accept_read(pid, identified(10)).unwrap();
+    assert!(task.reading.is_none());
+    task.accept_read(pid, identified(11)).unwrap();
+    assert!(task.reading.is_some());
+}
+
+#[test]
 fn adopting_an_ax_element_requires_a_successfully_configured_timeout() {
     let raw = unsafe { AXUIElementCreateApplication(std::process::id() as i32) };
     assert!(!raw.is_null());

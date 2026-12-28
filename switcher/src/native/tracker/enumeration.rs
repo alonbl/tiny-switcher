@@ -1,4 +1,4 @@
-use super::{Element, Observer, TrackedApp, Tracker, WindowKey, WindowRead, observers};
+use super::{Element, Observer, TrackedApp, Tracker, Window, WindowKey, WindowRead, observers};
 use crate::native::{WindowElements, observers::observer};
 use anyhow::{Context, Result};
 use std::collections::HashSet;
@@ -108,11 +108,11 @@ impl Tracker {
         if let Some(read) = task.reading.take() {
             let mut changed = false;
             let mut subscribe = None;
-            match read.step(&app.info) {
-                Ok(std::ops::ControlFlow::Continue(next)) => task.reading = Some(next),
-                Ok(std::ops::ControlFlow::Break(window)) => {
+            match task.accept_read(pid, read.step(&app.info)) {
+                Ok(None) => {}
+                Ok(Some(window)) => {
                     let key = window.key;
-                    if task.seen.insert(key) && !self.closed_windows.contains(&key) {
+                    if !self.closed_windows.contains(&key) {
                         let delta = app.windows.adopt_window(window);
                         self.revision += u64::from(delta.visible);
                         changed = delta.document && app.info.browser.is_some();
@@ -120,7 +120,6 @@ impl Tracker {
                     }
                 }
                 Err(error) => {
-                    task.failed = true;
                     eprintln!("tiny-switcher: window in {}: {error:#}", app.info.name);
                 }
             }
@@ -181,6 +180,34 @@ impl Tracker {
 }
 
 impl AppTask {
+    pub(super) fn accept_read(
+        &mut self,
+        pid: i32,
+        result: Result<std::ops::ControlFlow<Window, WindowRead>>,
+    ) -> Result<Option<Window>> {
+        use std::ops::ControlFlow::{Break, Continue};
+        match result {
+            Ok(Continue(next)) => {
+                // List, focused and main elements can all identify the same window.
+                if let WindowRead::Title(_, id) = &next
+                    && self.seen.contains(&WindowKey { pid, id: *id })
+                {
+                    return Ok(None);
+                }
+                self.reading = Some(next);
+                Ok(None)
+            }
+            Ok(Break(window)) => {
+                self.seen.insert(window.key);
+                Ok(Some(window))
+            }
+            Err(error) => {
+                self.failed = true;
+                Err(error)
+            }
+        }
+    }
+
     pub(super) fn recover_inventory(&mut self) {
         if self.reason == EnumerationReason::Periodic {
             self.reason = EnumerationReason::Recovery;
