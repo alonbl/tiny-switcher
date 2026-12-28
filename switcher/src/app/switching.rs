@@ -200,15 +200,17 @@ impl App {
                 self.action(Action::Confirm)
             }
             ui::MouseCommand::Close => {
-                session.close_requested = true;
-                self.overlay_refresh = Instant::now();
                 match action.window_id {
                     Some(id) => self.tracker.close(WindowKey {
                         pid: action.pid,
                         id,
                     }),
                     None => native::quit(action.pid),
-                }
+                }?;
+                let now = Instant::now();
+                session.watch_close(index, now);
+                self.overlay_refresh = now;
+                Ok(())
             }
         }
     }
@@ -281,15 +283,16 @@ impl App {
     }
 
     pub(super) fn refresh_overlay(&mut self) -> Result<()> {
-        let Some(session) = self.session.as_ref() else {
+        let Some(session) = self.session.as_mut() else {
             return Ok(());
         };
-        if Instant::now() < self.overlay_refresh {
+        let now = Instant::now();
+        if now < self.overlay_refresh {
             return Ok(());
         }
-        let (mode, scope, close_requested) =
-            (session.mode, session.scope_pid, session.close_requested);
-        if close_requested && !self.tracker.is_reconciling() {
+        let (mode, scope) = (session.mode, session.scope_pid);
+        if session.awaiting_close(now) && !self.tracker.is_reconciling() {
+            self.overlay_refresh = now + super::OVERLAY_REFRESH;
             self.synchronize()?;
         }
         let mut entries = self.entries(mode, scope);

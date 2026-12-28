@@ -16,6 +16,25 @@ fn replacement_and_termination_retire_focus_deadlines() {
     assert_eq!(history.focus_due(now + Duration::from_secs(4)), None);
 }
 
+#[test]
+fn close_polling_stops_on_confirmation_or_timeout_even_when_refused() {
+    let now = Instant::now();
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10), entry(1, 20)],
+        false,
+        false,
+    )
+    .unwrap();
+    session.watch_close(0, now);
+    session.refresh(vec![entry(1, 10)]);
+    assert!(session.awaiting_close(now + Duration::from_secs(1)));
+    assert!(!session.awaiting_close(now + Duration::from_secs(2)));
+    session.watch_close(0, now);
+    session.refresh(vec![entry(1, 20)]);
+    assert!(!session.awaiting_close(now));
+}
+
 fn entry(pid: i32, id: u32) -> Entry {
     Entry {
         pid,

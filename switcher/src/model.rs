@@ -225,11 +225,17 @@ pub enum LayoutUpdate {
     Commit,
 }
 
+struct CloseRequest {
+    pid: i32,
+    window_id: Option<u32>,
+    deadline: Instant,
+}
+
 pub struct Session {
     pub mode: Mode,
     pub entries: Vec<Entry>,
     pub selected: usize,
-    pub close_requested: bool,
+    close_request: Option<CloseRequest>,
     pub scope_pid: Option<i32>,
     commit_pending: bool,
     layout_deadline: Option<Instant>,
@@ -252,7 +258,7 @@ impl Session {
             scope_pid: (mode == Mode::AppWindows).then(|| entries[0].pid),
             entries,
             selected: 0,
-            close_requested: false,
+            close_request: None,
             commit_pending: false,
             layout_deadline: Some(Instant::now() + Duration::from_secs(2)),
             columns: None,
@@ -359,7 +365,28 @@ impl Session {
         }
     }
 
+    pub fn watch_close(&mut self, index: usize, now: Instant) {
+        let entry = &self.entries[index];
+        self.close_request = Some(CloseRequest {
+            pid: entry.pid,
+            window_id: entry.window_id,
+            deadline: now + Duration::from_secs(2),
+        });
+    }
+
+    pub fn awaiting_close(&mut self, now: Instant) -> bool {
+        self.close_request
+            .take_if(|request| now >= request.deadline);
+        self.close_request.is_some()
+    }
+
     pub fn refresh(&mut self, updates: Vec<Entry>) -> bool {
+        self.close_request.take_if(|request| {
+            !updates.iter().any(|entry| {
+                entry.pid == request.pid
+                    && (request.window_id.is_none() || entry.window_id == request.window_id)
+            })
+        });
         let mut positions: HashMap<_, _> = self
             .entries
             .iter()
