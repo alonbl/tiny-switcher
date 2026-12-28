@@ -261,6 +261,19 @@ fn uncached_foreground_window_waits_for_enumeration_before_replaying_release() {
 }
 
 #[test]
+fn cancelling_a_switch_releases_priority_without_dropping_the_refresh() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let pid = std::process::id() as i32;
+    app.tracker.apps.get_mut(&pid).unwrap().windows = Default::default();
+    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.prioritize_pending_switch();
+    assert_eq!(app.tracker.fixture_priority(), Some(pid));
+    app.action(Action::Cancel).unwrap();
+    assert_eq!(app.tracker.fixture_priority(), None);
+    assert!(app.tracker.enumerating(pid));
+}
+
+#[test]
 fn release_during_initial_inventory_can_be_cancelled_before_replay() {
     let (_directory, _events, mut app) = make_fixture(true);
     app.tracker.fixture_initializing();

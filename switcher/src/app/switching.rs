@@ -176,7 +176,6 @@ impl App {
                 self.tracker.ensure_window_enumeration(pid);
             }
             if needs_focus || missing_window || self.tracker.initializing(pid) {
-                self.tracker.prioritize_startup(pid);
                 self.switching.wait_for_startup(pid, input);
                 return Ok(());
             }
@@ -404,6 +403,9 @@ impl App {
     }
 
     pub(super) fn cancel_session(&mut self, error: Option<&str>) -> Result<()> {
+        if let Some(startup) = &self.switching.startup {
+            self.tracker.release_priority(startup.pid);
+        }
         self.switching.cancel(error.is_some());
         match error {
             Some(message) => self.ui.error(message),
@@ -437,6 +439,17 @@ impl App {
         Ok(true)
     }
 
+    pub(super) fn prioritize_pending_switch(&mut self) {
+        if let Some(startup) = &self.switching.startup {
+            let pid = startup.pid;
+            if self.tracker.initializing(pid) || self.focused_window_missing(pid) {
+                self.tracker.prioritize_enumeration(pid);
+            } else {
+                self.tracker.release_priority(pid);
+            }
+        }
+    }
+
     pub(super) fn resume_startup(&mut self, now: Instant) -> Result<()> {
         if let Some(startup) = &self.switching.startup
             && !self.tracker.initializing(startup.pid)
@@ -455,6 +468,7 @@ impl App {
             {
                 return self.cancel_session(None);
             }
+            self.tracker.release_priority(pid);
             self.switching.startup = None;
             let Some(input) = self.switching.pending_actions.pop_front() else {
                 bail!("Missing initial switching input");

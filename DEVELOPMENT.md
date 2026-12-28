@@ -300,7 +300,9 @@ liveness, individual subscriptions, minimized state and full-screen state.
 Sweeps, new notifications, overdue retries, remote adoption and application
 enumeration take turns sharing a 10 ms budget. Reads resume between AX calls
 on the owning thread, rotating between sources even during partial reads.
-The first foreground enumeration gets priority. While it is outstanding,
+The first foreground enumeration and any foreground refresh blocking a
+shortcut get every other application turn. Completion or cancellation ends
+the priority without dropping outstanding work. While waiting for discovery,
 the core queues the gesture, including early release, for up to two seconds.
 The overlay delay starts at the original key press, not at inventory completion.
 Individual operations can exceed that

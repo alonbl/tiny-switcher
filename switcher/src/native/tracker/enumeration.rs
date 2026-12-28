@@ -74,9 +74,19 @@ impl Tracker {
 
     pub fn prioritize_startup(&mut self, pid: i32) {
         if self.initializing(pid) {
+            self.prioritize_enumeration(pid);
+        }
+    }
+
+    pub fn prioritize_enumeration(&mut self, pid: i32) {
+        if self.startup_priority != Some(pid) && self.enumerating(pid) {
             self.startup_priority = Some(pid);
             self.prioritize_app(pid);
         }
+    }
+
+    pub fn release_priority(&mut self, pid: i32) {
+        self.startup_priority.take_if(|priority| *priority == pid);
     }
 
     fn prioritize_app(&mut self, pid: i32) {
@@ -162,9 +172,7 @@ impl Tracker {
             }
         }
         app.initializing = false;
-        if self.startup_priority == Some(pid) {
-            self.startup_priority = None;
-        }
+        self.release_priority(pid);
         self.revision += u64::from(closed != self.app_windows_closed(pid));
         if let Some(reason) = task.repeat {
             self.queue_app(pid, reason);
@@ -174,7 +182,7 @@ impl Tracker {
 
     fn requeue_app(&mut self, pid: i32) {
         self.applications.push_back(pid);
-        // Give the initial foreground pass every other application turn.
+        // Give the foreground pass every other application turn.
         if let Some(priority) = self.startup_priority
             && priority != pid
         {

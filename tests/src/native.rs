@@ -31,6 +31,10 @@ impl TrackedApp {
 }
 
 impl Tracker {
+    pub(crate) fn fixture_priority(&self) -> Option<i32> {
+        self.startup_priority
+    }
+
     pub(crate) fn fixture_initializing(&mut self) {
         let app = tracked_app();
         let pid = app.info.pid;
@@ -101,6 +105,32 @@ fn missing_foreground_window_promotes_a_periodic_pass_without_restarting_it() {
     tracker.step_app(pid, Instant::now());
     assert!(!tracker.enumerating(pid));
     assert!(!tracker.is_reconciling());
+}
+
+#[test]
+fn foreground_refresh_shares_turns_and_releases_priority_on_completion() {
+    let mut tracker = Tracker::default();
+    tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    for other in [pid + 1, pid + 2] {
+        let mut app = tracked_app();
+        app.info.pid = other;
+        tracker.apps.insert(other, app);
+        tracker.queue_refresh(other);
+    }
+    tracker.ensure_window_enumeration(pid);
+    for expected in [pid, pid + 1, pid, pid + 2] {
+        tracker.prioritize_enumeration(pid);
+        assert_eq!(tracker.applications.pop_front(), Some(expected));
+        tracker.requeue_app(expected);
+    }
+    assert_eq!(tracker.applications.pop_front(), Some(pid));
+    let task = tracker.apps.get_mut(&pid).unwrap().task.as_mut().unwrap();
+    task.stage = AppStage::Enumerate;
+    task.cursor = WindowElements::Done(true);
+    tracker.step_app(pid, Instant::now());
+    assert!(tracker.startup_priority.is_none());
+    assert_eq!(tracker.applications, [pid + 1, pid + 2]);
 }
 
 #[test]

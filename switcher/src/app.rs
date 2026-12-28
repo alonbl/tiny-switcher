@@ -397,6 +397,7 @@ impl App {
             for pid in batch.refresh {
                 self.tracker.queue_refresh(pid);
             }
+            self.prioritize_pending_switch();
             let result = self.tracker.reconcile();
             if result.browser_metadata_changed {
                 self.browser_icons.changed();
