@@ -9,6 +9,7 @@ final class PreviewScheduler {
   private var visibleCards: Set<WindowCard> = []
   private(set) var pending: ArraySlice<WindowCard> = []
   private(set) var inFlight: WindowCard?
+  private var inFlightGeneration: UInt64 = 0
   private var inFlightRevision: UInt64 = 0
   private(set) var capturing = false
   private(set) var refreshTimer: Timer?
@@ -68,7 +69,9 @@ final class PreviewScheduler {
     var refresh: [WindowCard] = []
     var next = TimeInterval.infinity
     for card in cards {
-      if card === inFlight && card.previewRevision == inFlightRevision {
+      if card === inFlight && generation == inFlightGeneration
+        && card.previewRevision == inFlightRevision
+      {
         let deadline = (card.lastAttempt ?? now) + refreshInterval
         if deadline > now { next = min(next, deadline) }
         continue
@@ -101,6 +104,7 @@ final class PreviewScheduler {
         let token = generation
         let revision = card.previewRevision
         inFlight = card
+        inFlightGeneration = token
         inFlightRevision = revision
         defer {
           inFlight = nil

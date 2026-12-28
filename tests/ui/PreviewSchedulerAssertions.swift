@@ -249,12 +249,13 @@ extension SwitcherUI {
     else {
       throw UiError("Workspace recovery failed to retire capture state or disturbed the overlay")
     }
+    fixture.pauseOnNextRequest = true
     fixture.paused = false
-    try await waitUntil { !ui.overlay.previews.capturing }
+    try await waitUntil { fixture.paused }
     guard ui.overlay.cards[0].preview.image === previousImage else {
       throw UiError("A pre-recovery capture replaced a valid preview")
     }
-    ui.overlay.previews.requestPreviews()
+    fixture.paused = false
     try await waitUntil { !ui.overlay.previews.capturing }
     guard ui.overlay.cards[0].preview.image != nil,
       ui.overlay.cards[0].preview.image !== previousImage,
