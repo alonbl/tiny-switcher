@@ -138,6 +138,46 @@ fn idle_snapshot_expires_and_worker_exit_releases_a_fresh_snapshot() {
 }
 
 #[test]
+fn broken_profiles_do_not_hide_healthy_icons_or_turn_read_errors_into_misses() {
+    let (root, _db) = fixture();
+    let broken = root.path().join("Profiles/broken");
+    fs::create_dir(&broken).unwrap();
+    let database = broken.join("favicons.sqlite");
+    fs::write(root.path().join("profiles.ini"),
+        "[Profile0]\nPath=Profiles/broken\nIsRelative=1\n[Profile1]\nPath=Profiles/default\nIsRelative=1\n").unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut cache = Cache::new(root.path().into());
+    for contents in [b"corrupt".as_slice(), b""] {
+        fs::write(&database, contents).unwrap();
+        cache.refresh(&stop, deadline()).unwrap();
+        let exact = cache
+            .lookup("https://example.test/page", &stop, deadline())
+            .unwrap()
+            .unwrap();
+        assert_eq!(exact.data, [1, 2, 3]);
+        assert!(!exact.site_icon && !exact.retry);
+        let fallback = cache
+            .lookup("https://example.test/other", &stop, deadline())
+            .unwrap()
+            .unwrap();
+        assert!(fallback.site_icon && fallback.retry);
+        assert!(
+            cache
+                .lookup("https://other.test/", &stop, deadline())
+                .is_err()
+        );
+    }
+    fs::remove_file(database).unwrap();
+    cache.refresh(&stop, deadline()).unwrap();
+    assert!(
+        cache
+            .lookup("https://other.test/", &stop, deadline())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn exact_icons_across_profiles_precede_same_origin_fallback() {
     let (root, db) = fixture();
     let other = crate::process_fixture::test_directory();
@@ -277,7 +317,7 @@ fn cancelled_snapshot_and_invalid_registry_fail_explicitly() {
 #[test]
 fn changed_cache_is_rejected_instead_of_publishing_a_mixed_snapshot() {
     let (root, db) = fixture();
-    let captured = sources(profiles(root.path()).unwrap()).unwrap();
+    let captured = profiles(root.path()).unwrap();
     db.execute("UPDATE moz_icons SET data=x'070809'", [])
         .unwrap();
     let stop = Arc::new(AtomicBool::new(false));

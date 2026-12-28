@@ -370,8 +370,9 @@ page contents. Firefox can hold an exclusive database lock, so the worker copies
 the database and WAL, including their saved page-to-icon mappings, into a
 private temporary directory. Device/inode, size,
 modification and change timestamps must remain unchanged across the copy;
-SQLite validates the recovered copy before queries. Changed or failed snapshots
-are reported and retried while the overlay remains open.
+SQLite validates each recovered copy before queries. A failed profile does
+not prevent matches in healthy profiles. With an incomplete search, a miss
+reports a read error and a same-origin fallback remains eligible for retry.
 Unchanged snapshots are reused. Source databases are never opened for writing.
 
 Firefox snapshots are limited to 16 profiles and 64 MiB in total. Copying checks

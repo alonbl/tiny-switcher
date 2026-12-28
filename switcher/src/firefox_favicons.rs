@@ -44,7 +44,13 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
     }))
 }
 
-fn profiles(root: &Path) -> Result<Vec<PathBuf>> {
+#[derive(Debug, Default)]
+struct Sources {
+    files: Vec<Source>,
+    failure: Option<String>,
+}
+
+fn profiles(root: &Path) -> Result<Sources> {
     let mut text = String::new();
     File::open(root.join("profiles.ini"))
         .context("Cannot read Firefox profiles.ini")?
@@ -54,48 +60,55 @@ fn profiles(root: &Path) -> Result<Vec<PathBuf>> {
         text.len() <= 64 * 1024,
         "Firefox profile registry exceeds its size limit"
     );
-    let mut paths = Vec::new();
-    let mut profile = false;
+    let mut sources = Sources::default();
+    let mut lines = text
+        .lines()
+        .map(|line| line.trim().trim_start_matches('\u{feff}'))
+        .peekable();
+    let mut paths = std::collections::HashSet::new();
+    while let Some(line) = lines.next() {
+        let Some(suffix) = line
+            .strip_prefix("[Profile")
+            .and_then(|s| s.strip_suffix(']'))
+        else {
+            continue;
+        };
+        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let section = std::iter::from_fn(|| lines.next_if(|line| !line.starts_with('[')));
+        let path = profile_path(root, section);
+        let result = path.and_then(|path| {
+            if !paths.insert(path.clone()) {
+                return Ok(None);
+            }
+            Source::read(path)
+        });
+        ensure!(
+            paths.len() <= 16,
+            "Firefox favicon lookup exceeds its profile limit"
+        );
+        match result {
+            Ok(Some(file)) => sources.files.push(file),
+            Ok(None) => {}
+            Err(error) => {
+                sources.failure.get_or_insert_with(|| format!("{error:#}"));
+            }
+        }
+    }
+    if sources.files.is_empty()
+        && let Some(error) = sources.failure
+    {
+        anyhow::bail!("{error}");
+    }
+    Ok(sources)
+}
+
+fn profile_path<'a>(root: &Path, lines: impl Iterator<Item = &'a str>) -> Result<PathBuf> {
     let mut path = None;
     let mut relative = None;
-    for line in text.lines().chain(std::iter::once("[End]")) {
-        let line = line.trim().trim_start_matches('\u{feff}');
-        if line.starts_with('[') && line.ends_with(']') {
-            if profile {
-                let path = PathBuf::from(path.take().context("Firefox profile has no path")?);
-                let path = match relative
-                    .take()
-                    .context("Firefox profile has no IsRelative flag")?
-                {
-                    true => {
-                        ensure!(
-                            !path.as_os_str().is_empty()
-                                && path
-                                    .components()
-                                    .all(|part| matches!(part, Component::Normal(_))),
-                            "Invalid relative Firefox profile path"
-                        );
-                        root.join(path)
-                    }
-                    false => {
-                        ensure!(path.is_absolute(), "Invalid absolute Firefox profile path");
-                        path
-                    }
-                }
-                .join("favicons.sqlite");
-                if !paths.contains(&path) && path.try_exists()? {
-                    paths.push(path);
-                    ensure!(
-                        paths.len() <= 16,
-                        "Firefox favicon lookup exceeds its profile limit"
-                    );
-                }
-            }
-            let section = &line[1..line.len() - 1];
-            profile = section.strip_prefix("Profile").is_some_and(|suffix| {
-                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
-            });
-        } else if profile && let Some((key, value)) = line.split_once('=') {
+    for line in lines {
+        if let Some((key, value)) = line.split_once('=') {
             match key.trim() {
                 "Path" => {
                     ensure!(path.is_none(), "Duplicate Firefox profile path");
@@ -116,29 +129,42 @@ fn profiles(root: &Path) -> Result<Vec<PathBuf>> {
             }
         }
     }
-    Ok(paths)
+    let path = PathBuf::from(path.context("Firefox profile has no path")?);
+    let path = if relative.context("Firefox profile has no IsRelative flag")? {
+        ensure!(
+            !path.as_os_str().is_empty()
+                && path
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_))),
+            "Invalid relative Firefox profile path"
+        );
+        root.join(path)
+    } else {
+        ensure!(path.is_absolute(), "Invalid absolute Firefox profile path");
+        path
+    };
+    Ok(path.join("favicons.sqlite"))
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Source {
     path: PathBuf,
     database: Stamp,
     wal: Option<Stamp>,
 }
 
-fn sources(paths: Vec<PathBuf>) -> Result<Vec<Source>> {
-    paths
-        .into_iter()
-        .map(|path| {
-            let database = stamp(&path)?.context("Firefox favicon cache disappeared")?;
-            let wal = stamp(&path.with_extension("sqlite-wal"))?;
-            Ok(Source {
-                path,
-                database,
-                wal,
-            })
-        })
-        .collect()
+impl Source {
+    fn read(path: PathBuf) -> Result<Option<Self>> {
+        let Some(database) = stamp(&path)? else {
+            return Ok(None);
+        };
+        let wal = stamp(&path.with_extension("sqlite-wal"))?;
+        Ok(Some(Source {
+            path,
+            database,
+            wal,
+        }))
+    }
 }
 
 fn copy(
@@ -179,89 +205,106 @@ struct Snapshot {
     databases: Vec<Connection>,
     _directory: TempDir,
     sources: Vec<Source>,
+    failure: Option<String>,
     expires: Instant,
 }
 
 impl Snapshot {
     fn read(
-        sources: Vec<Source>,
+        sources: Sources,
         cancelled: &Arc<AtomicBool>,
         batch_deadline: Instant,
     ) -> Result<Self> {
-        let bytes: u64 = sources
-            .iter()
-            .map(|source| {
-                source
-                    .database
-                    .bytes
-                    .saturating_add(source.wal.as_ref().map_or(0, |wal| wal.bytes))
-            })
-            .try_fold(0_u64, |sum, bytes| sum.checked_add(bytes))
-            .context("Firefox favicon cache size overflow")?;
-        ensure!(
-            bytes <= MAXIMUM_SNAPSHOT_BYTES,
-            "Firefox favicon caches exceed their size limit"
-        );
+        let mut remaining = MAXIMUM_SNAPSHOT_BYTES;
+        let mut failure = sources.failure;
+        let mut databases = Vec::new();
         let directory = tempfile::Builder::new()
             .prefix("tiny-switcher-firefox-")
             // The copied cache lists visited pages.
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
         let deadline = batch_deadline.min(Instant::now() + QUERY_TIMEOUT);
-        for (index, source) in sources.iter().enumerate() {
+        for (index, source) in sources.files.iter().enumerate() {
+            ensure!(!stopping(cancelled), "Firefox favicon snapshot cancelled");
+            let size = source
+                .database
+                .bytes
+                .saturating_add(source.wal.as_ref().map_or(0, |wal| wal.bytes));
+            let Some(left) = remaining.checked_sub(size) else {
+                failure
+                    .get_or_insert_with(|| "Firefox favicon caches exceed their size limit".into());
+                continue;
+            };
             let root = directory.path().join(index.to_string());
-            fs::create_dir(&root)?;
-            copy(
-                &source.path,
-                &root.join("favicons.sqlite"),
-                source.database.bytes,
-                cancelled,
-                deadline,
-            )?;
-            if let Some(wal) = &source.wal {
-                copy(
-                    &source.path.with_extension("sqlite-wal"),
-                    &root.join("favicons.sqlite-wal"),
-                    wal.bytes,
-                    cancelled,
-                    deadline,
-                )?;
+            remaining = left;
+            match Self::open_profile(source, &root, cancelled, deadline) {
+                Ok(db) => databases.push(db),
+                Err(error) => {
+                    if stopping(cancelled) || Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                    failure.get_or_insert_with(|| format!("{error:#}"));
+                }
             }
         }
-        let after = self::sources(sources.iter().map(|source| source.path.clone()).collect())?;
-        ensure!(
-            sources == after,
-            "Firefox favicon cache changed during snapshot; retry"
-        );
-        let mut databases = Vec::new();
-        for index in 0..sources.len() {
-            ensure!(!stopping(cancelled), "Firefox favicon snapshot cancelled");
-            let budget = query_budget(batch_deadline)?;
-            // SQLite recovers the copied WAL into our private snapshot, never Firefox's files.
-            let db = Connection::open_with_flags(
-                directory
-                    .path()
-                    .join(index.to_string())
-                    .join("favicons.sqlite"),
-                OpenFlags::SQLITE_OPEN_READ_WRITE,
-            )?;
-            db.execute_batch("PRAGMA query_only = ON")?;
-            query(&db, cancelled, budget, |db| {
-                let result: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
-                ensure!(
-                    result == "ok",
-                    "Firefox favicon snapshot failed its integrity check"
-                );
-                Ok(())
-            })?;
-            databases.push(db);
+        if databases.is_empty()
+            && let Some(error) = failure
+        {
+            anyhow::bail!("{error}");
         }
         Ok(Self {
             databases,
             _directory: directory,
-            sources,
+            sources: sources.files,
+            failure,
             expires: Instant::now() + SNAPSHOT_IDLE,
         })
+    }
+
+    fn open_profile(
+        source: &Source,
+        root: &Path,
+        cancelled: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<Connection> {
+        fs::create_dir(root)?;
+        copy(
+            &source.path,
+            &root.join("favicons.sqlite"),
+            source.database.bytes,
+            cancelled,
+            deadline,
+        )?;
+        if let Some(wal) = &source.wal {
+            copy(
+                &source.path.with_extension("sqlite-wal"),
+                &root.join("favicons.sqlite-wal"),
+                wal.bytes,
+                cancelled,
+                deadline,
+            )?;
+        }
+        ensure!(
+            Source::read(source.path.clone())?.as_ref() == Some(source),
+            "Firefox favicon cache changed during snapshot; retry"
+        );
+        ensure!(!stopping(cancelled), "Firefox favicon snapshot cancelled");
+        let budget = query_budget(deadline)?;
+        // SQLite recovers the copied WAL into our private snapshot, never Firefox's files.
+        let db = Connection::open_with_flags(
+            root.join("favicons.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        db.execute_batch("PRAGMA query_only = ON")?;
+        query(&db, cancelled, budget, |db| {
+            let result: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+            ensure!(
+                result == "ok",
+                "Firefox favicon snapshot failed its integrity check"
+            );
+            Ok(())
+        })?;
+        Ok(db)
     }
 }
 
@@ -327,9 +370,11 @@ impl Cache {
     }
 
     pub(super) fn refresh(&mut self, cancelled: &Arc<AtomicBool>, deadline: Instant) -> Result<()> {
-        let sources = sources(profiles(&self.root)?)?;
+        let sources = profiles(&self.root)?;
         if let Some(snapshot) = &mut self.snapshot
-            && snapshot.sources == sources
+            && snapshot.failure.is_none()
+            && sources.failure.is_none()
+            && snapshot.sources == sources.files
         {
             snapshot.expires = Instant::now() + SNAPSHOT_IDLE;
         } else {
@@ -377,25 +422,38 @@ impl Cache {
                 (&*root_icon, Match::RootIcon, true),
                 (&*pattern, Match::Site, true),
             ]);
-        let mut invalid = false;
+        let mut failure = snapshot.failure.clone();
         for (value, kind, site_icon) in searches {
             for db in &snapshot.databases {
-                match query(db, cancelled, query_budget(deadline)?, |db| {
+                let limit = deadline.min(Instant::now() + QUERY_TIMEOUT);
+                match query(db, cancelled, query_budget(limit)?, |db| {
                     lookup(db, value, kind)
-                })? {
-                    Some(Raster::Usable(bytes)) => {
+                }) {
+                    Ok(Some(Raster::Usable(bytes))) => {
                         return Ok(Some(IconData {
                             data: bytes,
                             site_icon,
-                            retry: false,
+                            retry: site_icon && failure.is_some(),
                         }));
                     }
-                    Some(Raster::Invalid) => invalid = true,
-                    None => {}
+                    Ok(Some(Raster::Invalid)) => {
+                        failure.get_or_insert_with(|| {
+                            "Cannot read a bounded Firefox raster favicon".into()
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        if stopping(cancelled) || Instant::now() >= limit {
+                            return Err(error);
+                        }
+                        failure.get_or_insert_with(|| format!("{error:#}"));
+                    }
                 }
             }
         }
-        ensure!(!invalid, "Cannot read a bounded Firefox raster favicon");
+        if let Some(error) = failure {
+            anyhow::bail!("{error}");
+        }
         Ok(None)
     }
 }
