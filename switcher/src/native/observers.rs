@@ -177,7 +177,32 @@ impl Subscriptions {
 pub(super) struct Observer {
     raw: AXObserverRef,
     subscriptions: Subscriptions,
-    resync: bool,
+    resync: FocusRecovery,
+}
+
+#[derive(Default)]
+struct FocusRecovery {
+    due: Option<Instant>,
+    attempts: u8,
+}
+
+impl FocusRecovery {
+    fn start(now: Instant) -> Self {
+        Self {
+            due: Some(now),
+            attempts: 3,
+        }
+    }
+
+    fn attempt<T>(&mut self, now: Instant, read: impl FnOnce() -> Result<T>) -> Option<Result<T>> {
+        self.due.take_if(|due| *due <= now)?;
+        let result = read();
+        self.attempts -= 1;
+        if result.is_err() && self.attempts > 0 {
+            self.due = Some(now + Duration::from_secs(2));
+        }
+        Some(result)
+    }
 }
 
 impl Observer {
@@ -211,21 +236,33 @@ impl Observer {
         let (more, recovered) = self.subscriptions.step(pid, Instant::now(), |name| {
             Self::subscribe(self.raw, app, name, ptr::null_mut())
         });
-        self.resync |= recovered == Recovery::Focus;
+        if recovered == Recovery::Focus {
+            self.resync = FocusRecovery::start(Instant::now());
+        }
         (more, recovered)
     }
 
+    pub(super) fn cancel_recovery(&mut self) {
+        self.resync = FocusRecovery::default();
+    }
+
     pub(super) fn recover_focus(&mut self, pid: i32, app: &Element) -> Option<Element> {
-        if std::mem::take(&mut self.resync) && Self::is_frontmost(pid) {
-            match app
-                .attribute("AXFocusedWindow")
-                .and_then(|value| value.map(Element::new).transpose())
-            {
-                Ok(Some(window)) => return Some(window),
-                Ok(None) => emit(Event::Focus(pid, None)),
-                Err(error) => {
-                    eprintln!("tiny-switcher: focus after observer recovery PID {pid}: {error:#}")
-                }
+        match self.resync.attempt(Instant::now(), || {
+            if frontmost()? != Some(pid) {
+                return Ok(None);
+            }
+            let window = app
+                .attribute("AXFocusedWindow")?
+                .map(Element::new)
+                .transpose()?;
+            if window.is_none() {
+                emit(Event::Focus(pid, None));
+            }
+            Ok(window)
+        })? {
+            Ok(window) => return window,
+            Err(error) => {
+                eprintln!("tiny-switcher: focus after observer recovery PID {pid}: {error:#}")
             }
         }
         None
@@ -308,7 +345,11 @@ pub(super) fn observer(pid: i32, recovering: bool) -> Result<Observer> {
     let observer = Observer {
         raw,
         subscriptions: Subscriptions::new(Instant::now()),
-        resync: recovering,
+        resync: if recovering {
+            FocusRecovery::start(Instant::now())
+        } else {
+            FocusRecovery::default()
+        },
     };
     unsafe {
         CFRunLoopAddSource(

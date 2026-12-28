@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn focus_recovery_retries_transient_failures_but_stops_after_success_or_exhaustion() {
+    let now = Instant::now();
+    let delay = Duration::from_secs(2);
+    let mut recovery = FocusRecovery::start(now);
+    let fail = || -> Result<u32> { anyhow::bail!("unresponsive") };
+    assert!(recovery.attempt(now, fail).unwrap().is_err());
+    assert!(recovery.attempt(now, || Ok(10)).is_none());
+    assert_eq!(
+        recovery.attempt(now + delay, || Ok(20)).unwrap().unwrap(),
+        20
+    );
+    assert!(recovery.attempt(now + delay * 2, fail).is_none());
+    let mut recovery = FocusRecovery::start(now);
+    for n in 0..3 {
+        assert!(recovery.attempt(now + delay * n, fail).unwrap().is_err());
+    }
+    assert!(recovery.attempt(now + delay * 3, fail).is_none());
+}
+
 impl Subscriptions {
     pub(crate) fn retry(
         &mut self,

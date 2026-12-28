@@ -38,6 +38,19 @@ enum EnumerationReason {
 }
 
 impl Tracker {
+    pub fn cancel_focus_recovery(&mut self, pid: i32) {
+        if let Some(app) = self.apps.get_mut(&pid) {
+            if let Some(observer) = &mut app.observer {
+                observer.cancel_recovery();
+            }
+            if let Some(task) = &mut app.task
+                && matches!(task.stage, AppStage::FocusId(_))
+            {
+                task.stage = AppStage::Focus;
+            }
+        }
+    }
+
     pub(super) fn cancel_app_tasks(&mut self, removed: &HashSet<i32>) {
         if self
             .startup_priority

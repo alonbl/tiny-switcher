@@ -252,6 +252,7 @@ impl App {
     }
 
     fn observe_focus(&mut self, batch: &mut EventBatch, pid: i32, id: Option<u32>) {
+        self.tracker.cancel_focus_recovery(pid);
         self.activation_read = None;
         if self.history.observe(pid, id) {
             #[cfg(debug_assertions)]
