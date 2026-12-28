@@ -232,6 +232,25 @@ extension SwitcherUI {
     guard ui.overlay.cards.allSatisfy({ $0.previewMessage.isHidden && $0.lastError == nil }) else {
       throw UiError("Successful refresh retained an obsolete error")
     }
+    fixture.paused = true
+    for card in ui.overlay.cards { card.lastAttempt = nil }
+    ui.overlay.previews.requestPreviews()
+    try await waitUntil { ui.overlay.previews.inFlight != nil }
+    fixture.allowed = false
+    ui.overlay.previews.requestPreviews()
+    fixture.paused = false
+    try await waitUntil { !ui.overlay.previews.capturing }
+    guard
+      ui.overlay.cards.allSatisfy({
+        $0.preview.image == nil && !$0.previewMessage.isHidden
+          && $0.previewMessage.stringValue.contains("Permission required")
+      })
+    else { throw UiError("Permission loss retained or restored a preview") }
+    fixture.allowed = true
+    ui.overlay.previews.requestPreviews()
+    try await waitUntil { !ui.overlay.previews.capturing }
+    guard ui.overlay.cards.allSatisfy({ $0.preview.image != nil && $0.previewMessage.isHidden })
+    else { throw UiError("Permission recovery did not refresh visible previews") }
     ui.overlay.hide()
     fixture.paused = true
     ui.overlay.show(generation: 2, mode: .allWindows, entries: entries, selected: 1)

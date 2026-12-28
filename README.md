@@ -150,8 +150,9 @@ Grant permissions in **System Settings > Privacy & Security**:
   Full Disk Access...** in the menu, enable tiny-switcher, and restart.
   Switching and previews do not depend on this permission.
 
-Without Screen Recording access, switching still works but previews show a
-permission message.
+Without Screen Recording access, switching still works. When the switcher
+detects permission loss, it clears existing previews and shows a permission
+message instead. Ordinary capture failures retain the previous image.
 
 ## Troubleshooting
 
