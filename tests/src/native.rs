@@ -285,7 +285,9 @@ fn retain_live_windows(
 ) -> Vec<WindowKey> {
     let keys: Vec<_> = cached.iter().map(|w| w.key).collect();
     keys.into_iter()
-        .filter_map(|key| retain_live_window(cached, key, recovering, &mut check))
+        .filter(|&key| {
+            retain_live_window(cached, key, recovering, &mut check) == RefreshOutcome::Closed
+        })
         .collect()
 }
 
@@ -300,9 +302,12 @@ fn keyed_cursor_survives_removals_rediscovery_and_missing_targets() {
     let last = windows[2].key;
     assert_eq!(
         retain_live_window(&mut windows, first, false, |_| Ok(false)),
-        Some(first)
+        RefreshOutcome::Closed
     );
-    assert!(retain_live_window(&mut windows, first, false, |_| unreachable!()).is_none());
+    assert_eq!(
+        retain_live_window(&mut windows, first, false, |_| unreachable!()),
+        RefreshOutcome::Missing
+    );
     merge_windows(
         &mut windows,
         vec![cached_window(3, "Moved"), cached_window(1, "New")],
@@ -310,7 +315,14 @@ fn keyed_cursor_survives_removals_rediscovery_and_missing_targets() {
     assert_eq!(windows.len(), 3);
     assert_eq!(windows.by_key(first).unwrap().title, "New");
     assert_eq!(windows.by_key(last).unwrap().title, "Moved");
-    assert!(retain_live_window(&mut windows, last, true, |_| Ok(false)).is_none());
+    assert_eq!(
+        retain_live_window(&mut windows, last, true, |_| bail!("timeout")),
+        RefreshOutcome::Failed
+    );
+    assert_eq!(
+        retain_live_window(&mut windows, last, true, |_| Ok(false)),
+        RefreshOutcome::Retired
+    );
     assert!(windows.by_key(last).is_none());
     assert_eq!(windows.by_key(first).unwrap().title, "New");
 }

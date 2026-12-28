@@ -83,26 +83,40 @@ fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RefreshOutcome {
+    Missing,
+    Live,
+    Closed,
+    Retired,
+    Failed,
+}
+
 fn retain_live_window(
     cached: &mut WindowCache,
     key: WindowKey,
     recovering: bool,
     check: impl FnOnce(&mut Window) -> Result<bool>,
-) -> Option<WindowKey> {
-    match check(cached.by_key_mut(key)?) {
-        Ok(true) => None,
+) -> RefreshOutcome {
+    let Some(window) = cached.by_key_mut(key) else {
+        return RefreshOutcome::Missing;
+    };
+    match check(window) {
+        Ok(true) => RefreshOutcome::Live,
         Ok(false) => {
             cached.remove(key);
             if recovering {
                 eprintln!(
                     "tiny-switcher: invalidated AX handle for {key:?}; closure unconfirmed after workspace change"
                 );
+                RefreshOutcome::Retired
+            } else {
+                RefreshOutcome::Closed
             }
-            (!recovering).then_some(key)
         }
         Err(error) => {
             eprintln!("tiny-switcher: cannot confirm closure of {key:?}: {error:#}");
-            None
+            RefreshOutcome::Failed
         }
     }
 }
@@ -273,18 +287,14 @@ impl Tracker {
             |key, stage| {
                 let app = self.apps.get_mut(&key.pid)?;
                 if stage == Check::Live {
-                    let mut next = None;
-                    self.closed_windows.extend(retain_live_window(
-                        &mut app.windows,
-                        key,
-                        self.recovering,
-                        |window| {
-                            let live = window.is_live()?;
-                            next = live.then_some(Check::Subscriptions);
-                            Ok(live)
-                        },
-                    ));
-                    return next;
+                    let outcome =
+                        retain_live_window(&mut app.windows, key, self.recovering, |window| {
+                            window.is_live()
+                        });
+                    if outcome == RefreshOutcome::Closed {
+                        self.closed_windows.insert(key);
+                    }
+                    return (outcome == RefreshOutcome::Live).then_some(Check::Subscriptions);
                 }
                 let window = app.windows.by_key_mut(key)?;
                 match stage {
@@ -338,29 +348,26 @@ impl Tracker {
             let Some(app) = self.apps.get_mut(&key.pid) else {
                 continue;
             };
-            let mut failed = false;
-            self.closed_windows.extend(retain_live_window(
-                &mut app.windows,
-                key,
-                self.recovering,
-                |cached| {
-                    failed = true;
-                    let Some(update) = read(cached, &app.info)? else {
-                        failed = false;
-                        changed |= app.info.browser.is_some();
-                        return Ok(false);
-                    };
-                    ensure!(update.key == key, "Changed AX window identity");
-                    replace_window(cached, update);
-                    failed = false;
+            let outcome = retain_live_window(&mut app.windows, key, self.recovering, |cached| {
+                let Some(update) = read(cached, &app.info)? else {
+                    return Ok(false);
+                };
+                ensure!(update.key == key, "Changed AX window identity");
+                replace_window(cached, update);
+                Ok(true)
+            });
+            match outcome {
+                RefreshOutcome::Failed => {
+                    self.metadata_retries
+                        .insert(key, now + Duration::from_secs(2));
+                }
+                RefreshOutcome::Missing => {}
+                RefreshOutcome::Closed | RefreshOutcome::Retired | RefreshOutcome::Live => {
+                    if outcome == RefreshOutcome::Closed {
+                        self.closed_windows.insert(key);
+                    }
                     changed |= app.info.browser.is_some();
-                    Ok(true)
-                },
-            ));
-            if failed {
-                // At most one deferred read per tracked window.
-                self.metadata_retries
-                    .insert(key, now + Duration::from_secs(2));
+                }
             }
         }
         changed
