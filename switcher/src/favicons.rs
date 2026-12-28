@@ -99,6 +99,7 @@ impl Diagnostics {
 pub struct WindowRequest {
     pub key: WindowKey,
     pub browser: Browser,
+    pub page_id: Option<u64>,
     pub url: Option<String>,
     pub url_pending: bool,
 }
@@ -178,41 +179,6 @@ fn read_icon(path: &Path, cancelled: &AtomicBool) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-#[derive(Default)]
-struct Pages {
-    next_id: u64,
-    windows: HashMap<WindowKey, (Browser, String, u64)>,
-}
-
-impl Pages {
-    fn retain_windows(&mut self, request: &Request) {
-        if request.generation != 0 {
-            let keys: HashSet<_> = request.windows.iter().map(|window| window.key).collect();
-            self.windows.retain(|key, _| keys.contains(key));
-        }
-    }
-
-    fn identify(&mut self, window: &WindowRequest) -> Result<Option<u64>> {
-        let Some(url) = &window.url else {
-            self.windows.remove(&window.key);
-            return Ok(None);
-        };
-        if let Some((browser, previous, id)) = self.windows.get(&window.key)
-            && *browser == window.browser
-            && previous == url
-        {
-            return Ok(Some(*id));
-        }
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .context("Favicon page identity exhausted")?;
-        self.windows
-            .insert(window.key, (window.browser, url.clone(), self.next_id));
-        Ok(Some(self.next_id))
-    }
-}
-
 fn lookup(db: &Connection, root: &Path, raw: &str) -> Result<Option<CachedIcon>> {
     let url = raw.split('#').next().unwrap_or_default();
     if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -279,7 +245,6 @@ fn load(
     firefox: &mut firefox::Cache,
     cancelled: &Arc<AtomicBool>,
     diagnostics: &mut Diagnostics,
-    pages: &mut Pages,
 ) -> Option<Loaded> {
     if stopping(cancelled) {
         return None;
@@ -321,7 +286,6 @@ fn load(
         }
     }
     diagnostics.retain_windows(&request);
-    pages.retain_windows(&request);
     let mut icons = Vec::with_capacity(request.windows.len());
     let mut retry = false;
     let mut image_bytes = 0;
@@ -329,20 +293,13 @@ fn load(
         let WindowRequest {
             key,
             browser,
+            page_id,
             url,
             url_pending,
         } = window;
         if stopping(cancelled) {
             return None;
         }
-        let page_id = match pages.identify(window) {
-            Ok(id) => id,
-            Err(error) => {
-                eprintln!("tiny-switcher: {error:#}");
-                STOP.store(true, Ordering::Relaxed);
-                return None;
-            }
-        };
         let found = match (url, browser) {
             (None, _) => Ok(None),
             (Some(url), Browser::Safari) => match database.as_ref() {
@@ -416,7 +373,7 @@ fn load(
         icons.push(Icon {
             pid: key.pid,
             window_id: key.id,
-            page_id,
+            page_id: *page_id,
             data,
             status,
         });
@@ -441,16 +398,8 @@ impl Worker {
         let root = home.join("Library/Safari/Favicon Cache");
         let mut firefox = firefox::Cache::new(home.join("Library/Application Support/Firefox"));
         let mut diagnostics = Diagnostics::default();
-        let mut pages = Pages::default();
         Ok(Self::start_with_load(events, move |request, cancelled| {
-            load(
-                request,
-                &root,
-                &mut firefox,
-                cancelled,
-                &mut diagnostics,
-                &mut pages,
-            )
+            load(request, &root, &mut firefox, cancelled, &mut diagnostics)
         }))
     }
 

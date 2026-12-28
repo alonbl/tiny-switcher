@@ -196,6 +196,7 @@ fn diagnostics_report_transitions_and_prune_retired_windows() {
         windows: vec![WindowRequest {
             key: first,
             browser: Browser::Safari,
+            page_id: None,
             url: None,
             url_pending: true,
         }],
@@ -212,12 +213,12 @@ fn safari_cache_misses_and_errors_retry_without_changing_page_identity() {
     let mut firefox = firefox::Cache::new(root.path().to_owned());
     let cancelled = Arc::new(AtomicBool::new(false));
     let mut diagnostics = Diagnostics::default();
-    let mut pages = Pages::default();
     let request = Request {
         generation: 1,
         windows: vec![WindowRequest {
             key: WindowKey { pid: 1, id: 10 },
             browser: Browser::Safari,
+            page_id: Some(1),
             url: Some("https://example.test/page".into()),
             url_pending: false,
         }],
@@ -229,7 +230,6 @@ fn safari_cache_misses_and_errors_retry_without_changing_page_identity() {
             &mut firefox,
             &cancelled,
             &mut diagnostics,
-            &mut pages,
         )
         .unwrap()
     };
@@ -304,36 +304,4 @@ fn safari_icon_reads_are_size_bounded_and_cancellable() {
             .to_string()
             .contains("regular file")
     );
-}
-
-#[test]
-fn page_identity_survives_revalidation_but_not_navigation_or_retirement() {
-    let mut pages = Pages::default();
-    let mut window = WindowRequest {
-        key: WindowKey { pid: 1, id: 10 },
-        browser: Browser::Safari,
-        url: Some("https://example.test/first".into()),
-        url_pending: false,
-    };
-    let first = pages.identify(&window).unwrap().unwrap();
-    window.url_pending = true;
-    assert_eq!(pages.identify(&window).unwrap(), Some(first));
-    pages.retain_windows(&Request {
-        generation: 0,
-        windows: vec![],
-    });
-    assert_eq!(pages.identify(&window).unwrap(), Some(first));
-    window.url = Some("https://example.test/second".into());
-    let second = pages.identify(&window).unwrap().unwrap();
-    assert_ne!(first, second);
-    window.url = None;
-    assert_eq!(pages.identify(&window).unwrap(), None);
-    window.url = Some("https://example.test/second".into());
-    let rediscovered = pages.identify(&window).unwrap().unwrap();
-    assert_ne!(second, rediscovered);
-    pages.retain_windows(&Request {
-        generation: 2,
-        windows: vec![],
-    });
-    assert_ne!(pages.identify(&window).unwrap(), Some(rediscovered));
 }

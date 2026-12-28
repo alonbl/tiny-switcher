@@ -293,8 +293,9 @@ reads. Missing or changed page URLs take priority over revalidating known URLs,
 so a tab change does not wait behind every other Safari window.
 Discovered window URLs stay in memory and are not logged or sent to the UI. Swift decodes images
 off-main with size/cache limits and preserves their aspect ratio.
-The worker assigns opaque page IDs per window, replacing them when its URL changes
-or becomes unknown. Swift retains the last successfully decoded image for that
+The tracker keeps opaque page IDs with live windows, independent of overlay
+scope. Closing a window or changing its URL or title retires its ID.
+Swift retains the last successfully decoded image for that
 page across overlay sessions. Images are reused while their bytes are unchanged;
 failed refreshes retain the image and label it as previous in the tooltip. The 128-entry
 cache evicts least-recently-used pages individually, not the entire cache.

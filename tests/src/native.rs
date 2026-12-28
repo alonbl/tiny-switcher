@@ -264,6 +264,7 @@ fn cached_window(id: u32, title: &str) -> Window {
         minimized: false,
         fullscreen: None,
         document_url: None,
+        page_id: None,
         document_retry_at: None,
         // This test exercises cache reconciliation, not AX operations on the element.
         element: Element::application(pid).unwrap(),
@@ -310,6 +311,30 @@ fn window_retry_follows_the_handle_until_closure_or_sleep_recovery() {
     retain_live_windows(&mut app.windows, true, |_| Ok(false));
     app.adopt(vec![cached_window(10, "Rediscovered")]);
     assert!(app.windows[0].subscriptions.is_none());
+}
+
+#[test]
+fn page_identity_follows_live_windows_not_filtered_overlay_requests() {
+    let now = Instant::now();
+    let mut windows = cache(vec![cached_window(10, "A"), cached_window(20, "B")]);
+    let url = || Ok(Some("https://example.test/page".into()));
+    for window in &mut windows.items {
+        window.update_document(url(), now);
+    }
+    let first = windows[0].page_id.unwrap();
+    windows.items[1].update_document(url(), now);
+    let mut refreshed = cached_window(10, "A");
+    refreshed.document_retry_at = Some(now);
+    merge_windows(&mut windows, vec![refreshed]);
+    windows.items[0].update_document(Ok(None), now);
+    windows.items[0].update_document(url(), now);
+    assert_eq!(windows[0].page_id, Some(first));
+    windows.items[0].update_document(Ok(Some("https://example.test/other".into())), now);
+    assert_ne!(windows[0].page_id, Some(first));
+    retain_live_windows(&mut windows, false, |window| Ok(window.key.id != 10));
+    let mut reopened = cached_window(10, "A");
+    reopened.update_document(url(), now);
+    assert_ne!(reopened.page_id, Some(first));
 }
 
 #[test]

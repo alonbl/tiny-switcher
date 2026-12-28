@@ -527,6 +527,7 @@ impl App {
                 windows.push(favicons::WindowRequest {
                     key: window.key,
                     browser,
+                    page_id: window.page_id,
                     url: window.document_url.clone(),
                     url_pending: window.document_url_pending(),
                 });

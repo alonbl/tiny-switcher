@@ -11,7 +11,7 @@ pub use permissions::{Permission, Permissions};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use accessibility_sys::*;
@@ -161,6 +161,7 @@ pub struct Window {
     pub minimized: bool,
     pub fullscreen: Option<bool>,
     pub document_url: Option<String>,
+    pub page_id: Option<u64>,
     document_retry_at: Option<Instant>,
     element: Element,
     subscriptions: Option<observers::Subscriptions>,
@@ -180,6 +181,7 @@ fn window(element: Element, info: &AppInfo) -> Result<Window> {
         minimized,
         fullscreen: None,
         document_url: None,
+        page_id: None,
         document_retry_at: info.browser.map(|_| Instant::now()),
         element,
         subscriptions: None,
@@ -353,6 +355,7 @@ fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) {
             }
             if update.document_retry_at.is_some() && update.title == existing.title {
                 update.document_url.clone_from(&existing.document_url);
+                update.page_id = existing.page_id;
                 if existing.document_retry_at.is_some() {
                     update.document_retry_at = existing.document_retry_at;
                 }
@@ -545,6 +548,16 @@ impl Window {
         self.document_retry_at = Some(now + Duration::from_secs(2));
         match result {
             Ok(Some(url)) => {
+                if self.document_url.as_ref() != Some(&url) {
+                    static NEXT_PAGE: AtomicU64 = AtomicU64::new(1);
+                    self.page_id = Some(
+                        NEXT_PAGE
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+                                id.checked_add(1)
+                            })
+                            .expect("Favicon page identity exhausted"),
+                    );
+                }
                 self.document_url = Some(url);
                 self.document_retry_at = None;
             }

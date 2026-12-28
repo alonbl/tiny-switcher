@@ -223,7 +223,7 @@ fn safari_fixture(root: &Path, data: &[u8]) {
 
 #[test]
 fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
-    use super::super::{Browser, Diagnostics, Pages, Request, WindowRequest, load};
+    use super::super::{Browser, Diagnostics, Request, WindowRequest, load};
     use crate::model::WindowKey;
     let (root, db) = fixture();
     safari_fixture(root.path(), &[7, 8, 9]);
@@ -233,12 +233,14 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
             WindowRequest {
                 key: WindowKey { pid: 1, id: 10 },
                 browser: Browser::Safari,
+                page_id: Some(1),
                 url: Some("https://example.test/page".into()),
                 url_pending: false,
             },
             WindowRequest {
                 key: WindowKey { pid: 2, id: 20 },
                 browser: Browser::Firefox,
+                page_id: Some(1),
                 url: Some("https://example.test/page".into()),
                 url_pending: false,
             },
@@ -247,14 +249,12 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
     let mut cache = Cache::new(root.path().to_owned());
     let stop = Arc::new(AtomicBool::new(false));
     let mut diagnostics = Diagnostics::default();
-    let mut pages = Pages::default();
     let result = load(
         request.clone(),
         root.path(),
         &mut cache,
         &stop,
         &mut diagnostics,
-        &mut pages,
     )
     .unwrap();
     assert!(result.cache_available);
@@ -266,15 +266,7 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
     let mut pending = request.clone();
     pending.generation = 2;
     pending.windows[1].url_pending = true;
-    let retained = load(
-        pending,
-        root.path(),
-        &mut cache,
-        &stop,
-        &mut diagnostics,
-        &mut pages,
-    )
-    .unwrap();
+    let retained = load(pending, root.path(), &mut cache, &stop, &mut diagnostics).unwrap();
     assert_eq!(retained.icons[1].data, result.icons[1].data);
     assert!(retained.icons[1].status.contains("cached page URL"));
     db.execute("DELETE FROM moz_icons", []).unwrap();
@@ -284,7 +276,6 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
         &mut cache,
         &stop,
         &mut diagnostics,
-        &mut pages,
     )
     .unwrap();
     assert!(missing.retry);
@@ -295,22 +286,14 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
         [],
     )
     .unwrap();
-    let recovered = load(
-        request,
-        root.path(),
-        &mut cache,
-        &stop,
-        &mut diagnostics,
-        &mut pages,
-    )
-    .unwrap();
+    let recovered = load(request, root.path(), &mut cache, &stop, &mut diagnostics).unwrap();
     assert!(!recovered.retry);
     assert_eq!(recovered.icons[1].data.as_deref(), Some("BAUG"));
 }
 
 #[test]
 fn mixed_browser_image_batches_share_one_memory_budget() {
-    use super::super::{Browser, Diagnostics, Pages, Request, WindowRequest, load};
+    use super::super::{Browser, Diagnostics, Request, WindowRequest, load};
     use crate::model::WindowKey;
     let (root, db) = fixture();
     safari_fixture(root.path(), &vec![7; MAXIMUM_ICON_BYTES]);
@@ -329,6 +312,7 @@ fn mixed_browser_image_batches_share_one_memory_budget() {
                 } else {
                     Browser::Safari
                 },
+                page_id: Some(1),
                 url: Some("https://example.test/page".into()),
                 url_pending: false,
             })
@@ -341,7 +325,6 @@ fn mixed_browser_image_batches_share_one_memory_budget() {
         &mut cache,
         &Arc::new(AtomicBool::new(false)),
         &mut Diagnostics::default(),
-        &mut Pages::default(),
     )
     .unwrap();
     assert!(result.icons[..64].iter().all(|icon| icon.data.is_some()));
