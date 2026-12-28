@@ -1,0 +1,287 @@
+use super::*;
+
+#[test]
+fn rejected_refresh_retires_the_session_before_another_selection() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
+    expect_layout(&mut app, &events);
+    let generation = app.ui.generation();
+    let pid = std::process::id() as i32;
+    app.tracker.apps.get_mut(&pid).unwrap().info.name = "x".repeat(1024 * 1024);
+    app.switching.overlay_revision = u64::MAX;
+    app.refresh_overlay(Instant::now()).unwrap();
+    assert!(app.switching.session().is_none());
+    assert!(!app.ui.accepts(generation));
+    app.action(Action::Navigate(Direction::Right)).unwrap();
+    app.action(Action::Commit).unwrap();
+}
+
+#[test]
+fn unchanged_inventory_skips_refresh_until_a_tracked_app_exits() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
+    expect_layout(&mut app, &events);
+    let deadline = app.switching.overlay_refresh;
+    app.refresh_overlay(deadline).unwrap();
+    assert_eq!(app.switching.overlay_refresh, deadline);
+    app.tracker.remove_app(std::process::id() as i32);
+    app.refresh_overlay(deadline).unwrap();
+    assert!(app.switching.session().unwrap().entries.is_empty());
+    app.action(Action::Cancel).unwrap();
+}
+
+#[test]
+fn return_but_not_release_confirms_a_highlighted_app_after_the_last_window_closes() {
+    for (action, deferred) in [
+        (Action::Commit, false),
+        (Action::Confirm, false),
+        (Action::Commit, true),
+        (Action::Confirm, true),
+    ] {
+        let (_directory, _events, mut app) = fixture();
+        let session = app.switching.session_mut().unwrap();
+        // An impossible PID makes reopen observable without launching an application.
+        session.refresh(vec![Entry {
+            pid: i32::MAX,
+            window_id: None,
+            closed: true,
+            ..entry(20)
+        }]);
+        assert!(session.commit_target().is_none());
+        app.ui.begin_session(session, Instant::now()).unwrap();
+        let result = if deferred {
+            let generation = app.ui.generation();
+            app.action(Action::Navigate(Direction::Down)).unwrap();
+            app.action(action).unwrap();
+            // A later Command release must not overwrite a pending Return.
+            app.action(Action::Commit).unwrap();
+            app.layout(generation, NonZeroUsize::MIN, Instant::now())
+        } else {
+            app.action(action)
+        };
+        if action == Action::Confirm {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("Application {} has exited", i32::MAX)
+            );
+        } else {
+            result.unwrap();
+        }
+        assert!(app.switching.session().is_none());
+    }
+}
+
+#[test]
+fn commit_reconciles_a_departed_app_before_the_overlay_refresh_deadline() {
+    for action in [Action::Commit, Action::Confirm] {
+        let (_directory, _events, mut app) = fixture();
+        app.tracker.fixture_windows();
+        let entries = app.entries(Mode::AllWindows, None);
+        app.switching.set_session(Session::new(
+            Mode::AllWindows,
+            entries,
+            CycleDirection::Forward,
+            CurrentEntry::Present,
+        ));
+        app.switching.overlay_revision = app.tracker.revision();
+        app.ui
+            .begin_session(app.switching.session().unwrap(), Instant::now())
+            .unwrap();
+        let generation = app.ui.generation();
+        let now = Instant::now();
+        app.switching.overlay_refresh = now + OVERLAY_REFRESH;
+        app.tracker.remove_app(std::process::id() as i32);
+        app.refresh_overlay(now).unwrap();
+        let session = app.switching.session().unwrap();
+        assert!(session.commit_target().is_some());
+        app.action(action).unwrap();
+        assert!(app.switching.session().is_none());
+        assert!(!app.ui.accepts(generation));
+    }
+}
+
+#[test]
+fn first_shortcut_prepares_and_reveals_the_previous_window_in_swift() {
+    for mode in [Mode::AllWindows, Mode::AppWindows] {
+        let (_directory, events, mut app) = make_fixture(true);
+        app.action(Action::Cycle(mode, CycleDirection::Forward))
+            .unwrap();
+        expect_layout(&mut app, &events);
+        app.ui
+            .reveal(
+                app.switching.session().unwrap(),
+                Instant::now() + Duration::from_secs(1),
+                true,
+            )
+            .unwrap();
+        expect_selection(&app, &events, 20);
+        app.action(Action::Cancel).unwrap();
+    }
+}
+
+#[test]
+fn arrow_updates_the_prepared_swift_selection_without_rebuilding() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
+    expect_layout(&mut app, &events);
+    app.action(Action::Navigate(Direction::Right)).unwrap();
+    expect_selection(&app, &events, 10);
+    app.action(Action::Cancel).unwrap();
+}
+
+#[test]
+fn mode_change_waits_for_focus_without_restarting_the_reveal_delay() {
+    for (first, next) in [
+        (Mode::AllWindows, Mode::AppWindows),
+        (Mode::AppWindows, Mode::AllWindows),
+    ] {
+        let (_directory, events, mut app) = make_fixture(true);
+        let pid = std::process::id() as i32;
+        let mut initial = Input::new(Action::Cycle(first, CycleDirection::Forward)).unwrap();
+        initial.pressed_at -= Duration::from_millis(250);
+        app.apply_input(initial).unwrap();
+        expect_layout(&mut app, &events);
+        let retired = app.ui.generation();
+        app.history = History::default();
+        let input = Input::new(Action::Cycle(next, CycleDirection::Forward)).unwrap();
+        app.cycle_for_frontmost(next, CycleDirection::Forward, input, Some(pid))
+            .unwrap();
+        assert!(!app.ui.accepts(retired));
+        assert!(app.switching.session().is_none());
+        assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
+        app.observe_focus(&mut EventBatch::default(), pid, Some(20));
+        app.history.transition.begin(
+            crate::model::WindowKey { pid, id: 20 },
+            SessionGeneration::INITIAL,
+            Instant::now(),
+        );
+        app.resume_startup(Instant::now()).unwrap();
+        expect_layout(&mut app, &events);
+        let session = app.switching.session().unwrap();
+        assert_eq!(session.mode, next);
+        app.ui.reveal(session, input.pressed_at, true).unwrap();
+        expect_selection(&app, &events, 10);
+        app.action(Action::Cancel).unwrap();
+    }
+}
+
+#[test]
+fn swift_receives_replacement_snapshots_before_and_after_reveal() {
+    let (_directory, events, mut app) = make_fixture(true);
+    for mode in [Mode::AllWindows, Mode::AppWindows, Mode::AllWindows] {
+        app.action(Action::Cycle(mode, CycleDirection::Forward))
+            .unwrap();
+        expect_layout(&mut app, &events);
+        if mode == Mode::AppWindows {
+            app.ui
+                .reveal(
+                    app.switching.session().unwrap(),
+                    Instant::now() + Duration::from_secs(1),
+                    true,
+                )
+                .unwrap();
+            expect_selection(&app, &events, 20);
+        }
+    }
+    expect_selection(&app, &events, 20);
+    app.action(Action::Cancel).unwrap();
+}
+
+#[test]
+fn release_before_first_layout_ignores_the_retired_reply() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+        .unwrap();
+    app.tracker.apps.clear();
+    assert!(app.action(Action::Commit).is_err());
+    let Event::Layout {
+        generation,
+        columns,
+    } = events.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("missing layout")
+    };
+    app.layout(generation, columns, Instant::now()).unwrap();
+    assert!(app.switching.session().is_none());
+    assert!(!app.ui.accepts(generation));
+}
+
+#[test]
+fn rapid_cycle_and_release_retire_a_blocked_document_read() {
+    let (_directory, _events, mut app) = fixture();
+    app.ui
+        .begin_session(app.switching.session().unwrap(), Instant::now())
+        .unwrap();
+    let generation = app.ui.generation();
+    app.browser_icons
+        .tick(
+            &mut app.tracker,
+            &mut app.ui,
+            app.switching.session(),
+            Instant::now(),
+        )
+        .unwrap();
+    let (events, results) = sync_channel(1);
+    app.browser_icons.block_document_read(generation, events);
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
+    let error = app.action(Action::Commit).unwrap_err();
+    assert!(error.to_string().contains("Selected window 10 has closed"));
+    assert!(!app.ui.accepts(generation));
+    app.browser_icons
+        .tick(
+            &mut app.tracker,
+            &mut app.ui,
+            app.switching.session(),
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(matches!(
+        results.recv_timeout(Duration::from_secs(2)),
+        Ok(Event::BrowserDocument(_))
+    ));
+}
+
+#[test]
+fn favicon_image_retries_coalesce_and_reject_hidden_or_retired_sessions() {
+    let (_directory, _events, mut app) = fixture();
+    app.ui
+        .begin_session(app.switching.session().unwrap(), Instant::now())
+        .unwrap();
+    let generation = app.ui.generation();
+    let now = Instant::now();
+    let due = Some(now + Duration::from_millis(500));
+    assert_eq!(
+        app.browser_icons
+            .retry(&app.ui, generation, PageId::new(1).unwrap(), now),
+        due
+    );
+    assert_eq!(
+        app.browser_icons.retry(
+            &app.ui,
+            generation,
+            PageId::new(1).unwrap(),
+            now + Duration::from_millis(100)
+        ),
+        due
+    );
+    assert!(
+        app.browser_icons
+            .retry(
+                &app.ui,
+                generation.next().unwrap(),
+                PageId::new(1).unwrap(),
+                now
+            )
+            .is_none()
+    );
+    app.ui.hide().unwrap();
+    assert!(
+        app.browser_icons
+            .retry(&app.ui, generation, PageId::new(1).unwrap(), now)
+            .is_none()
+    );
+}
