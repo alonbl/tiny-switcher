@@ -8,9 +8,13 @@ final class PreviewScheduler {
   private(set) var generation: UInt64 = 0
   private var visibleCards: Set<WindowCard> = []
   private(set) var pending: ArraySlice<WindowCard> = []
-  private(set) var inFlight: WindowCard?
-  private var inFlightGeneration: UInt64 = 0
-  private var inFlightRevision: UInt64 = 0
+  private struct Attempt {
+    let card: WindowCard
+    let generation: UInt64
+    let revision: UInt64
+  }
+  private var attempt: Attempt?
+  var inFlight: WindowCard? { attempt?.card }
   private(set) var capturing = false
   private(set) var refreshTimer: Timer?
   private(set) var refreshDeadline: TimeInterval?
@@ -52,9 +56,14 @@ final class PreviewScheduler {
     scheduleRefresh(at: min(refreshDeadline ?? .infinity, retry))
   }
 
+  private func isCurrent(_ card: WindowCard) -> Bool {
+    guard let attempt else { return false }
+    return card === attempt.card && generation == attempt.generation
+      && card.previewRevision == attempt.revision
+  }
+
   private func currentOverlay(for card: WindowCard) -> OverlayController? {
-    guard generation == inFlightGeneration, card.previewRevision == inFlightRevision,
-      let overlay, overlay.isVisible(card)
+    guard isCurrent(card), let overlay, overlay.isVisible(card)
     else { return nil }
     return overlay
   }
@@ -91,9 +100,7 @@ final class PreviewScheduler {
     var refresh: [WindowCard] = []
     var next = TimeInterval.infinity
     for card in cards {
-      if card === inFlight && generation == inFlightGeneration
-        && card.previewRevision == inFlightRevision
-      {
+      if isCurrent(card) {
         let deadline = (card.lastAttempt ?? now) + refreshInterval
         if deadline > now { next = min(next, deadline) }
         continue
@@ -125,14 +132,12 @@ final class PreviewScheduler {
       while let card = pending.popFirst() {
         guard self.overlay?.isVisible(card) == true, let id = card.entry.windowID
         else { continue }
-        inFlight = card
-        inFlightGeneration = generation
-        inFlightRevision = card.previewRevision
+        attempt = Attempt(card: card, generation: generation, revision: card.previewRevision)
         defer {
           if currentOverlay(for: card) != nil, let attempt = card.lastAttempt {
             scheduleRefresh(at: min(refreshDeadline ?? .infinity, attempt + refreshInterval))
           }
-          inFlight = nil
+          attempt = nil
         }
         let start = ProcessInfo.processInfo.systemUptime
         card.lastAttempt = start
@@ -151,7 +156,7 @@ final class PreviewScheduler {
           result = .failure(error)
           metrics?.captured(since: start, failed: true)
         }
-        guard generation == inFlightGeneration else { continue }
+        guard generation == attempt?.generation else { continue }
         if case .failure(is PreviewPermissionDenied) = result {
           denyPreviews()
           continue
