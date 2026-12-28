@@ -1,9 +1,51 @@
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 
+use crate::model::WindowKey;
 use crate::{Event, favicons, model::Session, native::Tracker, ui::Ui};
+
+#[derive(Default)]
+struct Batches {
+    latest: HashMap<WindowKey, favicons::WindowRequest>,
+    pending: VecDeque<WindowKey>,
+    draining: bool,
+}
+
+impl Batches {
+    fn update(&mut self, windows: Vec<favicons::WindowRequest>, reload: bool) {
+        let mut queued: HashSet<_> = self.pending.iter().copied().collect();
+        let mut latest = HashMap::with_capacity(windows.len());
+        for window in windows {
+            if (reload || self.latest.get(&window.key) != Some(&window))
+                && queued.insert(window.key)
+            {
+                self.pending.push_back(window.key);
+            }
+            latest.insert(window.key, window);
+        }
+        self.pending.retain(|key| latest.contains_key(key));
+        self.latest = latest;
+    }
+
+    fn next(&mut self, generation: u64) -> Option<favicons::Request> {
+        if self.draining || self.pending.is_empty() {
+            return None;
+        }
+        let count = self.pending.len().min(favicons::BATCH_CAPACITY);
+        let windows = self
+            .pending
+            .drain(..count)
+            .map(|key| self.latest[&key].clone())
+            .collect();
+        Some(favicons::Request {
+            generation,
+            windows,
+        })
+    }
+}
 
 #[derive(Default)]
 struct Schedule {
@@ -26,7 +68,7 @@ pub struct BrowserIcons {
     busy: bool,
     generation: Option<u64>,
     schedule: Schedule,
-    submitted: Option<favicons::Request>,
+    batches: Batches,
 }
 
 impl BrowserIcons {
@@ -37,12 +79,18 @@ impl BrowserIcons {
             busy: false,
             generation: None,
             schedule: Schedule::default(),
-            submitted: None,
+            batches: Batches::default(),
         })
     }
 
     pub fn changed(&mut self) {
         self.schedule.changed = true;
+    }
+
+    pub fn drained(&mut self, generation: u64) {
+        if self.generation == Some(generation) {
+            self.batches.draining = false;
+        }
     }
 
     pub fn request_access(&mut self) -> Result<()> {
@@ -79,10 +127,11 @@ impl BrowserIcons {
         let generation = loaded.request.generation;
         if generation == 0 {
             ui.favicon_access(loaded.cache_available)?;
-            self.submitted = None;
+            self.batches.latest.clear();
             self.changed();
-        } else if ui.accepts(generation) && self.submitted.as_ref() == Some(&loaded.request) {
+        } else if ui.accepts(generation) && self.generation == Some(generation) {
             ui.favicons(generation, loaded.icons)?;
+            self.batches.draining = true;
             if loaded.retry {
                 self.retry(ui, generation, Instant::now());
             }
@@ -101,7 +150,7 @@ impl BrowserIcons {
         let generation = session.map(|_| ui.generation());
         if generation != self.generation {
             self.generation = generation;
-            self.submitted = None;
+            self.batches = Batches::default();
             self.schedule = Schedule::default();
             if let Some(session) = session {
                 tracker.queue_browser_documents(session.scope_pid);
@@ -111,9 +160,23 @@ impl BrowserIcons {
         let Some(session) = session else {
             return Ok(());
         };
-        if self.busy || !self.schedule.due(now) {
+        if self.busy {
             return Ok(());
         }
+        if self.schedule.due(now) {
+            self.refresh(tracker, session, now);
+        }
+        if let Some(request) = self.batches.next(ui.generation()) {
+            ensure!(
+                self.worker.submit(request)?,
+                "Unexpected outstanding favicon job"
+            );
+            self.busy = true;
+        }
+        Ok(())
+    }
+
+    fn refresh(&mut self, tracker: &mut Tracker, session: &Session, now: Instant) {
         if self.schedule.changed || self.schedule.documents_at.is_some_and(|due| now >= due) {
             self.schedule.documents_at = tracker.retry_browser_document(now, session.scope_pid);
         }
@@ -135,26 +198,12 @@ impl BrowserIcons {
                 });
             }
         }
-        let request = favicons::Request {
-            generation: ui.generation(),
-            windows,
-        };
         self.schedule.changed = false;
-        if request.windows.is_empty() {
-            self.submitted = None;
+        let reload = self.schedule.reload_at.is_some_and(|due| now >= due);
+        if reload || windows.is_empty() {
             self.schedule.reload_at = None;
-        } else if self.submitted.as_ref() != Some(&request)
-            || self.schedule.reload_at.is_some_and(|due| now >= due)
-        {
-            self.busy = self.worker.submit(request.clone())?;
-            if self.busy {
-                self.submitted = Some(request);
-                self.schedule.reload_at = None;
-            } else {
-                self.changed();
-            }
         }
-        Ok(())
+        self.batches.update(windows, reload);
     }
 }
 

@@ -23,6 +23,7 @@ mod firefox;
 const QUERY_TIMEOUT: Duration = Duration::from_millis(250);
 const MAXIMUM_ICON_BYTES: usize = 256 * 1024;
 const MAXIMUM_BATCH_BYTES: usize = 16 * 1024 * 1024;
+pub const BATCH_CAPACITY: usize = MAXIMUM_BATCH_BYTES / MAXIMUM_ICON_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Browser {

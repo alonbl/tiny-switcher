@@ -154,9 +154,13 @@ impl FaviconQueue {
                 .pending
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Favicon queue poisoned"))?;
-            pending
-                .as_mut()
-                .and_then(|batch| batch.icons.pop_front().map(|icon| (batch.generation, icon)))
+            pending.as_mut().and_then(|batch| {
+                let icon = batch.icons.pop_front()?;
+                if batch.icons.is_empty() {
+                    crate::emit(Event::FaviconBatchDrained(batch.generation));
+                }
+                Some((batch.generation, icon))
+            })
         };
         next.map(|(generation, icon)| {
             encode(Message::Favicons {

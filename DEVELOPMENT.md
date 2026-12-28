@@ -337,8 +337,10 @@ loads the image bytes and sends them as base64 over IPC, with shared limits of
 files are opened read-only and checked for regular-file type and bounded size;
 reads check cancellation and a 250 ms deadline between 64 KiB chunks.
 Swift receives no cache-file paths and never reopens a browser's icon files.
-A separate single-batch queue keeps only the latest
-pending favicon update; it cannot consume control-message queue capacity.
+A FIFO of window keys schedules at most 64 lookups per batch, so even maximum
+size images fit. Changes replace pending metadata in place; retries join the
+tail. The next batch waits for the writer to take the previous batch's last
+frame. A separate single-batch queue cannot consume control-message capacity.
 The pipe writer prioritizes control messages between frames and serializes
 one icon per frame, once, off the core event-processing thread. Each frame stays
 below the 1 MiB protocol limit. Hiding the overlay discards pending icons; an
