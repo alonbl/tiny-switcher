@@ -432,7 +432,7 @@ fn known_focus_coalesces_but_new_windows_require_enumeration() {
     assert!(!tracker.queue_focused(key.pid, Some(2)));
     assert!(tracker.queue_focused(key.pid, Some(1)));
     assert!(tracker.queue_focused(key.pid, Some(1)));
-    assert_eq!(observers::next_changed(), Some((key, Change::Document)));
+    assert_eq!(observers::next_changed(), Some((key, Change::Revalidate)));
     assert_eq!(observers::next_changed(), None);
 }
 
@@ -600,6 +600,29 @@ fn unavailable_titles_preserve_the_last_readable_title() {
         Change::Document,
     );
     assert_eq!(original.title, "Untitled window");
+}
+
+#[test]
+fn repeated_enumeration_and_focus_preserve_an_inflight_url_read() {
+    let now = Instant::now();
+    let mut tracker = Tracker::default();
+    let mut app = tracked_app();
+    let pid = app.info.pid;
+    app.info.browser = Some(Browser::Firefox);
+    let mut window = cached_window(10, "Same page");
+    window.document_retry_at = Some(now);
+    app.adopt(vec![window.clone()]);
+    tracker.apps.insert(pid, app);
+    let target = tracker.next_browser_document(now, None).0.unwrap();
+    window.document_revision = crate::model::DocumentRevision(next_revision());
+    tracker
+        .apps
+        .get_mut(&pid)
+        .unwrap()
+        .adopt(vec![window.clone()]);
+    assert!(!tracker.refresh_changed_window(window.key, Change::Revalidate, now, Ok(Some(window))));
+    assert!(tracker.finish_browser_document(target, Ok(Some("https://example.test/".into())), now));
+    assert!(tracker.next_browser_document(now, None).0.is_none());
 }
 
 #[test]

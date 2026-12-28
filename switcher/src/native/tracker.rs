@@ -69,7 +69,10 @@ fn replace_window(existing: &mut Window, mut update: Window, change: Change) -> 
     if same_handle {
         update.subscriptions = existing.subscriptions.take();
     }
-    let invalidate = change == Change::Document || !same_handle || update.title != existing.title;
+    let invalidate = change == Change::Document
+        || !same_handle
+        || update.title != existing.title
+        || (change == Change::Revalidate && existing.document_retry_at.is_none());
     if !invalidate {
         update.document_revision = existing.document_revision;
         update.document_url = existing.document_url.take();
@@ -97,7 +100,7 @@ fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) -> bool {
     let mut visible = false;
     for update in updates {
         if let Some(existing) = cached.by_key_mut(update.key) {
-            visible |= replace_window(existing, update, Change::Document).visible;
+            visible |= replace_window(existing, update, Change::Revalidate).visible;
         } else {
             visible = true;
             cached.positions.insert(update.key, cached.items.len());
@@ -245,7 +248,7 @@ impl Tracker {
         {
             return false;
         }
-        observers::queue_changed(key, Change::Document);
+        observers::queue_changed(key, Change::Revalidate);
         true
     }
 
@@ -642,8 +645,8 @@ impl Tracker {
         now: Instant,
         read: Result<Option<Window>>,
     ) -> bool {
-        if let Some((_, Change::Document)) = self.metadata_retries.remove(&key) {
-            change = Change::Document;
+        if let Some((_, pending)) = self.metadata_retries.remove(&key) {
+            change = change.max(pending);
         }
         let Some(app) = self.apps.get_mut(&key.pid) else {
             return false;

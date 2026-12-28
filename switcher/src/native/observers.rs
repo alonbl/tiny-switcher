@@ -22,9 +22,10 @@ use super::{
 };
 use crate::{Event, STOP, emit, model::WindowKey};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Change {
     State,
+    Revalidate,
     Document,
 }
 
@@ -71,9 +72,7 @@ fn mark_changed(context: *mut c_void, name: &str) {
 pub(super) fn queue_changed(key: WindowKey, change: Change) {
     CHANGED.with_borrow_mut(|changes| {
         if let Some(pending) = changes.pending.get_mut(&key) {
-            if change == Change::Document {
-                *pending = change;
-            }
+            *pending = (*pending).max(change);
             return;
         }
         if changes.queue.len() >= 1024 {
