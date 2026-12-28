@@ -147,7 +147,7 @@ impl Batches {
         self.latest = latest;
     }
 
-    fn accept(&mut self, loaded: favicons::Loaded, now: Instant) -> Vec<favicons::Icon> {
+    fn accept(&mut self, loaded: favicons::Batch, now: Instant) -> Vec<favicons::Icon> {
         let mut icons = Vec::new();
         for (request, icon) in loaded.request.windows.into_iter().zip(loaded.icons) {
             if self.latest.get(&request.key) != Some(&request) {
@@ -216,13 +216,20 @@ impl Schedule {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum CacheState {
+    Idle,
+    Loading,
+    ProbeQueued,
+    Probing,
+}
+
 pub struct BrowserIcons {
     reader: Reader,
     completed: Option<Document>,
-    loaded: Option<favicons::Loaded>,
+    loaded: Option<favicons::Batch>,
     worker: favicons::Worker,
-    access_pending: bool,
-    busy: bool,
+    cache: CacheState,
     generation: Option<u64>,
     schedule: Schedule,
     batches: Batches,
@@ -235,8 +242,7 @@ impl BrowserIcons {
             completed: None,
             loaded: None,
             worker: favicons::Worker::start(events)?,
-            access_pending: false,
-            busy: false,
+            cache: CacheState::Idle,
             generation: None,
             schedule: Schedule::default(),
             batches: Batches::default(),
@@ -267,17 +273,13 @@ impl BrowserIcons {
     }
 
     pub fn request_access(&mut self) -> Result<()> {
-        self.access_pending = true;
-        self.submit_access()
-    }
-
-    fn submit_access(&mut self) -> Result<()> {
-        if self.access_pending && !self.busy {
-            self.busy = self.worker.submit(favicons::Request {
-                generation: 0,
-                windows: Vec::new(),
-            })?;
-            self.access_pending = !self.busy;
+        match self.cache {
+            CacheState::Idle => {
+                self.worker.submit(favicons::Job::Access)?;
+                self.cache = CacheState::Probing;
+            }
+            CacheState::Loading => self.cache = CacheState::ProbeQueued,
+            CacheState::ProbeQueued | CacheState::Probing => {}
         }
         Ok(())
     }
@@ -288,17 +290,25 @@ impl BrowserIcons {
     }
 
     pub fn loaded(&mut self, ui: &mut Ui, loaded: favicons::Loaded) -> Result<()> {
-        self.busy = false;
-        let generation = loaded.request.generation;
-        if generation == 0 {
-            ui.favicon_access(loaded.cache_available)?;
-            self.schedule.decode = Retry::default();
-            self.batches.latest.clear();
-            self.changed();
-        } else if ui.accepts(generation) && self.generation == Some(generation) {
-            self.loaded = Some(loaded);
+        let previous = std::mem::replace(&mut self.cache, CacheState::Idle);
+        match loaded {
+            favicons::Loaded::Access(available) => {
+                ui.favicon_access(available)?;
+                self.schedule.decode = Retry::default();
+                self.batches.latest.clear();
+                self.changed();
+            }
+            favicons::Loaded::Icons(batch) => {
+                let generation = batch.request.generation;
+                if ui.accepts(generation) && self.generation == Some(generation) {
+                    self.loaded = Some(batch);
+                }
+                if previous == CacheState::ProbeQueued {
+                    self.request_access()?;
+                }
+            }
         }
-        self.submit_access()
+        Ok(())
     }
 
     pub fn tick(
@@ -362,14 +372,11 @@ impl BrowserIcons {
                 self.batches.draining = true;
             }
         }
-        if !self.busy
+        if self.cache == CacheState::Idle
             && let Some(request) = self.batches.next(ui.generation())
         {
-            ensure!(
-                self.worker.submit(request)?,
-                "Unexpected outstanding favicon job"
-            );
-            self.busy = true;
+            self.worker.submit(favicons::Job::Icons(request))?;
+            self.cache = CacheState::Loading;
         }
         Ok(())
     }

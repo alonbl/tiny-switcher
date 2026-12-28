@@ -134,6 +134,29 @@ fn query_deadline_interrupts_sqlite_and_does_not_poison_later_queries() {
 }
 
 #[test]
+fn access_probes_and_zero_generation_batches_have_distinct_results() {
+    let root =
+        tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
+    let (events, results) = sync_channel(1);
+    let worker = Worker::start_at(events, root.path());
+    let receive = || results.recv_timeout(Duration::from_secs(2)).unwrap();
+    worker.submit(Job::Access).unwrap();
+    assert!(matches!(receive(), Event::Favicons(Loaded::Access(false))));
+    let cache = root.path().join("Library/Safari/Favicon Cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    Connection::open(cache.join("favicons.db")).unwrap();
+    worker.submit(Job::Access).unwrap();
+    assert!(matches!(receive(), Event::Favicons(Loaded::Access(true))));
+    worker
+        .submit(Job::Icons(Request {
+            generation: 0,
+            windows: vec![],
+        }))
+        .unwrap();
+    assert!(matches!(receive(), Event::Favicons(Loaded::Icons(_))));
+}
+
+#[test]
 fn dropping_worker_cancels_active_query_and_discards_queued_batches() {
     let (events, results) = sync_channel(8);
     let (started, start) = sync_channel(1);
@@ -153,9 +176,9 @@ fn dropping_worker_cancels_active_query_and_discards_queued_batches() {
         generation: 1,
         windows: vec![],
     };
-    assert!(worker.submit(request.clone()).unwrap());
+    worker.submit(Job::Icons(request.clone())).unwrap();
     start.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(worker.submit(request).unwrap());
+    worker.submit(Job::Icons(request)).unwrap();
     let begin = Instant::now();
     drop(worker);
     assert!(begin.elapsed() < Duration::from_secs(1));
@@ -235,7 +258,6 @@ fn safari_retries_read_errors_but_not_cache_misses() {
     };
     let unavailable = read();
     assert!(unavailable.retry.contains(&request.windows[0].key));
-    assert!(!unavailable.cache_available);
     let db = Connection::open(root.path().join("favicons.db")).unwrap();
     let incompatible = read();
     assert!(incompatible.retry.contains(&request.windows[0].key));

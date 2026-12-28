@@ -257,7 +257,6 @@ fn mixed_browser_batches_retry_only_firefox_read_errors_not_misses() {
         &mut diagnostics,
     )
     .unwrap();
-    assert!(result.cache_available);
     assert!(result.retry.is_empty());
     assert_eq!(result.icons[0].status, "Safari page favicon");
     assert_eq!(result.icons[1].status, "Firefox page favicon");

@@ -128,10 +128,19 @@ pub struct Icon {
     pub status: String,
 }
 
-pub struct Loaded {
+pub enum Job {
+    Access,
+    Icons(Request),
+}
+
+pub enum Loaded {
+    Access(bool),
+    Icons(Batch),
+}
+
+pub struct Batch {
     pub request: Request,
     pub icons: Vec<Icon>,
-    pub cache_available: bool,
     pub retry: HashSet<WindowKey>,
 }
 
@@ -248,22 +257,12 @@ fn lookup(db: &Connection, root: &Path, raw: &str) -> Result<Option<CachedIcon>>
     }))
 }
 
-fn load(
-    request: Request,
+fn safari_database(
     root: &Path,
-    firefox: &mut firefox::Cache,
     cancelled: &Arc<AtomicBool>,
     diagnostics: &mut Diagnostics,
-) -> Option<Loaded> {
-    if stopping(cancelled) {
-        return None;
-    }
-    let needs_safari = request.generation == 0
-        || request
-            .windows
-            .iter()
-            .any(|window| window.browser == Browser::Safari && window.cache_url().is_some());
-    let database = needs_safari.then(|| -> Result<Connection> {
+) -> Option<Connection> {
+    let database = (|| -> Result<Connection> {
         let db =
             Connection::open_with_flags(root.join("favicons.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .context("Cannot read Safari favicon cache; check Full Disk Access")?;
@@ -272,7 +271,33 @@ fn load(
             Ok(db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?)
         })?;
         Ok(db)
-    });
+    })();
+    let cache_status = match &database {
+        Ok(_) => "Cache available".into(),
+        Err(error) => format!("{error:#}"),
+    };
+    if diagnostics.changed(None, &cache_status) {
+        eprintln!("tiny-switcher: Safari favicons: {cache_status}");
+    }
+    database.ok()
+}
+
+fn load(
+    request: Request,
+    root: &Path,
+    firefox: &mut firefox::Cache,
+    cancelled: &Arc<AtomicBool>,
+    diagnostics: &mut Diagnostics,
+) -> Option<Batch> {
+    if stopping(cancelled) {
+        return None;
+    }
+    let database = request
+        .windows
+        .iter()
+        .any(|window| window.browser == Browser::Safari && window.cache_url().is_some())
+        .then(|| safari_database(root, cancelled, diagnostics))
+        .flatten();
     let firefox_ready = if request
         .windows
         .iter()
@@ -284,15 +309,6 @@ fn load(
     };
     if stopping(cancelled) {
         return None;
-    }
-    if let Some(database) = &database {
-        let cache_status = match database {
-            Ok(_) => "Cache available".into(),
-            Err(error) => format!("{error:#}"),
-        };
-        if diagnostics.changed(None, &cache_status) {
-            eprintln!("tiny-switcher: Safari favicons: {cache_status}");
-        }
     }
     diagnostics.retain_windows(&request);
     let mut icons = Vec::with_capacity(request.windows.len());
@@ -312,7 +328,7 @@ fn load(
         let found = match (window.cache_url(), browser) {
             (None, _) => Ok(None),
             (Some(url), Browser::Safari) => match database.as_ref() {
-                Some(Ok(db)) => query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, root, url))
+                Some(db) => query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, root, url))
                     .and_then(|icon| {
                         icon.map(|icon| {
                             Ok(IconData {
@@ -389,16 +405,15 @@ fn load(
             status,
         });
     }
-    Some(Loaded {
+    Some(Batch {
         request,
         icons,
-        cache_available: matches!(database, Some(Ok(_))),
         retry,
     })
 }
 
 pub struct Worker {
-    requests: Option<SyncSender<Request>>,
+    requests: Option<SyncSender<Job>>,
     thread: Option<JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
 }
@@ -406,17 +421,26 @@ pub struct Worker {
 impl Worker {
     pub fn start(events: SyncSender<Event>) -> Result<Self> {
         let home = PathBuf::from(std::env::var_os("HOME").context("HOME is missing")?);
+        Ok(Self::start_at(events, &home))
+    }
+
+    fn start_at(events: SyncSender<Event>, home: &Path) -> Self {
         let root = home.join("Library/Safari/Favicon Cache");
         let mut firefox = firefox::Cache::new(home.join("Library/Application Support/Firefox"));
         let mut diagnostics = Diagnostics::default();
-        Ok(Self::start_with_load(events, move |request, cancelled| {
-            load(request, &root, &mut firefox, cancelled, &mut diagnostics)
-        }))
+        Self::start_with_load(events, move |job, cancelled| match job {
+            Job::Access => Some(Loaded::Access(
+                safari_database(&root, cancelled, &mut diagnostics).is_some(),
+            )),
+            Job::Icons(request) => {
+                load(request, &root, &mut firefox, cancelled, &mut diagnostics).map(Loaded::Icons)
+            }
+        })
     }
 
     fn start_with_load(
         events: SyncSender<Event>,
-        mut load: impl FnMut(Request, &Arc<AtomicBool>) -> Option<Loaded> + Send + 'static,
+        mut load: impl FnMut(Job, &Arc<AtomicBool>) -> Option<Loaded> + Send + 'static,
     ) -> Self {
         let (requests, receiver) = sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -446,15 +470,15 @@ impl Worker {
         }
     }
 
-    pub fn submit(&self, request: Request) -> Result<bool> {
+    pub fn submit(&self, request: Job) -> Result<()> {
         match self
             .requests
             .as_ref()
             .context("Favicon worker stopped")?
             .try_send(request)
         {
-            Ok(()) => Ok(true),
-            Err(TrySendError::Full(_)) => Ok(false),
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => anyhow::bail!("Unexpected outstanding favicon job"),
             Err(TrySendError::Disconnected(_)) => anyhow::bail!("Favicon worker disconnected"),
         }
     }

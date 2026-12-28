@@ -120,11 +120,10 @@ fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes(
         .collect();
     windows[1].page_id = Some(200);
     batches.update(windows.clone(), false, now);
-    let loaded = favicons::Loaded {
+    let loaded = favicons::Batch {
         request: first,
         icons,
         retry: HashSet::from([windows[0].key, windows[1].key]),
-        cache_available: true,
     };
     assert_eq!(batches.accept(loaded, now).len(), 63);
     assert!(!batches.retries.contains_key(&windows[1].key));
