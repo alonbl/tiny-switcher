@@ -59,30 +59,43 @@ fn adopting_an_ax_element_requires_a_successfully_configured_timeout() {
 }
 
 #[test]
-fn slow_reconciliation_yields_and_resumes_without_repeating_windows() {
-    let keys: Vec<_> = (1..=3).map(|id| WindowKey { pid: 1, id }).collect();
-    let mut pending = keys.iter().map(|key| (*key, Check::Live)).collect();
-    let mut checked = Vec::new();
-    for expected in 1..=3 {
-        for stage in [Check::Live, Check::Minimized] {
-            let mut budget = [true, false].into_iter();
-            reconcile_batch(
-                &mut pending,
-                || budget.next().unwrap(),
-                |key, actual| {
-                    assert_eq!(actual, stage);
-                    if actual == Check::Live {
-                        return Some(Check::Minimized);
-                    }
-                    checked.push(key);
-                    None
-                },
-            );
-        }
-        assert_eq!(checked.len(), expected);
-        assert_eq!(pending.len(), 3 - expected);
+fn one_operation_slices_share_time_between_sweep_fresh_retry_and_discovery() {
+    let mut tracker = Tracker::default();
+    let now = Instant::now();
+    let fresh = WindowKey { pid: 1, id: 1 };
+    let retry = WindowKey { id: 2, ..fresh };
+    let remote = WindowKey { id: 3, ..fresh };
+    tracker
+        .metadata_retries
+        .insert(retry, (now, Change::Document));
+    tracker.adoptions.insert(
+        remote,
+        Adoption {
+            element_id: 17,
+            due: now,
+            attempts_left: 3,
+        },
+    );
+    for id in 4..12 {
+        tracker
+            .reconciliation
+            .push_back((WindowKey { id, ..fresh }, Check::Live));
     }
-    assert_eq!(checked, keys);
+    for id in 4..12 {
+        observers::queue_changed(fresh, Change::State);
+        assert!(
+            matches!(tracker.next_work(now), Some(Work::Sweep(key, Check::Live)) if key.id == id)
+        );
+        assert!(
+            matches!(tracker.next_work(now), Some(Work::Metadata(key, Change::State)) if key == fresh)
+        );
+        observers::queue_changed(fresh, Change::State);
+        assert!(
+            matches!(tracker.next_work(now), Some(Work::Metadata(key, Change::Document)) if key == retry)
+        );
+        assert!(matches!(tracker.next_work(now), Some(Work::Adopt(key)) if key == remote));
+    }
+    observers::reset_changes();
 }
 
 #[test]
@@ -468,15 +481,14 @@ fn failed_title_update_retries_without_another_notification() {
     tracker
         .metadata_retries
         .insert(key, (now, Change::Document));
-    let deadline = now + Duration::from_secs(10);
-    tracker.refresh_changed_windows(now, deadline, |_, _| bail!("timeout"));
-    tracker.refresh_changed_windows(now + Duration::from_secs(1), deadline, |_, _| {
-        panic!("early retry")
-    });
+    tracker.refresh_changed_window(key, Change::Document, now, |_, _| bail!("timeout"));
+    assert!(tracker.next_work(now + Duration::from_secs(1)).is_none());
     assert_eq!(tracker.apps[&key.pid].windows[0].title, "Before");
-    tracker.refresh_changed_windows(now + Duration::from_secs(2), deadline, |_, _| {
-        Ok(Some(cached_window(1, "After")))
-    });
+    let due = now + Duration::from_secs(2);
+    let Some(Work::Metadata(key, change)) = tracker.next_work(due) else {
+        panic!("missing retry")
+    };
+    tracker.refresh_changed_window(key, change, due, |_, _| Ok(Some(cached_window(1, "After"))));
     assert_eq!(tracker.apps[&key.pid].windows[0].title, "After");
     assert!(tracker.metadata_retries.is_empty());
 }

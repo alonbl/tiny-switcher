@@ -138,19 +138,10 @@ enum Check {
     Fullscreen,
 }
 
-fn reconcile_batch(
-    pending: &mut VecDeque<(WindowKey, Check)>,
-    mut within_budget: impl FnMut() -> bool,
-    mut check: impl FnMut(WindowKey, Check) -> Option<Check>,
-) {
-    while within_budget() {
-        let Some((key, stage)) = pending.pop_front() else {
-            break;
-        };
-        if let Some(next) = check(key, stage) {
-            pending.push_front((key, next));
-        }
-    }
+enum Work {
+    Sweep(WindowKey, Check),
+    Metadata(WindowKey, Change),
+    Adopt(WindowKey),
 }
 
 pub struct TrackedApp {
@@ -177,6 +168,7 @@ pub struct Tracker {
     reconciliation: VecDeque<(WindowKey, Check)>,
     metadata_retries: HashMap<WindowKey, (Instant, Change)>,
     adoptions: HashMap<WindowKey, Adoption>,
+    next_lane: usize,
 }
 
 impl Tracker {
@@ -302,57 +294,28 @@ impl Tracker {
 
     pub fn reconcile(&mut self) -> bool {
         let deadline = Instant::now() + Duration::from_millis(10);
-        reconcile_batch(
-            &mut self.reconciliation,
-            || Instant::now() < deadline,
-            |key, stage| {
-                let app = self.apps.get_mut(&key.pid)?;
-                if stage == Check::Live {
-                    let outcome =
-                        retain_live_window(&mut app.windows, key, self.recovering, |window| {
-                            window.is_live()
-                        });
-                    if outcome == RefreshOutcome::Closed {
-                        self.closed_windows.insert(key);
-                    }
-                    return (outcome == RefreshOutcome::Live).then_some(Check::Subscriptions);
-                }
-                let window = app.windows.by_key_mut(key)?;
-                match stage {
-                    Check::Subscriptions => {
-                        if let Some(observer) = &app.observer {
-                            observer.retry_window(window);
-                        }
-                        Some(Check::Minimized)
-                    }
-                    Check::Minimized => {
-                        match window.element.flag("AXMinimized") {
-                            Ok(value) => window.minimized = value,
-                            Err(error) => {
-                                eprintln!("tiny-switcher: minimized state for {key:?}: {error:#}")
-                            }
-                        }
-                        Some(Check::Fullscreen)
-                    }
-                    Check::Fullscreen => {
-                        window.refresh_fullscreen();
-                        None
-                    }
-                    Check::Live => unreachable!(),
-                }
-            },
-        );
-        let mut changed = self.refresh_changed_windows(Instant::now(), deadline, |cached, info| {
-            if !cached.is_live()? {
-                return Ok(None);
-            }
-            window(cached.element.clone(), info).map(Some)
-        });
+        let mut changed = false;
         while Instant::now() < deadline {
-            let Some(key) = self.next_adoption(Instant::now()) else {
+            let now = Instant::now();
+            let Some(work) = self.next_work(now) else {
                 break;
             };
-            changed |= self.adopt_discovered(key, Instant::now(), read_discovered);
+            match work {
+                Work::Sweep(key, stage) => {
+                    if let Some(next) = self.check_window(key, stage) {
+                        self.reconciliation.push_front((key, next));
+                    }
+                }
+                Work::Metadata(key, change) => {
+                    changed |= self.refresh_changed_window(key, change, now, |cached, info| {
+                        if !cached.is_live()? {
+                            return Ok(None);
+                        }
+                        window(cached.element.clone(), info).map(Some)
+                    });
+                }
+                Work::Adopt(key) => changed |= self.adopt_discovered(key, now, read_discovered),
+            }
         }
         if self.reconciliation.is_empty() {
             self.recovering = false;
@@ -360,48 +323,102 @@ impl Tracker {
         changed
     }
 
-    fn refresh_changed_windows(
+    fn next_work(&mut self, now: Instant) -> Option<Work> {
+        // Advance before dispatch: one slow operation can consume the whole slice.
+        const LANES: usize = 4;
+        for _ in 0..LANES {
+            let lane = self.next_lane;
+            self.next_lane = (lane + 1) % LANES;
+            let work = match lane {
+                0 => self
+                    .reconciliation
+                    .pop_front()
+                    .map(|(key, stage)| Work::Sweep(key, stage)),
+                1 => observers::next_changed().map(|(key, change)| Work::Metadata(key, change)),
+                2 => self
+                    .due_metadata(now)
+                    .map(|(key, change)| Work::Metadata(key, change)),
+                _ => self.next_adoption(now).map(Work::Adopt),
+            };
+            if work.is_some() {
+                return work;
+            }
+        }
+        None
+    }
+
+    fn check_window(&mut self, key: WindowKey, stage: Check) -> Option<Check> {
+        let app = self.apps.get_mut(&key.pid)?;
+        if stage == Check::Live {
+            let outcome = retain_live_window(&mut app.windows, key, self.recovering, |window| {
+                window.is_live()
+            });
+            if outcome == RefreshOutcome::Closed {
+                self.closed_windows.insert(key);
+            }
+            return (outcome == RefreshOutcome::Live).then_some(Check::Subscriptions);
+        }
+        let window = app.windows.by_key_mut(key)?;
+        match stage {
+            Check::Subscriptions => {
+                if let Some(observer) = &app.observer {
+                    observer.retry_window(window);
+                }
+                Some(Check::Minimized)
+            }
+            Check::Minimized => {
+                match window.element.flag("AXMinimized") {
+                    Ok(value) => window.minimized = value,
+                    Err(error) => {
+                        eprintln!("tiny-switcher: minimized state for {key:?}: {error:#}")
+                    }
+                }
+                Some(Check::Fullscreen)
+            }
+            Check::Fullscreen => {
+                window.refresh_fullscreen();
+                None
+            }
+            Check::Live => unreachable!(),
+        }
+    }
+
+    fn refresh_changed_window(
         &mut self,
+        key: WindowKey,
+        mut change: Change,
         now: Instant,
-        deadline: Instant,
-        mut read: impl FnMut(&Window, &AppInfo) -> Result<Option<Window>>,
+        read: impl FnOnce(&Window, &AppInfo) -> Result<Option<Window>>,
     ) -> bool {
         let mut changed = false;
-        while Instant::now() < deadline {
-            let Some((key, mut change)) =
-                observers::next_changed().or_else(|| self.due_metadata(now))
-            else {
-                break;
+        if let Some((_, Change::Document)) = self.metadata_retries.remove(&key) {
+            change = Change::Document;
+        }
+        let Some(app) = self.apps.get_mut(&key.pid) else {
+            return false;
+        };
+        let outcome = retain_live_window(&mut app.windows, key, self.recovering, |cached| {
+            let Some(update) = read(cached, &app.info)? else {
+                return Ok(false);
             };
-            if let Some((_, Change::Document)) = self.metadata_retries.remove(&key) {
+            ensure!(update.key == key, "Changed AX window identity");
+            if replace_window(cached, update, change) {
                 change = Change::Document;
             }
-            let Some(app) = self.apps.get_mut(&key.pid) else {
-                continue;
-            };
-            let outcome = retain_live_window(&mut app.windows, key, self.recovering, |cached| {
-                let Some(update) = read(cached, &app.info)? else {
-                    return Ok(false);
-                };
-                ensure!(update.key == key, "Changed AX window identity");
-                if replace_window(cached, update, change) {
-                    change = Change::Document;
+            Ok(true)
+        });
+        match outcome {
+            RefreshOutcome::Failed => {
+                self.metadata_retries
+                    .insert(key, (now + Duration::from_secs(2), change));
+            }
+            RefreshOutcome::Missing => {}
+            RefreshOutcome::Closed | RefreshOutcome::Retired | RefreshOutcome::Live => {
+                if outcome == RefreshOutcome::Closed {
+                    self.closed_windows.insert(key);
                 }
-                Ok(true)
-            });
-            match outcome {
-                RefreshOutcome::Failed => {
-                    self.metadata_retries
-                        .insert(key, (now + Duration::from_secs(2), change));
-                }
-                RefreshOutcome::Missing => {}
-                RefreshOutcome::Closed | RefreshOutcome::Retired | RefreshOutcome::Live => {
-                    if outcome == RefreshOutcome::Closed {
-                        self.closed_windows.insert(key);
-                    }
-                    changed |= app.info.browser.is_some()
-                        && (change == Change::Document || outcome != RefreshOutcome::Live);
-                }
+                changed |= app.info.browser.is_some()
+                    && (change == Change::Document || outcome != RefreshOutcome::Live);
             }
         }
         changed
