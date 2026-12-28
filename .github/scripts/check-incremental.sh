@@ -40,15 +40,24 @@ snapshot() {
 }
 
 change_source() {
-  local source=$1 compiled=$2 packaged=$3
-  shift 3
+  local source=$1 entry=$2 statement=$3 compiled=$4 packaged=$5
+  shift 5
   shasum -a 256 "$@" > build/unaffected.txt
   # Apple's make compares target timestamps at whole-second precision.
   sleep 1
-  sed -i '' 's/Expected no arguments/Incremental source change: expected no arguments/' "$source"
+  # Inject an observable operation at the entry point, independent of diagnostics.
+  if ! awk -v entry="$entry" -v statement="$statement" '
+      { print }
+      index($0, entry) { print statement; matches++ }
+      END { exit matches != 1 }
+    ' "$source" > build/mutated; then
+    echo "Expected exactly one entry point in $source" >&2
+    exit 1
+  fi
+  mv build/mutated "$source"
   rebuild
   for binary in "$compiled" "$packaged"; do
-    if ! grep -aFq 'Incremental source change:' "$binary"; then
+    if ! LC_ALL=C grep -aFq "$marker" "$binary"; then
       echo "Changing $source did not update $binary" >&2
       exit 1
     fi
@@ -57,9 +66,12 @@ change_source() {
 }
 
 rebuild
-change_source switcher/src/tiny-switcher.rs "${core[@]}" "${ui[@]}" "${guard[@]}"
+marker="tiny-switcher-incremental-$$-$RANDOM"
+change_source switcher/src/tiny-switcher.rs 'fn main() {' "eprintln!(\"$marker\");" \
+  "${core[@]}" "${ui[@]}" "${guard[@]}"
 # The app signature in the packaged core seals the new UI helper.
-change_source switcher/ui/Main.swift "${ui[@]}" "${core[0]}" "${guard[@]}"
+change_source switcher/ui/Main.swift 'static func main() {' "print(\"$marker\")" \
+  "${ui[@]}" "${core[0]}" "${guard[@]}"
 snapshot > build/before.txt
 sleep 1
 rebuild
