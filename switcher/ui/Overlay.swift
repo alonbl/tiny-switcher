@@ -325,7 +325,12 @@ final class OverlayController: NSObject {
       panelMessage.isHidden = false
       return
     }
-    if revealSelection { rows.scrollToVisible(cards[selected].frame) }
+    let selectedFrame = cards[selected].frame
+    let movedOffscreen =
+      selectionWasVisible && !scroll.documentVisibleRect.intersects(selectedFrame)
+    if revealSelection || movedOffscreen {
+      rows.scrollToVisible(selectedFrame)
+    }
   }
 
   private func layoutGrid() {

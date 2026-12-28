@@ -50,6 +50,20 @@ extension SwitcherUI {
     else {
       throw UiError("Removing earlier rows scrolled the surviving selection out of view")
     }
+    let placeholders = (1...24).map {
+      Entry(
+        pid: getpid() + Int32($0), windowID: nil, title: "Closed", appName: "Test",
+        minimized: false, closed: true, fullscreen: nil)
+    }
+    let replacement = placeholders + [entries[39]]
+    overlay.show(
+      generation: 2, mode: .allWindows, entries: [entries[0]] + replacement, selected: 0)
+    overlay.show(
+      generation: 2, mode: .allWindows, entries: replacement, selected: placeholders.count)
+    guard overlay.scroll.documentVisibleRect.contains(overlay.cards[placeholders.count].frame)
+    else {
+      throw UiError("Closing a visible selection left its distant replacement off-screen")
+    }
   }
 
   func testLayout() throws {

@@ -42,8 +42,9 @@ architecture, signing, and release maintenance are documented in
   cancelled closes do not cause a switch.
 - Click a preview to switch immediately. Its close icon closes only that window;
   on a **[Closed]** tile it requests a normal app quit. Quit is disabled
-  while an app's window status is unresolved. Closing preserves the
-  scroll position while Command is held. Release Command to dismiss the
+  while an app's window status is unresolved. Closing preserves manual
+  scrolling, but if the highlighted tile was visible, its replacement stays
+  in view. Release Command to dismiss the
   switcher and activate the selected remaining window; Escape cancels.
   If the selected window disappears and only app tiles remain, release
   dismisses the switcher without reopening an app unless you select one.
