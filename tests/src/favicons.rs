@@ -161,17 +161,21 @@ fn dropping_worker_cancels_active_query_and_discards_queued_batches() {
     let (events, results) = sync_channel(8);
     let (started, start) = sync_channel(1);
     let (finished, finish) = sync_channel(1);
-    let worker = Worker::start_with_load(events, move |_, cancelled| {
-        let db = Connection::open_in_memory().unwrap();
-        let result = query(&db, cancelled, Duration::from_secs(2), |db| {
-            started.send(()).unwrap();
-            expensive_query(db)
-        });
-        finished
-            .send(result.map_err(|error| error.to_string()))
-            .unwrap();
-        None
-    });
+    let worker = Worker::start_with_load(
+        events,
+        firefox::Cache::new(PathBuf::new()),
+        move |_, _, cancelled| {
+            let db = Connection::open_in_memory().unwrap();
+            let result = query(&db, cancelled, Duration::from_secs(2), |db| {
+                started.send(()).unwrap();
+                expensive_query(db)
+            });
+            finished
+                .send(result.map_err(|error| error.to_string()))
+                .unwrap();
+            None
+        },
+    );
     let request = Request {
         generation: 1,
         windows: vec![],

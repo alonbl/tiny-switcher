@@ -89,6 +89,34 @@ fn locked_wal_snapshot_reads_committed_icons_and_refreshes_without_touching_fire
 }
 
 #[test]
+fn idle_snapshot_expires_and_worker_exit_releases_a_fresh_snapshot() {
+    let (root, _db) = fixture();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut cache = Cache::new(root.path().to_owned());
+    cache.refresh(&stop).unwrap();
+    let snapshot = cache.snapshot.as_ref().unwrap();
+    let path = snapshot._directory.path().to_owned();
+    let expires = snapshot.expires;
+    let remaining = Duration::from_millis(1);
+    assert_eq!(cache.idle_timeout(expires - remaining), Some(remaining));
+    assert!(path.exists());
+    assert_eq!(cache.idle_timeout(expires), None);
+    assert!(!path.exists());
+    cache.refresh(&stop).unwrap();
+    let fresh = cache
+        .snapshot
+        .as_ref()
+        .unwrap()
+        ._directory
+        .path()
+        .to_owned();
+    let (events, _results) = std::sync::mpsc::sync_channel(1);
+    let worker = super::super::Worker::start_with_load(events, cache, |_, _, _| unreachable!());
+    drop(worker);
+    assert!(!fresh.exists());
+}
+
+#[test]
 fn exact_icons_across_profiles_precede_same_origin_fallback() {
     let (root, db) = fixture();
     let other = tempfile::tempdir().unwrap();

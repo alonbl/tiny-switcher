@@ -4,7 +4,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -14,6 +14,7 @@ use url::Url;
 use super::{IconData, MAXIMUM_ICON_BYTES, QUERY_TIMEOUT, query, stopping};
 
 const MAXIMUM_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+const SNAPSHOT_IDLE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq)]
 struct Stamp {
@@ -178,6 +179,7 @@ struct Snapshot {
     databases: Vec<Connection>,
     _directory: TempDir,
     sources: Vec<Source>,
+    expires: Instant,
 }
 
 impl Snapshot {
@@ -252,6 +254,7 @@ impl Snapshot {
             databases,
             _directory: directory,
             sources,
+            expires: Instant::now() + SNAPSHOT_IDLE,
         })
     }
 }
@@ -315,14 +318,24 @@ impl Cache {
 
     pub(super) fn refresh(&mut self, cancelled: &Arc<AtomicBool>) -> Result<()> {
         let sources = sources(profiles(&self.root)?)?;
-        if self
-            .snapshot
-            .as_ref()
-            .is_none_or(|snapshot| snapshot.sources != sources)
+        if let Some(snapshot) = &mut self.snapshot
+            && snapshot.sources == sources
         {
+            snapshot.expires = Instant::now() + SNAPSHOT_IDLE;
+        } else {
+            self.snapshot = None;
             self.snapshot = Some(Snapshot::read(sources, cancelled)?);
         }
         Ok(())
+    }
+
+    pub(super) fn idle_timeout(&mut self, now: Instant) -> Option<Duration> {
+        let expires = self.snapshot.as_ref()?.expires;
+        if now >= expires {
+            self.snapshot = None;
+            return None;
+        }
+        Some(expires - now)
     }
 
     pub(super) fn lookup(

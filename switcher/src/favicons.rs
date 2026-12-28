@@ -5,7 +5,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -426,31 +426,45 @@ impl Worker {
 
     fn start_at(events: SyncSender<Event>, home: &Path) -> Self {
         let root = home.join("Library/Safari/Favicon Cache");
-        let mut firefox = firefox::Cache::new(home.join("Library/Application Support/Firefox"));
+        let firefox = firefox::Cache::new(home.join("Library/Application Support/Firefox"));
         let mut diagnostics = Diagnostics::default();
-        Self::start_with_load(events, move |job, cancelled| match job {
+        Self::start_with_load(events, firefox, move |job, firefox, cancelled| match job {
             Job::Access => Some(Loaded::Access(
                 safari_database(&root, cancelled, &mut diagnostics).is_some(),
             )),
             Job::Icons(request) => {
-                load(request, &root, &mut firefox, cancelled, &mut diagnostics).map(Loaded::Icons)
+                load(request, &root, firefox, cancelled, &mut diagnostics).map(Loaded::Icons)
             }
         })
     }
 
     fn start_with_load(
         events: SyncSender<Event>,
-        mut load: impl FnMut(Job, &Arc<AtomicBool>) -> Option<Loaded> + Send + 'static,
+        mut firefox: firefox::Cache,
+        mut load: impl FnMut(Job, &mut firefox::Cache, &Arc<AtomicBool>) -> Option<Loaded>
+        + Send
+        + 'static,
     ) -> Self {
         let (requests, receiver) = sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancelled);
         let thread = std::thread::spawn(move || {
-            for request in receiver {
+            loop {
+                let request = match firefox.idle_timeout(Instant::now()) {
+                    Some(timeout) => match receiver.recv_timeout(timeout) {
+                        Ok(request) => request,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    },
+                    None => match receiver.recv() {
+                        Ok(request) => request,
+                        Err(_) => break,
+                    },
+                };
                 if stopping(&stop) {
                     break;
                 }
-                let Some(loaded) = load(request, &stop) else {
+                let Some(loaded) = load(request, &mut firefox, &stop) else {
                     break;
                 };
                 if stopping(&stop) {
