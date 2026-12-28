@@ -89,23 +89,23 @@ fn shutdown_cancels_and_joins_the_active_document_read_without_delivery() {
 #[test]
 fn retry_backoff_coalesces_and_caps_delays() {
     let mut schedule = Schedule::default();
+    let page = PageId::new(1).unwrap();
+    let windows = vec![favicons::WindowRequest {
+        key: target().key,
+        browser: favicons::Browser::Firefox,
+        page_id: Some(page),
+        url: None,
+        url_pending: false,
+    }];
+    let mut batches = Batches::default();
     let mut now = Instant::now();
     for millis in [500, 1000, 2000, 4000, 8000, 8000] {
         let deadline = now + Duration::from_millis(millis);
+        assert_eq!(schedule.decode.schedule(page, now), deadline);
         assert_eq!(
             schedule
                 .decode
-                .entry(PageId::new(1).unwrap())
-                .or_default()
-                .schedule(now),
-            deadline
-        );
-        assert_eq!(
-            schedule
-                .decode
-                .get_mut(&PageId::new(1).unwrap())
-                .unwrap()
-                .schedule(now + Duration::from_millis(50)),
+                .schedule(page, now + Duration::from_millis(50)),
             deadline
         );
         assert!(
@@ -114,13 +114,8 @@ fn retry_backoff_coalesces_and_caps_delays() {
                 .icons
         );
         assert!(schedule.due(deadline, None).icons);
-        assert!(
-            schedule
-                .decode
-                .get_mut(&PageId::new(1).unwrap())
-                .unwrap()
-                .take_due(deadline)
-        );
+        batches.update(windows.clone(), &mut schedule.decode, deadline);
+        assert!(!schedule.due(deadline, None).icons);
         now = deadline;
     }
 }
@@ -138,7 +133,7 @@ fn one_attempt_per_batch_advances_past_failures_without_backing_off_the_tail() {
             url_pending: false,
         })
         .collect();
-    let mut decode = HashMap::new();
+    let mut decode = DecodeRetries::default();
     batches.update(windows.clone(), &mut decode, now);
     for id in [1, 2, 4, 5, 1, 2] {
         let request = batches.next(SessionGeneration::INITIAL).unwrap();
@@ -190,7 +185,8 @@ fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes(
             url_pending: false,
         })
         .collect();
-    let pages = batches.update(windows.clone(), &mut HashMap::new(), now);
+    let mut decode = DecodeRetries::default();
+    let pages = batches.update(windows.clone(), &mut decode, now);
     assert_eq!(pages.len(), windows.len());
     let first = batches.next(SessionGeneration::INITIAL).unwrap();
     assert_eq!(first.windows.len(), 64);
@@ -206,7 +202,7 @@ fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes(
         })
         .collect();
     windows[1].page_id = PageId::new(200);
-    let pages = batches.update(windows.clone(), &mut HashMap::new(), now);
+    let pages = batches.update(windows.clone(), &mut decode, now);
     assert_eq!(pages.len(), 1);
     assert_eq!(
         (pages[0].window_id, pages[0].page_id),
@@ -225,21 +221,13 @@ fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes(
     batches.draining = true;
     windows[64].url_pending = true;
     windows.remove(65);
-    assert!(
-        batches
-            .update(windows.clone(), &mut HashMap::new(), now)
-            .is_empty()
-    );
+    assert!(batches.update(windows.clone(), &mut decode, now).is_empty());
     assert!(batches.next(SessionGeneration::INITIAL).is_none());
     batches.draining = false;
     let second = batches.next(SessionGeneration::INITIAL).unwrap();
     assert!(second.windows[0].url_pending);
     assert_eq!(second.windows[1].key.id, 67);
-    batches.update(
-        windows,
-        &mut HashMap::new(),
-        now + Duration::from_millis(500),
-    );
+    batches.update(windows, &mut decode, now + Duration::from_millis(500));
     let third = batches.next(SessionGeneration::INITIAL).unwrap();
     assert_eq!(third.windows[0].key.id, 130);
     assert_eq!(third.windows[1].key.id, 2);
@@ -261,8 +249,8 @@ fn decode_retry_only_reloads_the_failed_page() {
             url_pending: false,
         })
         .collect();
-    let mut decode = HashMap::new();
-    batches.update(windows.clone(), &mut decode, now);
+    let mut schedule = Schedule::default();
+    batches.update(windows.clone(), &mut schedule.decode, now);
     assert_eq!(
         batches
             .next(SessionGeneration::INITIAL)
@@ -271,12 +259,17 @@ fn decode_retry_only_reloads_the_failed_page() {
             .len(),
         2
     );
-    let due = decode
-        .entry(PageId::new(2).unwrap())
-        .or_default()
-        .schedule(now);
-    batches.update(windows.clone(), &mut decode, due);
+    let due = schedule.decode.schedule(PageId::new(2).unwrap(), now);
+    let later = schedule
+        .decode
+        .schedule(PageId::new(1).unwrap(), now + Duration::from_millis(100));
+    assert!(schedule.due(due, None).icons);
+    batches.update(windows.clone(), &mut schedule.decode, due);
     assert!(batches.next(SessionGeneration::INITIAL).unwrap().windows == windows[1..]);
+    assert!(!schedule.due(due, None).icons);
+    assert!(schedule.due(later, None).icons);
+    batches.update(windows[1..].to_vec(), &mut schedule.decode, due);
+    assert!(!schedule.due(later, None).icons);
 }
 
 #[test]
@@ -312,10 +305,6 @@ fn stable_sessions_sleep_until_metadata_changes_or_a_deadline_arrives() {
             icons: false
         }
     );
-    schedule
-        .decode
-        .entry(PageId::new(1).unwrap())
-        .or_default()
-        .at = Some(now + Duration::from_secs(1));
-    assert_eq!(schedule.due(now + Duration::from_secs(1), None), icons_only);
+    let at = schedule.decode.schedule(PageId::new(1).unwrap(), now);
+    assert_eq!(schedule.due(at, None), icons_only);
 }

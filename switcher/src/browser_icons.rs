@@ -128,12 +128,11 @@ impl Batches {
     fn update(
         &mut self,
         windows: Vec<favicons::WindowRequest>,
-        decode: &mut HashMap<PageId, Retry>,
+        decode: &mut DecodeRetries,
         now: Instant,
     ) -> Vec<PageBinding> {
         let mut bindings = Vec::new();
         let pages: HashSet<_> = windows.iter().filter_map(|window| window.page_id).collect();
-        decode.retain(|page, _| pages.contains(page));
         let mut queued: HashSet<_> = self.pending.iter().copied().collect();
         let mut latest = HashMap::with_capacity(windows.len());
         for window in windows {
@@ -155,13 +154,14 @@ impl Batches {
                 .is_some_and(|retry| retry.take_due(now));
             let reload = window
                 .page_id
-                .and_then(|page| decode.get_mut(&page))
+                .and_then(|page| decode.by_page.get_mut(&page))
                 .is_some_and(|retry| retry.take_due(now));
             if (reload || changed || due) && queued.insert(window.key) {
                 self.pending.push_back(window.key);
             }
             latest.insert(window.key, window);
         }
+        decode.retain(&pages);
         self.pending.retain(|key| latest.contains_key(key));
         self.retries.retain(|key, _| latest.contains_key(key));
         self.next_retry = self.retries.values().filter_map(|retry| retry.at).min();
@@ -254,11 +254,30 @@ impl Retry {
 }
 
 #[derive(Default)]
+struct DecodeRetries {
+    by_page: HashMap<PageId, Retry>,
+    next: Option<Instant>,
+}
+
+impl DecodeRetries {
+    fn schedule(&mut self, page: PageId, now: Instant) -> Instant {
+        let at = self.by_page.entry(page).or_default().schedule(now);
+        self.next = Some(self.next.map_or(at, |next| next.min(at)));
+        at
+    }
+
+    fn retain(&mut self, pages: &HashSet<PageId>) {
+        self.by_page.retain(|page, _| pages.contains(page));
+        self.next = self.by_page.values().filter_map(|retry| retry.at).min();
+    }
+}
+
+#[derive(Default)]
 struct Schedule {
     changed: bool,
     documents_at: Option<Instant>,
     pause_until: Option<Instant>,
-    decode: HashMap<PageId, Retry>,
+    decode: DecodeRetries,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -275,10 +294,7 @@ impl Schedule {
                 && (self.changed || self.documents_at.is_some_and(elapsed)),
             icons: self.changed
                 || cache_retry.is_some_and(elapsed)
-                || self
-                    .decode
-                    .values()
-                    .any(|retry| retry.at.is_some_and(elapsed)),
+                || self.decode.next.is_some_and(elapsed),
         }
     }
 }
@@ -359,13 +375,8 @@ impl BrowserIcons {
         page_id: PageId,
         now: Instant,
     ) -> Option<Instant> {
-        ui.accepts(generation).then(|| {
-            self.schedule
-                .decode
-                .entry(page_id)
-                .or_default()
-                .schedule(now)
-        })
+        ui.accepts(generation)
+            .then(|| self.schedule.decode.schedule(page_id, now))
     }
 
     pub fn loaded(&mut self, ui: &mut Ui, loaded: favicons::Loaded) -> Result<()> {
@@ -373,7 +384,7 @@ impl BrowserIcons {
         match loaded {
             favicons::Loaded::Access(available) => {
                 ui.favicon_access(available)?;
-                self.schedule.decode.clear();
+                self.schedule.decode = DecodeRetries::default();
                 self.batches.latest.clear();
                 self.changed();
             }
