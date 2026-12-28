@@ -44,10 +44,7 @@ unsafe extern "C" {
 }
 
 fn focused_element(pid: i32) -> Result<Option<Element>> {
-    let app = Element::application(pid)?;
-    app.attribute("AXFocusedWindow")?
-        .map(Element::new)
-        .transpose()
+    Element::application(pid)?.focused_window()
 }
 
 #[derive(Debug, PartialEq, Eq)]

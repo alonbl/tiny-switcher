@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn unsupported_focus_retries_but_absent_focus_completes_the_read() {
+    let now = Instant::now();
+    let mut recovery = FocusRecovery::start(now);
+    let read = |status| Element::attribute_present("AXFocusedWindow", status);
+    assert!(
+        recovery
+            .attempt(now, || read(kAXErrorAttributeUnsupported))
+            .unwrap()
+            .is_err()
+    );
+    assert!(
+        !recovery
+            .attempt(now + Duration::from_secs(2), || read(kAXErrorNoValue))
+            .unwrap()
+            .unwrap()
+    );
+    assert!(
+        recovery
+            .attempt(now + Duration::from_secs(4), || Ok(()))
+            .is_none()
+    );
+}
+
+#[test]
 fn focus_identity_distinguishes_transient_failures_from_the_desktop() {
     for status in [
         kAXErrorCannotComplete,

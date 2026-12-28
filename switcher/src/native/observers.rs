@@ -266,10 +266,7 @@ impl Observer {
             if frontmost()? != Some(pid) {
                 return Ok(None);
             }
-            let window = app
-                .attribute("AXFocusedWindow")?
-                .map(Element::new)
-                .transpose()?;
+            let window = app.focused_window()?;
             if window.is_none() {
                 emit(Event::Focus(pid, Ok(Focus::Windowless)));
             }

@@ -85,17 +85,43 @@ impl Element {
     }
 
     pub(super) fn attribute(&self, name: &str) -> Result<Option<OwnedCf>> {
+        match self.read_attribute(name) {
+            Err(error)
+                if error
+                    .downcast_ref::<AxFailure>()
+                    .is_some_and(|e| e.status == kAXErrorAttributeUnsupported) =>
+            {
+                Ok(None)
+            }
+            result => result,
+        }
+    }
+
+    pub(super) fn focused_window(&self) -> Result<Option<Self>> {
+        self.read_attribute("AXFocusedWindow")?
+            .map(Self::new)
+            .transpose()
+    }
+
+    fn read_attribute(&self, name: &str) -> Result<Option<OwnedCf>> {
         let key = CFString::new(name);
         let mut value = ptr::null();
         let status = unsafe {
             AXUIElementCopyAttributeValue(self.raw(), key.as_concrete_TypeRef(), &mut value)
         };
-        if status == kAXErrorNoValue || status == kAXErrorAttributeUnsupported {
+        if !Self::attribute_present(name, status)? {
             return Ok(None);
         }
-        ax_result(status, name)?;
         ensure!(!value.is_null(), "{name} returned null");
         Ok(Some(OwnedCf(value)))
+    }
+
+    pub(super) fn attribute_present(name: &str, status: AXError) -> Result<bool> {
+        if status == kAXErrorNoValue {
+            return Ok(false);
+        }
+        ax_result(status, name)?;
+        Ok(true)
     }
 
     pub(super) fn text(&self, name: &str) -> Result<String> {
