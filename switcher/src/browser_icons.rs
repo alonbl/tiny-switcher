@@ -13,7 +13,7 @@ use crate::{
     Event, STOP, favicons,
     model::Session,
     native::{DocumentTarget, Tracker},
-    ui::Ui,
+    ui::{PageBinding, Ui},
 };
 
 struct Read {
@@ -130,13 +130,22 @@ impl Batches {
         windows: Vec<favicons::WindowRequest>,
         decode: &mut HashMap<PageId, Retry>,
         now: Instant,
-    ) {
+    ) -> Vec<PageBinding> {
+        let mut bindings = Vec::new();
         let pages: HashSet<_> = windows.iter().filter_map(|window| window.page_id).collect();
         decode.retain(|page, _| pages.contains(page));
         let mut queued: HashSet<_> = self.pending.iter().copied().collect();
         let mut latest = HashMap::with_capacity(windows.len());
         for window in windows {
-            let changed = self.latest.get(&window.key) != Some(&window);
+            let previous = self.latest.get(&window.key);
+            if previous.is_none_or(|old| old.page_id != window.page_id) {
+                bindings.push(PageBinding {
+                    pid: window.key.pid,
+                    window_id: window.key.id,
+                    page_id: window.page_id,
+                });
+            }
+            let changed = previous != Some(&window);
             if changed {
                 self.retries.remove(&window.key);
             }
@@ -157,6 +166,7 @@ impl Batches {
         self.retries.retain(|key, _| latest.contains_key(key));
         self.next_retry = self.retries.values().filter_map(|retry| retry.at).min();
         self.latest = latest;
+        bindings
     }
 
     fn accept(&mut self, loaded: favicons::Batch, now: Instant) -> Vec<favicons::Icon> {
@@ -412,7 +422,8 @@ impl BrowserIcons {
             }
         }
         if due.icons {
-            self.refresh(tracker, session, now);
+            // Control messages overtake queued icons, including those from an older page.
+            ui.pages(&self.refresh(tracker, session, now))?;
         }
         if let Some(loaded) = self.loaded.take() {
             let icons = self.batches.accept(loaded, now);
@@ -430,7 +441,7 @@ impl BrowserIcons {
         Ok(())
     }
 
-    fn refresh(&mut self, tracker: &Tracker, session: &Session, now: Instant) {
+    fn refresh(&mut self, tracker: &Tracker, session: &Session, now: Instant) -> Vec<PageBinding> {
         let mut windows = Vec::new();
         for entry in &session.entries {
             if let Some(app) = tracker.apps.get(&entry.pid)
@@ -450,7 +461,7 @@ impl BrowserIcons {
             }
         }
         self.schedule.changed = false;
-        self.batches.update(windows, &mut self.schedule.decode, now);
+        self.batches.update(windows, &mut self.schedule.decode, now)
     }
 }
 

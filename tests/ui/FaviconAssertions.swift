@@ -243,6 +243,8 @@ extension SwitcherUI {
         pid: $0.pid, windowID: $0.windowID!, pageID: UInt64($0.windowID!), data: data,
         status: "Firefox page favicon")
     }
+    let pages = icons.map { PageBinding(pid: $0.pid, windowID: $0.windowID, pageID: $0.pageID) }
+    ui.receive(.pages(generation: 1, pages: pages))
     for icon in icons {
       ui.receive(.favicons(generation: 1, icons: [icon]))
     }
@@ -257,14 +259,37 @@ extension SwitcherUI {
     ui.overlay.prepare(generation: 1, mode: .allWindows, entries: entries.reversed(), selected: 1)
     let miss = Favicon(
       pid: getpid(), windowID: 1, pageID: nil, data: nil, status: "Unavailable")
-    ui.receive(.favicons(generation: 2, icons: [miss]))
+    let cleared = PageBinding(pid: getpid(), windowID: 1, pageID: nil)
+    ui.receive(.pages(generation: 2, pages: [cleared]))
+    ui.receive(.favicons(generation: 1, icons: [miss]))
     guard ui.overlay.cards[1].icon.image === firstIcon else {
       throw UiError("Stale favicon accepted")
     }
-    ui.receive(.favicons(generation: 1, icons: [miss]))
-    guard ui.overlay.cards[1].browserBadge.isHidden, !ui.overlay.cards[0].browserBadge.isHidden
+    let card = ui.overlay.cards[1]
+    let newer = PageBinding(pid: getpid(), windowID: 1, pageID: 3)
+    ui.receive(.favicons(generation: 1, icons: [icons[0]]))
+    let pending = card.faviconPresentation.task
+    ui.receive(.pages(generation: 1, pages: [newer]))
+    guard card.browserBadge.isHidden, card.icon.toolTip == nil,
+      !ui.overlay.cards[0].browserBadge.isHidden
     else {
-      throw UiError("Favicon delivery did not follow the reordered window")
+      throw UiError("A page binding did not immediately retire the reordered window's icon")
+    }
+    await pending?.value
+    let replacement = Favicon(
+      pid: getpid(), windowID: 1, pageID: 3, data: data, status: "New page")
+    ui.receive(.favicons(generation: 1, icons: [replacement]))
+    await card.faviconPresentation.task?.value
+    ui.receive(.favicons(generation: 1, icons: [icons[0]]))
+    await card.faviconPresentation.task?.value
+    guard !card.browserBadge.isHidden, card.icon.toolTip == replacement.status else {
+      throw UiError("A delayed frame replaced the new page's icon")
+    }
+    ui.receive(.pages(generation: 1, pages: [cleared]))
+    ui.receive(.favicons(generation: 1, icons: [miss, replacement]))
+    await card.faviconPresentation.task?.value
+    guard card.browserBadge.isHidden, card.icon.toolTip == miss.status else {
+      throw UiError("An icon for a known page replaced a page-less window's status")
     }
     ui.overlay.prepare(generation: 1, mode: .allWindows, entries: [entries[1]], selected: 0)
     ui.receive(.favicons(generation: 1, icons: [icons[0]]))

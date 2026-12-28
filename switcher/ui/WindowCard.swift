@@ -22,6 +22,7 @@ final class WindowCard: NSView {
   let browserBadge = NSImageView()
   var appIcon: NSImage?
   let faviconPresentation = FaviconPresentation()
+  private(set) var page: PageBinding?
   let closeButton = CloseButton()
   var onSelect: (() -> Void)?
   var onClose: (() -> Void)?
@@ -164,7 +165,14 @@ final class WindowCard: NSView {
 
   @objc private func closeClicked() { onClose?() }
 
+  func bindPage(_ binding: PageBinding) {
+    guard page != binding else { return }
+    clearFavicon()
+    page = binding
+  }
+
   func clearFavicon() {
+    page = nil
     faviconPresentation.clear()
     showAppIcon()
   }

@@ -52,6 +52,8 @@ final class SwitcherUI: NSObject, NSApplicationDelegate {
       overlay.hide()
       menuBar.showNotice(text)
     case .notice(let text): menuBar.showNotice(text)
+    case .pages(let generation, let pages):
+      overlay.applyPages(pages, generation: generation)
     case .favicons(let generation, let icons):
       overlay.applyFavicons(icons, generation: generation)
     case .faviconAccess(let available):

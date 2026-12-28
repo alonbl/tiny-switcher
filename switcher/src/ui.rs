@@ -86,6 +86,13 @@ fn notify_closed(sender: &SyncSender<Event>, cancelled: &AtomicBool) {
 }
 
 #[derive(Serialize)]
+pub struct PageBinding {
+    pub pid: i32,
+    pub window_id: u32,
+    pub page_id: Option<PageId>,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "command", rename_all = "lowercase")]
 enum Message<'a> {
     Select {
@@ -114,6 +121,10 @@ enum Message<'a> {
     },
     Notice {
         message: &'a str,
+    },
+    Pages {
+        generation: SessionGeneration,
+        pages: &'a [PageBinding],
     },
     Favicons {
         generation: SessionGeneration,
@@ -596,6 +607,16 @@ impl Ui {
         match self.presentation {
             Presentation::Idle(g) | Presentation::Preparing(g, _) | Presentation::Visible(g) => g,
         }
+    }
+
+    pub fn pages(&mut self, pages: &[PageBinding]) -> Result<()> {
+        if pages.is_empty() {
+            return Ok(());
+        }
+        self.send(Message::Pages {
+            generation: self.generation(),
+            pages,
+        })
     }
 
     pub fn favicons(

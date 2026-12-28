@@ -37,17 +37,18 @@ enum Message: Decodable, Sendable {
   case permissions(inputMonitoringRequired: Bool)
   case error(String)
   case notice(String)
+  case pages(generation: UInt64, pages: [PageBinding])
   case favicons(generation: UInt64, icons: [Favicon])
   case faviconAccess(available: Bool)
 
   private enum Command: String, Decodable {
-    case prepare, show, select, hide, permissions, error, notice, favicons
+    case prepare, show, select, hide, permissions, error, notice, pages, favicons
     case resetPreviews = "resetpreviews"
     case faviconAccess = "faviconaccess"
   }
 
   private enum CodingKeys: String, CodingKey {
-    case command, mode, selected, entries, message, icons, available
+    case command, mode, selected, entries, message, pages, icons, available
     case inputMonitoringRequired = "input_monitoring_required"
     case generation
   }
@@ -78,6 +79,10 @@ enum Message: Decodable, Sendable {
         inputMonitoringRequired: try values.decode(Bool.self, forKey: .inputMonitoringRequired))
     case .error: self = .error(try values.decode(String.self, forKey: .message))
     case .notice: self = .notice(try values.decode(String.self, forKey: .message))
+    case .pages:
+      self = .pages(
+        generation: try values.decode(UInt64.self, forKey: .generation),
+        pages: try values.decode([PageBinding].self, forKey: .pages))
     case .favicons:
       self = .favicons(
         generation: try values.decode(UInt64.self, forKey: .generation),
@@ -103,6 +108,12 @@ enum Message: Decodable, Sendable {
             && ($0.windowID != nil || (!$0.minimized && $0.fullscreen != true))
         })
       else { throw UiError("Invalid show message") }
+    case .pages(let generation, let pages):
+      guard generation > 0, Set(pages.map(\.identity)).count == pages.count,
+        pages.allSatisfy({
+          $0.pid > 0 && $0.windowID > 0 && ($0.pageID.map { $0 > 0 } ?? true)
+        })
+      else { throw UiError("Invalid page bindings") }
     case .favicons(let generation, let icons):
       guard generation > 0,
         icons.allSatisfy({
@@ -113,6 +124,19 @@ enum Message: Decodable, Sendable {
       else { throw UiError("Invalid favicon response") }
     case .hide, .resetPreviews, .permissions, .error, .notice, .faviconAccess: break
     }
+  }
+}
+
+struct PageBinding: Decodable, Sendable, Equatable {
+  let pid: Int32
+  let windowID: UInt32
+  let pageID: UInt64?
+  var identity: Entry.Identity { Entry.Identity(pid: pid, windowID: windowID) }
+
+  enum CodingKeys: String, CodingKey {
+    case pid
+    case windowID = "window_id"
+    case pageID = "page_id"
   }
 }
 

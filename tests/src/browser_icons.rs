@@ -138,7 +138,8 @@ fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes(
             url_pending: false,
         })
         .collect();
-    batches.update(windows.clone(), &mut HashMap::new(), now);
+    let pages = batches.update(windows.clone(), &mut HashMap::new(), now);
+    assert_eq!(pages.len(), windows.len());
     let first = batches.next(SessionGeneration::INITIAL).unwrap();
     assert_eq!(first.windows.len(), 64);
     let icons = first
@@ -153,7 +154,12 @@ fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes(
         })
         .collect();
     windows[1].page_id = PageId::new(200);
-    batches.update(windows.clone(), &mut HashMap::new(), now);
+    let pages = batches.update(windows.clone(), &mut HashMap::new(), now);
+    assert_eq!(pages.len(), 1);
+    assert_eq!(
+        (pages[0].window_id, pages[0].page_id),
+        (2, PageId::new(200))
+    );
     let loaded = favicons::Batch {
         request: first,
         icons,
@@ -167,7 +173,11 @@ fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes(
     batches.draining = true;
     windows[64].url_pending = true;
     windows.remove(65);
-    batches.update(windows.clone(), &mut HashMap::new(), now);
+    assert!(
+        batches
+            .update(windows.clone(), &mut HashMap::new(), now)
+            .is_empty()
+    );
     assert!(batches.next(SessionGeneration::INITIAL).is_none());
     batches.draining = false;
     let second = batches.next(SessionGeneration::INITIAL).unwrap();

@@ -109,11 +109,19 @@ final class OverlayController: NSObject {
     panelMessage.isHidden = false
   }
 
+  func applyPages(_ pages: [PageBinding], generation: UInt64) {
+    guard prepared, generation == sessionGeneration else { return }
+    for page in pages { cardsByIdentity[page.identity]?.bindPage(page) }
+  }
+
   func applyFavicons(_ icons: [Favicon], generation: UInt64) {
     guard prepared, generation == sessionGeneration else { return }
     for icon in icons {
       let identity = Entry.Identity(pid: icon.pid, windowID: icon.windowID)
-      cardsByIdentity[identity]?.favicon(icon, images: faviconImages)
+      guard let card = cardsByIdentity[identity], let page = card.page,
+        page.pageID == icon.pageID
+      else { continue }
+      card.favicon(icon, images: faviconImages)
     }
   }
 
