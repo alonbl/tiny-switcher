@@ -12,7 +12,7 @@ extension Message {
       return try decoder.decode(Message.self, from: line)
     }
     try send(.ready)
-    for scenario in ["missing app PID", "zero window ID", "invalid selection"] {
+    for scenario in ["invisible title", "missing app PID", "zero window ID", "invalid selection"] {
       do {
         _ = try next()
       } catch let error as UiError where error.description == "Invalid show message" {
@@ -23,7 +23,7 @@ extension Message {
     guard case .prepare(.appWindows, 0, let entries, 42) = try next(),
       entries.first?.windowID == 10, entries.first?.fullscreen == true,
       case .show(.appWindows, 0, let shown, 42, 123) = try next(),
-      shown.first?.title == "Fixture\n日本語",
+      shown.first?.title == "Fixture\n\u{200B}日本語",
       case .select(42, 0) = try next(),
       case .pages(42, let pages) = try next(), pages.first?.pageID == 99,
       case .favicons(42, let icons) = try next(), icons.first?.data == Data([1, 2, 3]),

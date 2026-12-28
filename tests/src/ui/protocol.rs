@@ -70,13 +70,19 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
     let entries = [Entry {
         pid: 7,
         window_id: Some(10),
-        title: "Fixture\n日本語".into(),
+        title: "Fixture\n\u{200b}日本語".into(),
         app_name: "Test".into(),
         minimized: false,
         closed: false,
         fullscreen: Some(true),
     }];
     let entry = &entries[0];
+    assert!(!crate::native::blank_label(&entry.title));
+    let invisible = Entry {
+        title: " \u{200b}\u{a0}".into(),
+        ..entry.clone()
+    };
+    assert!(crate::native::blank_label(&invisible.title));
     let missing_app = Entry {
         pid: -1,
         window_id: None,
@@ -88,6 +94,12 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
         ..entry.clone()
     };
     for message in [
+        Message::Prepare {
+            generation,
+            mode: Mode::AllWindows,
+            selected: 0,
+            entries: std::slice::from_ref(&invisible),
+        },
         Message::Prepare {
             generation,
             mode: Mode::AllWindows,

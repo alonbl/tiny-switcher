@@ -71,7 +71,7 @@ pub fn apps() -> Result<Vec<AppInfo>> {
             let name = string(name);
             result.push(AppInfo {
                 pid,
-                name: if name.trim().is_empty() {
+                name: if super::blank_label(&name) {
                     format!("Application {pid}")
                 } else {
                     name

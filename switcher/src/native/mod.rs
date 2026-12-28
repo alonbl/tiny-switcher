@@ -145,6 +145,10 @@ enum WindowRead {
     Fullscreen(Window),
 }
 
+pub(crate) fn blank_label(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || c == '\u{200b}')
+}
+
 impl WindowRead {
     fn is_reading(&self, other: &Element) -> bool {
         let element = match self {
@@ -183,7 +187,7 @@ impl WindowRead {
                     title_available: title.is_some(),
                     title: match title {
                         None => format!("{} - Title unavailable ({id})", info.name),
-                        Some(text) if text.trim().is_empty() => {
+                        Some(text) if blank_label(&text) => {
                             format!("{} - Untitled window ({id})", info.name)
                         }
                         Some(text) => text,

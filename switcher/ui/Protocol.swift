@@ -108,7 +108,7 @@ enum Message: Decodable, Sendable {
         Set(entries.map(\.identity)).count == entries.count,
         entries.allSatisfy({
           $0.pid > 0 && $0.windowID != 0
-            && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && $0.title.unicodeScalars.contains { !$0.properties.isWhitespace && $0 != "\u{200B}" }
             && (!$0.closed || $0.windowID == nil)
             && ($0.windowID != nil || (!$0.minimized && $0.fullscreen != true))
         })
