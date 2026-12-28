@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{STOP, discovery, favicons::Browser, model::WindowKey};
+use crate::{STOP, favicons::Browser, model::WindowKey};
 use accessibility_sys::*;
 use anyhow::{Context, Result, ensure};
 use core_foundation::base::TCFType;
@@ -207,44 +207,20 @@ impl WindowElements {
     }
 }
 
-pub fn scan_windows(
-    pid: i32,
-    requested: &HashSet<u32>,
-    mut cursor: u64,
-    budget: Duration,
-) -> Result<(u64, Vec<discovery::RemoteWindow>)> {
-    ensure!(
-        pid != std::process::id() as i32,
-        "Cannot scan own AppKit elements off-main"
-    );
-    let start = Instant::now();
-    let mut found = Vec::new();
-    let mut remaining = requested.clone();
-    while start.elapsed() < budget && !remaining.is_empty() && !STOP.load(Ordering::Relaxed) {
-        let id = cursor;
-        cursor = cursor
-            .checked_add(1)
-            .context("AX element ID space exhausted")?;
-        let Some(element) = Element::remote(pid, id, 0.01)? else {
-            continue;
-        };
-        let mut window_id = 0;
-        let status = unsafe { _AXUIElementGetWindow(element.raw(), &mut window_id) };
-        if status == kAXErrorInvalidUIElement || status == kAXErrorIllegalArgument {
-            continue;
-        }
-        ax_result(status, "discover WindowServer ID")?;
-        if !remaining.contains(&window_id) || element.text("AXRole")? != "AXWindow" {
-            continue;
-        }
-        remaining.remove(&window_id);
-        found.push(discovery::RemoteWindow {
-            pid,
-            id: window_id,
-            element_id: id,
-        });
+pub(crate) fn probe_window(pid: i32, requested: &HashSet<u32>, id: u64) -> Result<Option<u32>> {
+    let Some(element) = Element::remote(pid, id, 0.01)? else {
+        return Ok(None);
+    };
+    let mut window_id = 0;
+    let status = unsafe { _AXUIElementGetWindow(element.raw(), &mut window_id) };
+    if status == kAXErrorInvalidUIElement || status == kAXErrorIllegalArgument {
+        return Ok(None);
     }
-    Ok((cursor, found))
+    ax_result(status, "discover WindowServer ID")?;
+    Ok(
+        (requested.contains(&window_id) && element.text("AXRole")? == "AXWindow")
+            .then_some(window_id),
+    )
 }
 
 fn next_revision() -> u64 {
