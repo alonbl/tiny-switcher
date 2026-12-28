@@ -42,6 +42,14 @@ extension SwitcherUI {
     else {
       throw UiError("Resize undid manual scrolling away from the selection")
     }
+    overlay.select(16, generation: 1)
+    let remaining = Array(entries.dropFirst(12))
+    overlay.show(generation: 1, mode: .allWindows, entries: remaining, selected: 4)
+    guard overlay.cards[4] === cards[16],
+      overlay.scroll.documentVisibleRect.contains(cards[16].frame)
+    else {
+      throw UiError("Removing earlier rows scrolled the surviving selection out of view")
+    }
   }
 
   func testLayout() throws {

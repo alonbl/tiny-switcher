@@ -272,7 +272,7 @@ final class OverlayController: NSObject {
     layoutPanel(frame)
     let revealSelection =
       newSession || previousSelection == nil
-      || (gridSize != scroll.contentSize && selectionWasVisible
+      || (selectionWasVisible && (gridSize != scroll.contentSize || selectedIndex != selected)
         && entries.indices.contains(selected) && entries[selected].identity == previousSelection)
       || (entries.indices.contains(selected)
         && entries[selected].identity != previousSelection
