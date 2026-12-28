@@ -26,20 +26,27 @@ fn local_p12_signs_without_trust_and_preserves_private_credentials() {
         assert!(find_identity(&path, true).unwrap().is_none());
         let fixture = material.file("signing-fixture");
         fs::copy(std::env::current_exe().unwrap(), &fixture).unwrap();
-        signing_result = checked(
-            Command::new("/usr/bin/codesign")
-                .args(["--force", "--keychain"])
-                .arg(&path)
-                .args(["--sign", &hash])
-                .arg(&fixture),
-        )
-        .and_then(|_| {
-            checked(
-                Command::new("/usr/bin/codesign")
-                    .args(["--verify", "--strict"])
-                    .arg(&fixture),
-            )
-        });
+        signing_result = checked(&mut sign_command(&path, &hash, &fixture))
+            .and_then(|_| {
+                checked(
+                    Command::new("/usr/bin/codesign")
+                        .args(["--verify", "--strict"])
+                        .arg(&fixture),
+                )
+            })
+            .and_then(|_| {
+                let output = checked(
+                    Command::new("/usr/bin/codesign")
+                        .args(["--display", "--verbose=2"])
+                        .arg(&fixture),
+                )?;
+                let details = String::from_utf8_lossy(&output.stderr);
+                ensure!(
+                    details.contains("(runtime)"),
+                    "Signature lacks the hardened runtime: {details}"
+                );
+                Ok(output)
+            });
         fs::remove_file(fixture).unwrap();
         keychain.clean().unwrap();
     }

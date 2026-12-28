@@ -380,6 +380,18 @@ pub fn create_p12(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+fn sign_command(keychain: &Path, hash: &str, path: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/codesign");
+    // Without the hardened runtime, any local process can load code into the app
+    // through DYLD_INSERT_LIBRARIES and use the permissions granted to it.
+    command
+        .args(["--force", "--options", "runtime", "--keychain"])
+        .arg(keychain)
+        .args(["--sign", hash])
+        .arg(path);
+    command
+}
+
 pub fn sign_bundle(directory: &Path, bundle: &Path, helpers: &[OsString]) -> Result<()> {
     let mut paths = Vec::new();
     for helper in helpers {
@@ -400,13 +412,7 @@ pub fn sign_bundle(directory: &Path, bundle: &Path, helpers: &[OsString]) -> Res
     let hash = find_identity(&keychain.path, false)?
         .context("Local signing identity is missing; run create-signing-p12 first")?;
     for path in paths {
-        checked(
-            Command::new("/usr/bin/codesign")
-                .args(["--force", "--keychain"])
-                .arg(&keychain.path)
-                .args(["--sign", &hash])
-                .arg(path),
-        )?;
+        checked(&mut sign_command(&keychain.path, &hash, &path))?;
     }
     checked(
         Command::new("/usr/bin/codesign")

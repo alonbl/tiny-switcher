@@ -97,14 +97,14 @@ function(tiny_switcher_bundle)
 				APPEND signing_commands
 				COMMAND
 					"${CODESIGN}"
-						--force ${signing_options} --sign "${SIGNING_IDENTITY}" "${staged}/Contents/MacOS/${name}"
+						--force --options runtime ${signing_options} --sign "${SIGNING_IDENTITY}" "${staged}/Contents/MacOS/${name}"
 			)
 		endforeach()
 		list(
 			APPEND signing_commands
 			COMMAND
 				"${CODESIGN}"
-					--force ${signing_options} --sign "${SIGNING_IDENTITY}" "${staged}"
+					--force --options runtime ${signing_options} --sign "${SIGNING_IDENTITY}" "${staged}"
 		)
 	endif()
 	file(
