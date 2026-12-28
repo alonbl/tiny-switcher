@@ -2,7 +2,7 @@ require "json"
 require "open3"
 
 def api(*args)
-  body, status = Open3.capture2("gh", "api", *args)
+  body, status = Open3.capture2("gh", "api", "--paginate", "--slurp", *args)
   abort "::error::Failed to retrieve signed build metadata" unless status.success?
 
   JSON.parse(body)
@@ -10,33 +10,60 @@ rescue JSON::ParserError
   abort "::error::Malformed signed build JSON"
 end
 
-def select_build(response, sha, branch, repo)
-  runs = response["workflow_runs"] if response.is_a?(Hash)
-  raise "Malformed workflow run list" unless runs.is_a?(Array) && runs.all?(Hash)
+def entries(pages, key)
+  raise "Malformed #{key} pages" unless pages.is_a?(Array) && !pages.empty?
 
-  run = runs.find do |entry|
+  pages.flat_map do |page|
+    list = page[key] if page.is_a?(Hash)
+    raise "Malformed #{key} page" unless list.is_a?(Array) && list.all?(Hash)
+
+    list
+  end
+end
+
+def select_build(pages, sha, branch, repo)
+  candidates = entries(pages, "workflow_runs").select do |entry|
+    unless entry.values_at("head_sha", "head_branch", "path", "status", "conclusion", "event")
+                .all? { |field| field.is_a?(String) && !field.empty? } &&
+           entry["head_repository"].is_a?(Hash) && entry["head_repository"]["full_name"].is_a?(String)
+      raise "Malformed workflow run metadata"
+    end
     entry["head_sha"] == sha && entry["head_branch"] == branch &&
-      entry["head_repository"].is_a?(Hash) && entry["head_repository"]["full_name"] == repo &&
+      entry["head_repository"]["full_name"] == repo &&
       entry["path"] == ".github/workflows/build-artifacts.yml" &&
       entry["status"] == "completed" && entry["conclusion"] == "success" &&
       %w[push workflow_dispatch].include?(entry["event"])
   end
-  raise "No successful default-branch signed build for this commit. Wait for CI and rerun." unless run
-  unless [run["id"], run["run_attempt"]].all? { |id| id.is_a?(Integer) && id.positive? }
-    raise "Malformed workflow run ID or attempt"
+  # Workflow run numbers increase on new runs, not on reruns. Only the
+  # newest successful run's latest attempt may supply the signed artifact.
+  run = candidates.max_by do |entry|
+    unless entry.values_at("run_number", "id", "run_attempt").all? { |id| id.is_a?(Integer) && id.positive? }
+      raise "Malformed workflow run number, ID or attempt"
+    end
+    entry.values_at("run_number", "run_attempt")
   end
+  raise "No successful default-branch signed build for this commit. Wait for CI and rerun." unless run
 
   [run["id"], "tiny-switcher-macos-arm64-#{sha}-#{run['run_attempt']}"]
 end
 
-def verify_artifact(response, name)
-  artifacts = response["artifacts"] if response.is_a?(Hash)
-  raise "Malformed artifact list" unless artifacts.is_a?(Array) && artifacts.all?(Hash)
+def verify_artifact(pages, name)
+  artifacts = entries(pages, "artifacts")
+  unless artifacts.all? { |artifact| artifact["name"].is_a?(String) && [true, false].include?(artifact["expired"]) }
+    raise "Malformed signed artifact metadata"
+  end
 
   matches = artifacts.select { |artifact| artifact["name"] == name }
-  return if matches.size == 1 && matches.first["expired"] == false
-
-  raise "Signed artifact missing, expired or ambiguous. No replacement build will be started."
+  reason = if matches.empty?
+             "missing"
+           elsif matches.size > 1
+             "ambiguous"
+           elsif matches.first["expired"]
+             "expired"
+           else
+             return
+           end
+  raise "Signed artifact #{name} is #{reason} for the newest successful run. No replacement build will be started."
 end
 
 if $PROGRAM_NAME == __FILE__
