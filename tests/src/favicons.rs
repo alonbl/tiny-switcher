@@ -138,7 +138,7 @@ fn access_probes_and_zero_generation_batches_have_distinct_results() {
     let root =
         tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
     let (events, results) = sync_channel(1);
-    let worker = Worker::start_at(events, root.path());
+    let mut worker = Worker::start_at(events, root.path());
     let receive = || results.recv_timeout(Duration::from_secs(2)).unwrap();
     worker.submit(Job::Access).unwrap();
     assert!(matches!(receive(), Event::Favicons(Loaded::Access(false))));
@@ -157,11 +157,51 @@ fn access_probes_and_zero_generation_batches_have_distinct_results() {
 }
 
 #[test]
+fn cancelled_cache_queries_release_the_worker_for_new_sessions() {
+    let (events, results) = sync_channel(2);
+    let (started, start) = sync_channel(1);
+    let mut worker = Worker::start_with_load(
+        events,
+        firefox::Cache::new(PathBuf::new()),
+        move |job, _, cancelled| match job {
+            Job::Access => Some(Loaded::Access(true)),
+            Job::Icons(_) => {
+                let db = Connection::open_in_memory().unwrap();
+                let error = query(&db, cancelled, BATCH_TIMEOUT, |db| {
+                    started.send(()).unwrap();
+                    expensive_query(db)
+                })
+                .unwrap_err();
+                assert!(error.to_string().contains("cancelled"));
+                None
+            }
+        },
+    );
+    worker
+        .submit(Job::Icons(Request {
+            generation: SessionGeneration::INITIAL,
+            windows: vec![],
+        }))
+        .unwrap();
+    start.recv_timeout(BATCH_TIMEOUT).unwrap();
+    worker.cancel_batch();
+    assert!(matches!(
+        results.recv_timeout(BATCH_TIMEOUT),
+        Ok(Event::Favicons(Loaded::Cancelled))
+    ));
+    worker.submit(Job::Access).unwrap();
+    assert!(matches!(
+        results.recv_timeout(BATCH_TIMEOUT),
+        Ok(Event::Favicons(Loaded::Access(true)))
+    ));
+}
+
+#[test]
 fn dropping_worker_cancels_active_query_and_discards_queued_batches() {
     let (events, results) = sync_channel(8);
     let (started, start) = sync_channel(1);
     let (finished, finish) = sync_channel(1);
-    let worker = Worker::start_with_load(
+    let mut worker = Worker::start_with_load(
         events,
         firefox::Cache::new(PathBuf::new()),
         move |_, _, cancelled| {

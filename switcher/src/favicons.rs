@@ -22,6 +22,13 @@ use crate::{Event, STOP, model::WindowKey};
 mod firefox;
 
 const QUERY_TIMEOUT: Duration = Duration::from_millis(250);
+const BATCH_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn query_budget(deadline: Instant) -> Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    ensure!(!remaining.is_zero(), "Favicon batch timed out");
+    Ok(QUERY_TIMEOUT.min(remaining))
+}
 const MAXIMUM_ICON_BYTES: usize = 256 * 1024;
 const MAXIMUM_BATCH_BYTES: usize = 16 * 1024 * 1024;
 pub const BATCH_CAPACITY: usize = MAXIMUM_BATCH_BYTES / MAXIMUM_ICON_BYTES;
@@ -137,6 +144,7 @@ pub enum Job {
 pub enum Loaded {
     Access(bool),
     Icons(Batch),
+    Cancelled,
 }
 
 pub struct Batch {
@@ -300,6 +308,7 @@ fn load(
     if stopping(cancelled) {
         return None;
     }
+    let deadline = Instant::now() + BATCH_TIMEOUT;
     let database = request
         .windows
         .iter()
@@ -310,7 +319,7 @@ fn load(
         .iter()
         .any(|window| window.browser == Browser::Firefox && window.cache_url().is_some())
     {
-        firefox.refresh(cancelled)
+        firefox.refresh(cancelled, deadline)
     } else {
         Ok(())
     };
@@ -332,10 +341,10 @@ fn load(
         if stopping(cancelled) {
             return None;
         }
-        let found = match (window.cache_url(), browser) {
+        let found = query_budget(deadline).and_then(|budget| match (window.cache_url(), browser) {
             (None, _) => Ok(None),
             (Some(url), Browser::Safari) => match database.as_ref() {
-                Some(Ok(db)) => query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, root, url))
+                Some(Ok(db)) => query(db, cancelled, budget, |db| lookup(db, root, url))
                     .and_then(|icon| {
                         icon.map(|icon| {
                             Ok(IconData {
@@ -349,10 +358,10 @@ fn load(
                 )),
             },
             (Some(url), Browser::Firefox) => match &firefox_ready {
-                Ok(()) => firefox.lookup(url, cancelled),
+                Ok(()) => firefox.lookup(url, cancelled, deadline),
                 Err(error) => Err(anyhow::anyhow!("{error:#}")),
             },
-        }.and_then(|icon| {
+        }).and_then(|icon| {
             icon.map(|icon| {
                 ensure!(
                     !icon.data.is_empty() && icon.data.len() <= MAXIMUM_ICON_BYTES,
@@ -436,9 +445,10 @@ fn load(
 }
 
 pub struct Worker {
-    requests: Option<SyncSender<Job>>,
+    requests: Option<SyncSender<(Job, Arc<AtomicBool>)>>,
     thread: Option<JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
+    batch_cancelled: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -473,7 +483,7 @@ impl Worker {
         let stop = Arc::clone(&cancelled);
         let thread = std::thread::spawn(move || {
             loop {
-                let request = match firefox.idle_timeout(Instant::now()) {
+                let (request, token) = match firefox.idle_timeout(Instant::now()) {
                     Some(timeout) => match receiver.recv_timeout(timeout) {
                         Ok(request) => request,
                         Err(RecvTimeoutError::Timeout) => continue,
@@ -487,12 +497,17 @@ impl Worker {
                 if stopping(&stop) {
                     break;
                 }
-                let Some(loaded) = load(request, &mut firefox, &stop) else {
-                    break;
-                };
+                let loaded = load(request, &mut firefox, &token);
                 if stopping(&stop) {
                     break;
                 }
+                let loaded = if stopping(&token) {
+                    Loaded::Cancelled
+                } else if let Some(loaded) = loaded {
+                    loaded
+                } else {
+                    break;
+                };
                 if events.try_send(Event::Favicons(loaded)).is_err() {
                     eprintln!("tiny-switcher: favicon result queue full or closed; stopping");
                     STOP.store(true, Ordering::Relaxed);
@@ -504,15 +519,33 @@ impl Worker {
             requests: Some(requests),
             thread: Some(thread),
             cancelled,
+            batch_cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    pub fn submit(&self, request: Job) -> Result<()> {
+    pub fn cancel_batch(&self) {
+        self.batch_cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn batch_cancelled(&self) -> bool {
+        self.batch_cancelled.load(Ordering::Relaxed)
+    }
+
+    pub fn submit(&mut self, request: Job) -> Result<()> {
+        let token = match &request {
+            Job::Access => self.cancelled.clone(),
+            Job::Icons(_) => {
+                if self.batch_cancelled() {
+                    self.batch_cancelled = Arc::new(AtomicBool::new(false));
+                }
+                self.batch_cancelled.clone()
+            }
+        };
         match self
             .requests
             .as_ref()
             .context("Favicon worker stopped")?
-            .try_send(request)
+            .try_send((request, token))
         {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => anyhow::bail!("Unexpected outstanding favicon job"),
@@ -524,6 +557,7 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
+        self.cancel_batch();
         self.requests.take();
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()

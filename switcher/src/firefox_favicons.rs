@@ -11,7 +11,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use tempfile::TempDir;
 use url::Url;
 
-use super::{IconData, MAXIMUM_ICON_BYTES, QUERY_TIMEOUT, query, stopping};
+use super::{IconData, MAXIMUM_ICON_BYTES, QUERY_TIMEOUT, query, query_budget, stopping};
 
 const MAXIMUM_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 const SNAPSHOT_IDLE: Duration = Duration::from_secs(5);
@@ -183,7 +183,11 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(sources: Vec<Source>, cancelled: &Arc<AtomicBool>) -> Result<Self> {
+    fn read(
+        sources: Vec<Source>,
+        cancelled: &Arc<AtomicBool>,
+        batch_deadline: Instant,
+    ) -> Result<Self> {
         let bytes: u64 = sources
             .iter()
             .map(|source| {
@@ -203,7 +207,7 @@ impl Snapshot {
             // The copied cache lists visited pages.
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
-        let deadline = Instant::now() + QUERY_TIMEOUT;
+        let deadline = batch_deadline.min(Instant::now() + QUERY_TIMEOUT);
         for (index, source) in sources.iter().enumerate() {
             let root = directory.path().join(index.to_string());
             fs::create_dir(&root)?;
@@ -231,6 +235,8 @@ impl Snapshot {
         );
         let mut databases = Vec::new();
         for index in 0..sources.len() {
+            ensure!(!stopping(cancelled), "Firefox favicon snapshot cancelled");
+            let budget = query_budget(batch_deadline)?;
             // SQLite recovers the copied WAL into our private snapshot, never Firefox's files.
             let db = Connection::open_with_flags(
                 directory
@@ -240,7 +246,7 @@ impl Snapshot {
                 OpenFlags::SQLITE_OPEN_READ_WRITE,
             )?;
             db.execute_batch("PRAGMA query_only = ON")?;
-            query(&db, cancelled, QUERY_TIMEOUT, |db| {
+            query(&db, cancelled, budget, |db| {
                 let result: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
                 ensure!(
                     result == "ok",
@@ -316,7 +322,7 @@ impl Cache {
         }
     }
 
-    pub(super) fn refresh(&mut self, cancelled: &Arc<AtomicBool>) -> Result<()> {
+    pub(super) fn refresh(&mut self, cancelled: &Arc<AtomicBool>, deadline: Instant) -> Result<()> {
         let sources = sources(profiles(&self.root)?)?;
         if let Some(snapshot) = &mut self.snapshot
             && snapshot.sources == sources
@@ -324,7 +330,7 @@ impl Cache {
             snapshot.expires = Instant::now() + SNAPSHOT_IDLE;
         } else {
             self.snapshot = None;
-            self.snapshot = Some(Snapshot::read(sources, cancelled)?);
+            self.snapshot = Some(Snapshot::read(sources, cancelled, deadline)?);
         }
         Ok(())
     }
@@ -342,6 +348,7 @@ impl Cache {
         &mut self,
         raw: &str,
         cancelled: &Arc<AtomicBool>,
+        deadline: Instant,
     ) -> Result<Option<IconData>> {
         if !(raw.starts_with("https://") || raw.starts_with("http://")) {
             return Ok(None);
@@ -381,9 +388,9 @@ impl Cache {
             ]);
         for (value, kind, site_icon) in searches {
             for db in &snapshot.databases {
-                if let Some(bytes) =
-                    query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, value, kind))?
-                {
+                if let Some(bytes) = query(db, cancelled, query_budget(deadline)?, |db| {
+                    lookup(db, value, kind)
+                })? {
                     return Ok(Some(IconData {
                         data: bytes,
                         site_icon,

@@ -297,6 +297,7 @@ impl BrowserIcons {
 
     pub fn invalidate(&mut self) {
         self.reader.cancel();
+        self.worker.cancel_batch();
         self.generation = None;
         self.loaded = None;
         self.batches = Batches::default();
@@ -353,13 +354,17 @@ impl BrowserIcons {
             }
             favicons::Loaded::Icons(batch) => {
                 let generation = batch.request.generation;
-                if ui.accepts(generation) && self.generation == Some(generation) {
+                if !self.worker.batch_cancelled()
+                    && ui.accepts(generation)
+                    && self.generation == Some(generation)
+                {
                     self.loaded = Some(batch);
                 }
-                if previous == CacheState::ProbeQueued {
-                    self.request_access()?;
-                }
             }
+            favicons::Loaded::Cancelled => {}
+        }
+        if previous == CacheState::ProbeQueued {
+            self.request_access()?;
         }
         Ok(())
     }

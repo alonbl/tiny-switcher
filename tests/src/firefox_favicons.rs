@@ -1,6 +1,26 @@
 use super::*;
 use crate::model::{PageId, SessionGeneration};
 
+fn deadline() -> Instant {
+    Instant::now() + super::super::BATCH_TIMEOUT
+}
+
+#[test]
+fn expired_batch_does_not_start_another_profile_lookup() {
+    let (root, _db) = fixture();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut cache = Cache::new(root.path().into());
+    cache.refresh(&stop, deadline()).unwrap();
+    let result = cache.lookup("https://example.test/page", &stop, Instant::now());
+    assert!(
+        result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("batch timed out")
+    );
+}
+
 fn fixture() -> (TempDir, Connection) {
     let root = tempfile::tempdir().unwrap();
     let profile = root.path().join("Profiles/default");
@@ -42,9 +62,9 @@ fn locked_wal_snapshot_reads_committed_icons_and_refreshes_without_touching_fire
     );
     let stop = Arc::new(AtomicBool::new(false));
     let mut cache = Cache::new(root.path().to_owned());
-    cache.refresh(&stop).unwrap();
+    cache.refresh(&stop, deadline()).unwrap();
     let icon = cache
-        .lookup("https://example.test/page#part", &stop)
+        .lookup("https://example.test/page#part", &stop, deadline())
         .unwrap()
         .unwrap();
     assert!(!icon.site_icon);
@@ -64,16 +84,16 @@ fn locked_wal_snapshot_reads_committed_icons_and_refreshes_without_touching_fire
         fs::metadata(&snapshot_path).unwrap().permissions().mode() & 0o777,
         0o700
     );
-    cache.refresh(&stop).unwrap();
+    cache.refresh(&stop, deadline()).unwrap();
     assert_eq!(
         snapshot_path,
         cache.snapshot.as_ref().unwrap()._directory.path()
     );
     db.execute("UPDATE moz_icons SET data=x'040506' WHERE id=1", [])
         .unwrap();
-    cache.refresh(&stop).unwrap();
+    cache.refresh(&stop, deadline()).unwrap();
     let changed = cache
-        .lookup("https://example.test/page", &stop)
+        .lookup("https://example.test/page", &stop, deadline())
         .unwrap()
         .unwrap();
     assert_eq!(changed.data, [4, 5, 6]);
@@ -94,7 +114,7 @@ fn idle_snapshot_expires_and_worker_exit_releases_a_fresh_snapshot() {
     let (root, _db) = fixture();
     let stop = Arc::new(AtomicBool::new(false));
     let mut cache = Cache::new(root.path().to_owned());
-    cache.refresh(&stop).unwrap();
+    cache.refresh(&stop, deadline()).unwrap();
     let snapshot = cache.snapshot.as_ref().unwrap();
     let path = snapshot._directory.path().to_owned();
     let expires = snapshot.expires;
@@ -103,7 +123,7 @@ fn idle_snapshot_expires_and_worker_exit_releases_a_fresh_snapshot() {
     assert!(path.exists());
     assert_eq!(cache.idle_timeout(expires), None);
     assert!(!path.exists());
-    cache.refresh(&stop).unwrap();
+    cache.refresh(&stop, deadline()).unwrap();
     let fresh = cache
         .snapshot
         .as_ref()
@@ -144,15 +164,15 @@ fn exact_icons_across_profiles_precede_same_origin_fallback() {
     .unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let mut cache = Cache::new(root.path().to_owned());
-    cache.refresh(&stop).unwrap();
+    cache.refresh(&stop, deadline()).unwrap();
     let exact = cache
-        .lookup("https://example.test/exact", &stop)
+        .lookup("https://example.test/exact", &stop, deadline())
         .unwrap()
         .unwrap();
     assert!(!exact.site_icon);
     assert_eq!(exact.data, [4, 5, 6]);
     let site = cache
-        .lookup("https://example.test/unknown", &stop)
+        .lookup("https://example.test/unknown", &stop, deadline())
         .unwrap()
         .unwrap();
     assert!(site.site_icon);
@@ -164,7 +184,12 @@ fn exact_icons_across_profiles_precede_same_origin_fallback() {
         "https://exa_ple.test/",
         "file:///private/file",
     ] {
-        assert!(cache.lookup(unrelated, &stop).unwrap().is_none());
+        assert!(
+            cache
+                .lookup(unrelated, &stop, deadline())
+                .unwrap()
+                .is_none()
+        );
     }
     drop(db);
 }
@@ -206,7 +231,7 @@ fn cancelled_snapshot_and_invalid_registry_fail_explicitly() {
     let stop = Arc::new(AtomicBool::new(true));
     assert!(
         cache
-            .refresh(&stop)
+            .refresh(&stop, deadline())
             .unwrap_err()
             .to_string()
             .contains("cancelled")
@@ -232,7 +257,7 @@ fn changed_cache_is_rejected_instead_of_publishing_a_mixed_snapshot() {
     db.execute("UPDATE moz_icons SET data=x'070809'", [])
         .unwrap();
     let stop = Arc::new(AtomicBool::new(false));
-    let error = Snapshot::read(captured, &stop)
+    let error = Snapshot::read(captured, &stop, deadline())
         .err()
         .expect("Changed cache was accepted");
     assert!(error.to_string().contains("changed"), "{error:#}");
@@ -388,15 +413,15 @@ fn unassociated_root_icons_keep_exact_page_and_origin_boundaries() {
     .unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let mut cache = Cache::new(root.path().to_owned());
-    cache.refresh(&stop).unwrap();
+    cache.refresh(&stop, deadline()).unwrap();
     let exact = cache
-        .lookup("https://example.test/page", &stop)
+        .lookup("https://example.test/page", &stop, deadline())
         .unwrap()
         .unwrap();
     assert!(!exact.site_icon);
     assert_eq!(exact.data, [1, 2, 3]);
     let site = cache
-        .lookup("https://example.test/another", &stop)
+        .lookup("https://example.test/another", &stop, deadline())
         .unwrap()
         .unwrap();
     assert!(site.site_icon);
@@ -406,6 +431,11 @@ fn unassociated_root_icons_keep_exact_page_and_origin_boundaries() {
         "https://example.test:8443/",
         "https://example.test.evil/",
     ] {
-        assert!(cache.lookup(unrelated, &stop).unwrap().is_none());
+        assert!(
+            cache
+                .lookup(unrelated, &stop, deadline())
+                .unwrap()
+                .is_none()
+        );
     }
 }
