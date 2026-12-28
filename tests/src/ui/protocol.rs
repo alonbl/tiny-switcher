@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn mouse_protocol_uses_exact_targets_and_rejects_invalid_commands() {
-    let Event::Mouse(close) =
+    let Response::Event(Event::Mouse(close)) =
         Response::parse(r#"{"command":"close","generation":2,"pid":10,"window_id":42}"#).unwrap()
     else {
         panic!("Expected mouse response")
@@ -12,7 +12,7 @@ fn mouse_protocol_uses_exact_targets_and_rejects_invalid_commands() {
         (close.generation, close.pid, close.window_id),
         (SessionGeneration::fixture(2), 10, Some(42))
     );
-    let Event::Mouse(select) =
+    let Response::Event(Event::Mouse(select)) =
         Response::parse(r#"{"command":"select","generation":3,"pid":10}"#).unwrap()
     else {
         panic!("Expected mouse response")
@@ -32,10 +32,10 @@ fn mouse_protocol_uses_exact_targets_and_rejects_invalid_commands() {
 
 #[test]
 fn layout_protocol_validates_generation_and_bounded_nonzero_columns() {
-    let Event::Layout {
+    let Response::Event(Event::Layout {
         generation,
         columns,
-    } = Response::parse(r#"{"command":"layout","generation":3,"columns":7}"#).unwrap()
+    }) = Response::parse(r#"{"command":"layout","generation":3,"columns":7}"#).unwrap()
     else {
         panic!("Expected layout response")
     };

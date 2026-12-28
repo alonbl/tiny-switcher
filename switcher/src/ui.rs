@@ -256,9 +256,32 @@ pub struct MouseAction {
     pub sequence: InputSequence,
 }
 
+enum Response {
+    Ready,
+    Quit,
+    Event(Event),
+}
+
+impl Response {
+    fn parse(line: &str) -> Result<Self> {
+        Ok(match line {
+            "READY" => Self::Ready,
+            "QUIT" => Self::Quit,
+            "REQUEST_FAVICON_ACCESS" => Self::Event(Event::RequestFaviconAccess),
+            "REQUEST_ACCESSIBILITY" => {
+                Self::Event(Event::RequestPermission(Permission::Accessibility))
+            }
+            "REQUEST_INPUT_MONITORING" => {
+                Self::Event(Event::RequestPermission(Permission::InputMonitoring))
+            }
+            _ => Self::Event(StructuredResponse::parse(line)?),
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "lowercase", deny_unknown_fields)]
-enum Response {
+enum StructuredResponse {
     Select {
         generation: SessionGeneration,
         pid: i32,
@@ -279,7 +302,7 @@ enum Response {
     },
 }
 
-impl Response {
+impl StructuredResponse {
     fn parse(line: &str) -> Result<Event> {
         let action = match serde_json::from_str::<Self>(line)? {
             Self::Retryfavicons {
@@ -426,49 +449,28 @@ impl Ui {
                         break;
                     }
                 };
-                match line.as_str() {
-                    "READY" => {
+                match Response::parse(&line) {
+                    Ok(Response::Ready) => {
                         if ready || ready_tx.try_send(Ok(())).is_err() {
                             eprintln!("tiny-switcher: duplicate or late UI readiness");
                             break;
                         }
                         ready = true;
                     }
-                    "QUIT" => break,
-                    "REQUEST_FAVICON_ACCESS" => {
-                        if let Err(error) = sender.try_send(Event::RequestFaviconAccess) {
-                            eprintln!("tiny-switcher: cannot request favicon access: {error}");
+                    Ok(Response::Quit) => break,
+                    Ok(Response::Event(event)) => {
+                        if let Err(error) = sender.try_send(event) {
+                            eprintln!("tiny-switcher: cannot queue UI response: {error}");
                             STOP.store(true, Ordering::Relaxed);
                             break;
                         }
                     }
-                    "REQUEST_ACCESSIBILITY" | "REQUEST_INPUT_MONITORING" => {
-                        let permission = if line == "REQUEST_ACCESSIBILITY" {
-                            Permission::Accessibility
-                        } else {
-                            Permission::InputMonitoring
-                        };
-                        if let Err(error) = sender.try_send(Event::RequestPermission(permission)) {
-                            eprintln!("tiny-switcher: cannot queue permission request: {error}");
-                            STOP.store(true, Ordering::Relaxed);
-                            break;
-                        }
+                    Err(error) => {
+                        let message = format!("Invalid UI response: {error:#}");
+                        eprintln!("tiny-switcher: {message}");
+                        let _ = ready_tx.try_send(Err(message));
+                        break;
                     }
-                    line => match Response::parse(line) {
-                        Ok(event) => {
-                            if let Err(error) = sender.try_send(event) {
-                                eprintln!("tiny-switcher: cannot queue UI response: {error}");
-                                STOP.store(true, Ordering::Relaxed);
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            let message = format!("Invalid UI response: {error:#}");
-                            eprintln!("tiny-switcher: {message}");
-                            let _ = ready_tx.try_send(Err(message));
-                            break;
-                        }
-                    },
                 }
             }
             notify_closed(&sender, &cancelled);

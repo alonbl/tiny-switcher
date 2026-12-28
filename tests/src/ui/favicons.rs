@@ -33,7 +33,7 @@ fn inline_favicons_split_into_bounded_frames_without_losing_targets() {
 fn favicon_retry_protocol_requires_a_valid_generation() {
     assert!(matches!(
         Response::parse(r#"{"command":"retryfavicons","generation":7,"page_id":9}"#).unwrap(),
-        Event::RetryFavicons(generation, page)
+        Response::Event(Event::RetryFavicons(generation, page))
             if generation == SessionGeneration::fixture(7) && Some(page) == PageId::new(9)
     ));
     for invalid in [
