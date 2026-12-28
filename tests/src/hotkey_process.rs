@@ -1,28 +1,16 @@
-use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
+use crate::process_fixture::ProcessDirectory;
 
 use super::*;
 
 struct Fixture {
-    directory: PathBuf,
+    directory: ProcessDirectory,
     guard: Option<Guard>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let directory = PathBuf::from(
-            std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY")
-                .expect("Run through the CMake check target"),
-        )
-        .join(format!(
-            "guard-fixture-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
         Self {
-            directory,
+            directory: ProcessDirectory::new(),
             guard: None,
         }
     }
@@ -31,28 +19,23 @@ impl Fixture {
         let executable = std::env::var_os("TINY_SWITCHER_TEST_GUARD")
             .context("Run through the CMake check target")?;
         self.guard = Some(Guard::spawn(
-            Command::new(executable).arg(mode).arg(&self.directory),
+            Command::new(executable).arg(mode).arg(&*self.directory),
             startup,
             shutdown,
         )?);
         Ok(())
     }
-
-    fn release(&self) {
-        std::fs::write(self.directory.join("release"), b"release").unwrap();
-    }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        self.release();
+        self.directory.release();
         if let Some(mut guard) = self.guard.take() {
             guard.shutdown_timeout = Duration::from_secs(3);
             if let Err(error) = guard.shutdown() {
                 eprintln!("guard fixture cleanup: {error:#}");
             }
         }
-        std::fs::remove_dir_all(&self.directory).unwrap();
     }
 }
 
@@ -144,7 +127,7 @@ fn shutdown_timeout_preserves_the_child_for_restoration_and_later_join() {
     assert!(error.contains("no force-kill attempted"));
     assert!(guard.child.try_wait().unwrap().is_none());
     assert!(fixture.directory.join("eof").exists());
-    fixture.release();
+    fixture.directory.release();
     let guard = fixture.guard.as_mut().unwrap();
     guard.shutdown_timeout = Duration::from_secs(3);
     guard.shutdown().unwrap();
@@ -177,7 +160,7 @@ fn unexpected_exit_after_readiness_is_reported_with_status() {
             Duration::from_secs(3),
         )
         .unwrap();
-    fixture.release();
+    fixture.directory.release();
     let guard = fixture.guard.as_mut().unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     let error = loop {

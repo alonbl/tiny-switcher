@@ -178,7 +178,7 @@ fn unexpected_ui_exit_reports_closure_and_status() {
             Duration::from_secs(2),
         )
         .unwrap();
-    fixture.release();
+    fixture.directory.release();
     assert!(matches!(
         fixture
             .events
@@ -293,7 +293,7 @@ fn blocked_ui_pipes_and_unresponsive_shutdown_cancel_and_join_without_killing() 
         if mode == "hold-after-eof" {
             assert!(fixture.directory.join("eof").exists());
         }
-        fixture.release();
+        fixture.directory.release();
         let ui = fixture.ui.as_mut().unwrap();
         ui.shutdown_timeout = Duration::from_secs(3);
         ui.shutdown().unwrap();

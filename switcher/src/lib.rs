@@ -10,6 +10,10 @@ mod model;
 mod native;
 mod ui;
 
+#[cfg(test)]
+#[path = "../../tests/src/process_fixture.rs"]
+mod process_fixture;
+
 pub use app::run;
 pub(crate) use app::{Event, emit};
 pub(crate) use tiny_switcher_common::STOP;

@@ -1,30 +1,18 @@
 use super::*;
 use crate::model::{CurrentEntry, CycleDirection};
-use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
+use crate::process_fixture::ProcessDirectory;
 use std::sync::mpsc::{Receiver, TrySendError};
 
 struct Fixture {
-    directory: PathBuf,
+    directory: ProcessDirectory,
     ui: Option<Ui>,
     events: Option<Receiver<Event>>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let directory = PathBuf::from(
-            std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY")
-                .expect("Run through the CMake check target"),
-        )
-        .join(format!(
-            "ui-fixture-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
         Self {
-            directory,
+            directory: ProcessDirectory::new(),
             ui: None,
             events: None,
         }
@@ -34,9 +22,7 @@ impl Fixture {
         let executable = std::env::var_os("TINY_SWITCHER_TEST_UI_FIXTURE")
             .context("Run through the CMake check target")?;
         self.spawn(
-            Command::new(executable)
-                .arg(mode)
-                .arg(self.directory.clone()),
+            Command::new(executable).arg(mode).arg(&*self.directory),
             startup,
             shutdown,
         )
@@ -53,22 +39,17 @@ impl Fixture {
         self.ui = Some(Ui::spawn(command, sender, startup, shutdown)?);
         Ok(())
     }
-
-    fn release(&self) {
-        std::fs::write(self.directory.join("release"), b"release").unwrap();
-    }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        self.release();
+        self.directory.release();
         if let Some(mut ui) = self.ui.take() {
             ui.shutdown_timeout = Duration::from_secs(3);
             if let Err(error) = ui.shutdown() {
                 eprintln!("UI fixture cleanup: {error:#}");
             }
         }
-        std::fs::remove_dir_all(&self.directory).unwrap();
     }
 }
 
