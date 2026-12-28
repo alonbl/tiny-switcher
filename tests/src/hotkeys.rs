@@ -53,16 +53,21 @@ fn consuming_older_terminal_input_preserves_the_newer_registered_gesture() {
 #[test]
 fn terminal_input_cancels_the_current_hold_even_after_a_queued_repeat() {
     for action in [Action::Cancel, Action::Confirm] {
-        let (mut state, _events) = registered_fixture();
+        let (mut state, events) = registered_fixture();
         let now = Instant::now();
         state.press(1, now);
+        let press = next_input(&events);
         let terminal = Input::new(action).unwrap();
+        state.sender.try_send(Event::Input(terminal)).unwrap();
         let repeat = state
             .hold
             .poll(CMD, now + state.delay, state.interval)
             .unwrap();
         state.send(repeat, false);
-        state.hold.finish_input(terminal);
+        state.hold.finish_input(next_input(&events));
+        let queued = next_input(&events);
+        assert_eq!(queued.sequence, press.sequence);
+        assert!(queued.is_cancelled());
         assert_eq!(
             state.hold.poll(CMD, now + state.delay * 2, state.interval),
             None

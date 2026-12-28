@@ -152,10 +152,12 @@ impl Hold {
     }
 
     fn finish_input(&mut self, input: Input) {
-        if matches!(input.action, Action::Cancel | Action::Confirm)
-            && input.sequence >= self.latest_cycle
-        {
-            self.cancel();
+        if matches!(input.action, Action::Cancel | Action::Confirm) {
+            // Polling may already have queued a repeat behind this terminal event.
+            crate::input::cancel_through(input.sequence);
+            if input.sequence >= self.latest_cycle {
+                self.cancel();
+            }
         }
     }
 }
