@@ -33,9 +33,20 @@ extension SwitcherUI {
     ] {
       guard let item = menu.item(withTitle: title) else { throw UiError("Missing permission menu") }
       item.isHidden = false
+      let before = settings.count
       menu.performActionForItem(at: menu.index(of: item))
       guard output.last == Data(expected.utf8) else {
         throw UiError("Permission request bypassed shared output")
+      }
+      if expected == "REQUEST_FAVICON_ACCESS\n" {
+        guard settings.count == before + 1, settings.last?.query == "Privacy_AllFiles" else {
+          throw UiError("Full Disk Access settings did not open on click")
+        }
+        ui.menuBar.reportFaviconAccess(true)
+        ui.menuBar.reportFaviconAccess(false)
+        guard settings.count == before + 1 else {
+          throw UiError("Cache status reopened Full Disk Access settings")
+        }
       }
       fail = true
       let count = output.count

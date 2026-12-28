@@ -148,8 +148,8 @@ Grant permissions in **System Settings > Privacy & Security**:
 - **Screen Recording:** use **Enable window previews...** in the app menu
   first, approve access in settings, then restart tiny-switcher.
 - **Full Disk Access:** optional for Safari favicons. **Browser favicons:
-  Full Disk Access...** checks the Safari cache and opens Settings if the cache
-  is unreadable. [Add tiny-switcher manually](#adding-tiny-switcher-manually)
+  Full Disk Access...** opens Full Disk Access settings and checks whether
+  Safari's cache is readable. [Add tiny-switcher manually](#adding-tiny-switcher-manually)
   if missing, enable it, then quit and reopen tiny-switcher. Switching and
   previews do not depend on this permission.
 

@@ -202,6 +202,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
   @objc private func openFaviconAccess() {
     guard output.send(.requestFaviconAccess) else { return }
     showNotice("Checking Safari favicon cache access...")
+    openPrivacy("Privacy_AllFiles")
   }
 
   func reportFaviconAccess(_ available: Bool) {
@@ -211,7 +212,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
       showNotice(
         "Cannot read Safari's favicon cache. Add tiny-switcher in Full Disk Access, enable it, then restart."
       )
-      openPrivacy("Privacy_AllFiles")
     }
   }
 
