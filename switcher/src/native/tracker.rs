@@ -162,6 +162,12 @@ pub struct TrackedApp {
     retry_at: Option<Instant>,
 }
 
+struct Adoption {
+    element_id: u64,
+    attempts_left: u8,
+    due: Instant,
+}
+
 #[derive(Default)]
 pub struct Tracker {
     pub apps: HashMap<i32, TrackedApp>,
@@ -170,6 +176,7 @@ pub struct Tracker {
     closed_windows: HashSet<WindowKey>,
     reconciliation: VecDeque<(WindowKey, Check)>,
     metadata_retries: HashMap<WindowKey, (Instant, Change)>,
+    adoptions: HashMap<WindowKey, Adoption>,
 }
 
 impl Tracker {
@@ -278,6 +285,11 @@ impl Tracker {
                     .get(&key.pid)
                     .is_some_and(|app| app.windows.by_key(*key).is_none())
         });
+        self.adoptions.retain(|key, _| {
+            self.apps.contains_key(&key.pid)
+                && self.inventory.live.contains(key)
+                && !self.closed_windows.contains(key)
+        });
         if self.reconciliation.is_empty() {
             self.reconciliation = self
                 .apps
@@ -330,12 +342,18 @@ impl Tracker {
                 }
             },
         );
-        let changed = self.refresh_changed_windows(Instant::now(), deadline, |cached, info| {
+        let mut changed = self.refresh_changed_windows(Instant::now(), deadline, |cached, info| {
             if !cached.is_live()? {
                 return Ok(None);
             }
             window(cached.element.clone(), info).map(Some)
         });
+        while Instant::now() < deadline {
+            let Some(key) = self.next_adoption(Instant::now()) else {
+                break;
+            };
+            changed |= self.adopt_discovered(key, Instant::now(), read_discovered);
+        }
         if self.reconciliation.is_empty() {
             self.recovering = false;
         }
@@ -423,6 +441,7 @@ impl Tracker {
     pub fn resume(&mut self) {
         observers::reset_changes();
         self.metadata_retries.clear();
+        self.adoptions.clear();
         for app in self.apps.values_mut() {
             if app.retry_at.is_some() {
                 app.retry_at = Some(Instant::now());
@@ -459,10 +478,11 @@ impl Tracker {
                     .iter()
                     .copied()
                     .filter(|id| {
-                        !self.closed_windows.contains(&WindowKey {
+                        let key = WindowKey {
                             pid: app.info.pid,
                             id: *id,
-                        })
+                        };
+                        !self.closed_windows.contains(&key) && !self.adoptions.contains_key(&key)
                     })
                     .filter(|id| {
                         app.windows
@@ -499,31 +519,72 @@ impl Tracker {
             pid: remote.pid,
             id: remote.id,
         };
-        if !self.inventory.live.contains(&key) {
-            return Ok(()); // A scan may finish after a surface was closed.
-        }
-        let Some(app) = self.apps.get_mut(&remote.pid) else {
+        if !self.can_adopt(key) || self.adoptions.contains_key(&key) {
             return Ok(());
-        };
-        let element = Element::remote(remote.pid, remote.element_id, 0.2)?
-            .context("Discovered AX element disappeared")?;
-        ensure!(
-            element.window_id()? == remote.id,
-            "Discovered AX identity changed"
-        );
-        ensure!(
-            element.text("AXRole")? == "AXWindow",
-            "Discovered element is not a window root"
-        );
-        let mut window = window(element, &app.info)?;
-        window.remote_id = Some(remote.element_id);
-        app.adopt(vec![window]);
-        eprintln!(
-            "tiny-switcher: {} now tracks {} windows across Spaces",
-            app.info.name,
-            app.windows.len()
+        }
+        ensure!(self.adoptions.len() < 1024, "AX adoption queue full");
+        self.adoptions.insert(
+            key,
+            Adoption {
+                element_id: remote.element_id,
+                attempts_left: 3,
+                due: Instant::now(),
+            },
         );
         Ok(())
+    }
+
+    fn can_adopt(&self, key: WindowKey) -> bool {
+        self.inventory.live.contains(&key)
+            && !self.closed_windows.contains(&key)
+            && self
+                .apps
+                .get(&key.pid)
+                .is_some_and(|app| app.windows.by_key(key).is_none())
+    }
+
+    fn next_adoption(&self, now: Instant) -> Option<WindowKey> {
+        self.adoptions
+            .iter()
+            .filter(|(_, item)| item.due <= now)
+            .min_by_key(|(_, item)| item.due)
+            .map(|(key, _)| *key)
+    }
+
+    fn adopt_discovered(
+        &mut self,
+        key: WindowKey,
+        now: Instant,
+        read: impl FnOnce(WindowKey, u64, &AppInfo) -> Result<Window>,
+    ) -> bool {
+        let Some(mut item) = self.adoptions.remove(&key) else {
+            return false;
+        };
+        if !self.can_adopt(key) {
+            return false;
+        }
+        let Some(app) = self.apps.get_mut(&key.pid) else {
+            return false;
+        };
+        match read(key, item.element_id, &app.info) {
+            Ok(mut window) => {
+                window.remote_id = Some(item.element_id);
+                app.adopt(vec![window]);
+                app.info.browser.is_some()
+            }
+            Err(error) => {
+                item.attempts_left -= 1;
+                eprintln!(
+                    "tiny-switcher: adopting {key:?}: {error:#}; {} attempts remaining",
+                    item.attempts_left
+                );
+                if item.attempts_left > 0 {
+                    item.due = now + Duration::from_secs(2);
+                    self.adoptions.insert(key, item);
+                }
+                false
+            }
+        }
     }
 
     pub fn refresh(&mut self, pid: i32) -> Result<()> {
@@ -547,6 +608,18 @@ impl Tracker {
             .and_then(|a| a.windows.by_key(key))
             .with_context(|| format!("Selected window {} has closed", key.id))
     }
+}
+
+fn read_discovered(key: WindowKey, element_id: u64, info: &AppInfo) -> Result<Window> {
+    let element =
+        Element::remote(key.pid, element_id, 0.2)?.context("Discovered AX element disappeared")?;
+    ensure!(
+        element.text("AXRole")? == "AXWindow",
+        "Discovered element is not a window root"
+    );
+    let update = window(element, info)?;
+    ensure!(update.key == key, "Discovered AX identity changed");
+    Ok(update)
 }
 
 fn next_document<'a>(

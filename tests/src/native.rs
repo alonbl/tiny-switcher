@@ -413,6 +413,50 @@ fn close_confirmation_does_not_wait_for_an_unrelated_application() {
 }
 
 #[test]
+fn discovered_tokens_retry_without_rescanning_and_retire_on_failure_or_resume() {
+    let mut tracker = Tracker::default();
+    let app = tracked_app();
+    let pid = app.info.pid;
+    tracker.apps.insert(pid, app);
+    let key = WindowKey { pid, id: 10 };
+    tracker.inventory.live.insert(key);
+    tracker
+        .inventory
+        .candidates
+        .insert(pid, HashSet::from([10]));
+    let remote = || discovery::RemoteWindow {
+        pid,
+        id: 10,
+        element_id: 42,
+    };
+    tracker.discovered(remote()).unwrap();
+    let now = Instant::now();
+    tracker.adopt_discovered(key, now, |_, _, _| bail!("timeout"));
+    tracker.discovered(remote()).unwrap();
+    assert!(tracker.discovery_targets().is_empty());
+    assert_eq!(tracker.next_adoption(now + Duration::from_secs(1)), None);
+    let retry = now + Duration::from_secs(2);
+    assert_eq!(tracker.next_adoption(retry), Some(key));
+    tracker.adopt_discovered(key, retry, |_, token, _| {
+        assert_eq!(token, 42);
+        Ok(cached_window(10, "Recovered"))
+    });
+    assert_eq!(tracker.apps[&pid].windows[0].remote_id, Some(42));
+    tracker.apps.get_mut(&pid).unwrap().windows.remove(key);
+    tracker.discovered(remote()).unwrap();
+    for i in 1..=3 {
+        let due = retry + Duration::from_secs(i * 2);
+        assert_eq!(tracker.next_adoption(due), Some(key));
+        tracker.adopt_discovered(key, due, |_, _, _| bail!("timeout"));
+    }
+    assert!(tracker.adoptions.is_empty());
+    assert!(!tracker.app_windows_closed(pid));
+    tracker.discovered(remote()).unwrap();
+    tracker.resume();
+    assert!(tracker.adoptions.is_empty());
+}
+
+#[test]
 fn failed_title_update_retries_without_another_notification() {
     let now = Instant::now();
     let mut tracker = Tracker::default();
