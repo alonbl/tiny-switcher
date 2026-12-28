@@ -124,7 +124,7 @@ pub struct Loaded {
     pub request: Request,
     pub icons: Vec<Icon>,
     pub cache_available: bool,
-    pub retry: bool,
+    pub retry: HashSet<WindowKey>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -288,7 +288,7 @@ fn load(
     }
     diagnostics.retain_windows(&request);
     let mut icons = Vec::with_capacity(request.windows.len());
-    let mut retry = false;
+    let mut retry = HashSet::new();
     let mut image_bytes = 0;
     for window in &request.windows {
         let WindowRequest {
@@ -336,7 +336,9 @@ fn load(
             }).transpose()
         });
         let name = browser.name();
-        retry |= url.is_some() && !matches!(found, Ok(Some(_)));
+        if url.is_some() && !matches!(found, Ok(Some(_))) {
+            retry.insert(*key);
+        }
         let (data, mut status) = if url.is_none() {
             (
                 None,

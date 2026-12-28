@@ -118,23 +118,50 @@ impl Drop for Reader {
 struct Batches {
     latest: HashMap<WindowKey, favicons::WindowRequest>,
     pending: VecDeque<WindowKey>,
+    retries: HashMap<WindowKey, Retry>,
+    next_retry: Option<Instant>,
     draining: bool,
 }
 
 impl Batches {
-    fn update(&mut self, windows: Vec<favicons::WindowRequest>, reload: bool) {
+    fn update(&mut self, windows: Vec<favicons::WindowRequest>, reload: bool, now: Instant) {
         let mut queued: HashSet<_> = self.pending.iter().copied().collect();
         let mut latest = HashMap::with_capacity(windows.len());
         for window in windows {
-            if (reload || self.latest.get(&window.key) != Some(&window))
-                && queued.insert(window.key)
-            {
+            let changed = self.latest.get(&window.key) != Some(&window);
+            if changed {
+                self.retries.remove(&window.key);
+            }
+            let due = self
+                .retries
+                .get_mut(&window.key)
+                .is_some_and(|retry| retry.take_due(now));
+            if (reload || changed || due) && queued.insert(window.key) {
                 self.pending.push_back(window.key);
             }
             latest.insert(window.key, window);
         }
         self.pending.retain(|key| latest.contains_key(key));
+        self.retries.retain(|key, _| latest.contains_key(key));
+        self.next_retry = self.retries.values().filter_map(|retry| retry.at).min();
         self.latest = latest;
+    }
+
+    fn accept(&mut self, loaded: favicons::Loaded, now: Instant) -> Vec<favicons::Icon> {
+        let mut icons = Vec::new();
+        for (request, icon) in loaded.request.windows.into_iter().zip(loaded.icons) {
+            if self.latest.get(&request.key) != Some(&request) {
+                continue;
+            }
+            if loaded.retry.contains(&request.key) {
+                let at = self.retries.entry(request.key).or_default().schedule(now);
+                self.next_retry = Some(self.next_retry.map_or(at, |next| next.min(at)));
+            } else {
+                self.retries.remove(&request.key);
+            }
+            icons.push(icon);
+        }
+        icons
     }
 
     fn next(&mut self, generation: u64) -> Option<favicons::Request> {
@@ -155,27 +182,37 @@ impl Batches {
 }
 
 #[derive(Default)]
+struct Retry {
+    at: Option<Instant>,
+    delay: Duration,
+}
+
+impl Retry {
+    fn schedule(&mut self, now: Instant) -> Instant {
+        *self.at.get_or_insert_with(|| {
+            self.delay = (self.delay * 2).clamp(Duration::from_millis(500), Duration::from_secs(8));
+            now + self.delay
+        })
+    }
+
+    fn take_due(&mut self, now: Instant) -> bool {
+        self.at.take_if(|at| *at <= now).is_some()
+    }
+}
+
+#[derive(Default)]
 struct Schedule {
     changed: bool,
     documents_at: Option<Instant>,
     pause_until: Option<Instant>,
-    reload_at: Option<Instant>,
-    retry_delay: Duration,
+    decode: Retry,
 }
 
 impl Schedule {
-    fn retry(&mut self, now: Instant) -> Instant {
-        *self.reload_at.get_or_insert_with(|| {
-            self.retry_delay =
-                (self.retry_delay * 2).clamp(Duration::from_millis(500), Duration::from_secs(8));
-            now + self.retry_delay
-        })
-    }
-
     fn due(&self, now: Instant) -> bool {
         self.changed
             || self.documents_at.is_some_and(|at| at <= now)
-            || self.reload_at.is_some_and(|at| at <= now)
+            || self.decode.at.is_some_and(|at| at <= now)
     }
 }
 
@@ -246,7 +283,8 @@ impl BrowserIcons {
     }
 
     pub fn retry(&mut self, ui: &Ui, generation: u64, now: Instant) -> Option<Instant> {
-        ui.accepts(generation).then(|| self.schedule.retry(now))
+        ui.accepts(generation)
+            .then(|| self.schedule.decode.schedule(now))
     }
 
     pub fn loaded(&mut self, ui: &mut Ui, loaded: favicons::Loaded) -> Result<()> {
@@ -254,8 +292,7 @@ impl BrowserIcons {
         let generation = loaded.request.generation;
         if generation == 0 {
             ui.favicon_access(loaded.cache_available)?;
-            self.schedule.retry_delay = Duration::ZERO;
-            self.schedule.reload_at = None;
+            self.schedule.decode = Retry::default();
             self.batches.latest.clear();
             self.changed();
         } else if ui.accepts(generation) && self.generation == Some(generation) {
@@ -296,7 +333,8 @@ impl BrowserIcons {
         let Some(session) = session else {
             return Ok(());
         };
-        if self.schedule.due(now) {
+        let retry_due = self.batches.next_retry.is_some_and(|due| now >= due);
+        if self.schedule.due(now) || retry_due {
             if self.reader.active.is_none()
                 && self.schedule.pause_until.is_none_or(|due| now >= due)
                 && (self.schedule.changed
@@ -310,26 +348,18 @@ impl BrowserIcons {
                     self.schedule.documents_at = due;
                 }
             }
-            if self.schedule.changed || self.schedule.reload_at.is_some_and(|due| now >= due) {
+            if self.schedule.changed
+                || retry_due
+                || self.schedule.decode.at.is_some_and(|due| now >= due)
+            {
                 self.refresh(tracker, session, now);
             }
         }
         if let Some(loaded) = self.loaded.take() {
-            let icons: Vec<_> = loaded
-                .request
-                .windows
-                .into_iter()
-                .zip(loaded.icons)
-                .filter_map(|(request, icon)| {
-                    (self.batches.latest.get(&request.key) == Some(&request)).then_some(icon)
-                })
-                .collect();
+            let icons = self.batches.accept(loaded, now);
             if !icons.is_empty() {
                 ui.favicons(ui.generation(), icons)?;
                 self.batches.draining = true;
-                if loaded.retry {
-                    self.schedule.retry(now);
-                }
             }
         }
         if !self.busy
@@ -364,14 +394,11 @@ impl BrowserIcons {
             }
         }
         self.schedule.changed = false;
-        let reload = self.schedule.reload_at.is_some_and(|due| now >= due);
-        if reload || windows.is_empty() {
-            self.schedule.reload_at = None;
-        }
+        let reload = self.schedule.decode.take_due(now);
         if windows.is_empty() {
-            self.schedule.retry_delay = Duration::ZERO;
+            self.schedule.decode = Retry::default();
         }
-        self.batches.update(windows, reload);
+        self.batches.update(windows, reload, now);
     }
 }
 

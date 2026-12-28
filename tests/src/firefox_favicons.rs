@@ -258,7 +258,7 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
     )
     .unwrap();
     assert!(result.cache_available);
-    assert!(!result.retry);
+    assert!(result.retry.is_empty());
     assert_eq!(result.icons[0].status, "Safari page favicon");
     assert_eq!(result.icons[1].status, "Firefox page favicon");
     assert_eq!(result.icons[0].data.as_deref(), Some("BwgJ"));
@@ -278,7 +278,10 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
         &mut diagnostics,
     )
     .unwrap();
-    assert!(missing.retry);
+    assert_eq!(
+        missing.retry,
+        std::collections::HashSet::from([request.windows[1].key])
+    );
     assert!(missing.icons[1].data.is_none());
     assert_eq!(missing.icons[0].data.as_deref(), Some("BwgJ"));
     db.execute(
@@ -287,7 +290,7 @@ fn mixed_browser_batches_route_icons_and_retry_firefox_cache_misses() {
     )
     .unwrap();
     let recovered = load(request, root.path(), &mut cache, &stop, &mut diagnostics).unwrap();
-    assert!(!recovered.retry);
+    assert!(recovered.retry.is_empty());
     assert_eq!(recovered.icons[1].data.as_deref(), Some("BAUG"));
 }
 
@@ -330,7 +333,7 @@ fn mixed_browser_image_batches_share_one_memory_budget() {
     assert!(result.icons[..64].iter().all(|icon| icon.data.is_some()));
     assert!(result.icons[64].data.is_none());
     assert!(result.icons[64].status.contains("image memory limit"));
-    assert!(result.retry);
+    assert!(result.retry.contains(&WindowKey { pid: 1, id: 65 }));
 }
 
 #[test]

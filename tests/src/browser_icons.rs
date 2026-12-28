@@ -74,22 +74,26 @@ fn shutdown_cancels_and_joins_the_active_document_read_without_delivery() {
 }
 
 #[test]
-fn cache_and_decode_failures_share_one_capped_backoff() {
+fn retry_backoff_coalesces_and_caps_delays() {
     let mut schedule = Schedule::default();
     let mut now = Instant::now();
     for millis in [500, 1000, 2000, 4000, 8000, 8000] {
         let deadline = now + Duration::from_millis(millis);
-        assert_eq!(schedule.retry(now), deadline);
-        assert_eq!(schedule.retry(now + Duration::from_millis(50)), deadline);
+        assert_eq!(schedule.decode.schedule(now), deadline);
+        assert_eq!(
+            schedule.decode.schedule(now + Duration::from_millis(50)),
+            deadline
+        );
         assert!(!schedule.due(deadline - Duration::from_millis(1)));
         assert!(schedule.due(deadline));
-        schedule.reload_at = None;
+        assert!(schedule.decode.take_due(deadline));
         now = deadline;
     }
 }
 
 #[test]
 fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes() {
+    let now = Instant::now();
     let mut batches = Batches::default();
     let mut windows: Vec<_> = (1..=130)
         .map(|id| favicons::WindowRequest {
@@ -100,21 +104,46 @@ fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes(
             url_pending: false,
         })
         .collect();
-    batches.update(windows.clone(), false);
-    assert_eq!(batches.next(1).unwrap().windows.len(), 64);
+    batches.update(windows.clone(), false, now);
+    let first = batches.next(1).unwrap();
+    assert_eq!(first.windows.len(), 64);
+    let icons = first
+        .windows
+        .iter()
+        .map(|request| favicons::Icon {
+            pid: request.key.pid,
+            window_id: request.key.id,
+            page_id: request.page_id,
+            data: None,
+            status: String::new(),
+        })
+        .collect();
+    windows[1].page_id = Some(200);
+    batches.update(windows.clone(), false, now);
+    let loaded = favicons::Loaded {
+        request: first,
+        icons,
+        retry: HashSet::from([windows[0].key, windows[1].key]),
+        cache_available: true,
+    };
+    assert_eq!(batches.accept(loaded, now).len(), 63);
+    assert!(!batches.retries.contains_key(&windows[1].key));
     batches.draining = true;
     windows[64].url_pending = true;
     windows.remove(65);
-    batches.update(windows.clone(), true);
+    batches.update(windows.clone(), false, now);
     assert!(batches.next(1).is_none());
     batches.draining = false;
     let second = batches.next(1).unwrap();
     assert!(second.windows[0].url_pending);
     assert_eq!(second.windows[1].key.id, 67);
-    batches.update(windows, true);
+    batches.update(windows, false, now + Duration::from_millis(500));
     let third = batches.next(1).unwrap();
     assert_eq!(third.windows[0].key.id, 130);
-    assert_eq!(third.windows[1].key.id, 1);
+    assert_eq!(third.windows[1].key.id, 2);
+    assert_eq!(third.windows[2].key.id, 1);
+    assert_eq!(third.windows.len(), 3);
+    assert!(batches.next(1).is_none());
 }
 
 #[test]
@@ -128,6 +157,6 @@ fn stable_sessions_sleep_until_metadata_changes_or_a_deadline_arrives() {
     schedule.documents_at = Some(now + Duration::from_secs(2));
     assert!(!schedule.due(now));
     assert!(schedule.due(now + Duration::from_secs(2)));
-    schedule.reload_at = Some(now + Duration::from_secs(1));
+    schedule.decode.at = Some(now + Duration::from_secs(1));
     assert!(schedule.due(now + Duration::from_secs(1)));
 }

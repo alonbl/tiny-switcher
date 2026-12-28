@@ -234,21 +234,21 @@ fn safari_cache_misses_and_errors_retry_without_changing_page_identity() {
         .unwrap()
     };
     let unavailable = read();
-    assert!(unavailable.retry);
+    assert!(unavailable.retry.contains(&request.windows[0].key));
     assert!(!unavailable.cache_available);
     let db = Connection::open(root.path().join("favicons.db")).unwrap();
     let incompatible = read();
-    assert!(incompatible.retry);
+    assert!(incompatible.retry.contains(&request.windows[0].key));
     assert!(incompatible.icons[0].status.contains("unavailable"));
     db.execute_batch("CREATE TABLE page_url (url TEXT, uuid TEXT);")
         .unwrap();
     let missing = read();
-    assert!(missing.retry);
+    assert!(missing.retry.contains(&request.windows[0].key));
     assert!(missing.icons[0].status.contains("No cached favicon"));
     db.execute_batch("INSERT INTO page_url VALUES ('https://example.test/page', 'abc');")
         .unwrap();
     let missing_file = read();
-    assert!(missing_file.retry);
+    assert!(missing_file.retry.contains(&request.windows[0].key));
     assert!(
         missing_file.icons[0]
             .status
@@ -260,13 +260,13 @@ fn safari_cache_misses_and_errors_retry_without_changing_page_identity() {
         .join("favicons/900150983CD24FB0D6963F7D28E17F72");
     std::fs::write(&path, [1, 2, 3]).unwrap();
     let recovered = read();
-    assert!(!recovered.retry);
+    assert!(recovered.retry.is_empty());
     assert_eq!(recovered.icons[0].data.as_deref(), Some("AQID"));
     std::fs::remove_file(&path).unwrap();
     let encoded = serde_json::to_value(&recovered.icons[0]).unwrap();
     assert_eq!(encoded["data"], "AQID");
     assert!(encoded.get("path").is_none());
-    assert!(read().retry);
+    assert!(read().retry.contains(&request.windows[0].key));
     std::fs::write(&path, [4, 5, 6]).unwrap();
     assert_eq!(read().icons[0].data.as_deref(), Some("BAUG"));
     for result in [incompatible, missing, missing_file, recovered] {
