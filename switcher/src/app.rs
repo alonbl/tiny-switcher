@@ -28,6 +28,20 @@ const BUILD: &str = env!(
 
 use tiny_switcher_common::{STOP, install_signal_handlers, state_lock};
 static EVENTS: OnceLock<SyncSender<Event>> = OnceLock::new();
+const EVENT_BATCH: usize = 256;
+
+fn running_batch(events: impl Iterator<Item = Event>) -> Option<Vec<Event>> {
+    events
+        .take(EVENT_BATCH)
+        .map(|event| {
+            if matches!(event, Event::UiClosed) {
+                None
+            } else {
+                Some(event)
+            }
+        })
+        .collect()
+}
 
 pub(crate) enum Event {
     Input(input::Input),
@@ -233,7 +247,7 @@ pub fn run() -> Result<()> {
             ))?;
             last_permissions = Some(permissions);
         }
-        for event in receiver.try_iter().take(256) {
+        for event in receiver.try_iter().take(EVENT_BATCH) {
             match event {
                 Event::UiClosed => return Ok(()),
                 Event::RequestPermission(permission) => permission.request(),
@@ -268,7 +282,14 @@ pub fn run() -> Result<()> {
                 }
                 let mut refresh = HashSet::new();
                 let mut resume_workspace = false;
-                for event in receiver.try_iter().take(256) {
+                let Some(batch) = running_batch(receiver.try_iter()) else {
+                    STOP.store(true, Ordering::Relaxed);
+                    return Ok(());
+                };
+                for event in batch {
+                    if STOP.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
                     match event {
                         Event::Input(input) if input.is_cancelled() => {}
                         Event::Input(input) => {
@@ -356,9 +377,7 @@ pub fn run() -> Result<()> {
                             app.tracker.apps.remove(&pid);
                             app.browser_icons.changed();
                         }
-                        Event::UiClosed => {
-                            STOP.store(true, Ordering::Relaxed);
-                        }
+                        Event::UiClosed => unreachable!("filtered by running_batch"),
                         Event::RequestPermission(permission) => permission.request(),
                         Event::Discovered(windows) => app.discovered(windows),
                         Event::DiscoveryFinished { more } => app.discovery_finished(more),
@@ -377,9 +396,13 @@ pub fn run() -> Result<()> {
                         }
                         Event::BrowserDocument(document) => app.browser_icons.document(document),
                     }
-                    if !STOP.load(Ordering::Relaxed) {
-                        app.drain_actions()?;
+                    if STOP.load(Ordering::Relaxed) {
+                        return Ok(());
                     }
+                    app.drain_actions()?;
+                }
+                if STOP.load(Ordering::Relaxed) {
+                    return Ok(());
                 }
                 if app.check_layout_timeout(Instant::now())? {
                     hotkeys.cancel();
