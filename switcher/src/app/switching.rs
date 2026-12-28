@@ -12,10 +12,15 @@ use std::time::{Duration, Instant};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
 
+struct PendingStartup {
+    pid: i32,
+    deadline: Instant,
+}
+
 pub(super) struct Switching {
     pub(super) session: Option<Session>,
     pub(super) pending_actions: VecDeque<Input>,
-    startup: Option<(i32, Instant)>,
+    startup: Option<PendingStartup>,
     pub(super) overlay_refresh: Instant,
     pub(super) overlay_revision: u64,
 }
@@ -46,8 +51,8 @@ impl App {
     }
 
     pub(super) fn interrupt_startup(&mut self, active_pid: Option<i32>) -> Result<()> {
-        if let Some((pid, _)) = self.switching.startup
-            && active_pid != Some(pid)
+        if let Some(startup) = &self.switching.startup
+            && active_pid != Some(startup.pid)
         {
             self.cancel_session(None)?;
         }
@@ -89,7 +94,10 @@ impl App {
             && self.tracker.initializing(pid)
         {
             self.tracker.prioritize_startup(pid);
-            self.switching.startup = Some((pid, Instant::now() + STARTUP_TIMEOUT));
+            self.switching.startup = Some(PendingStartup {
+                pid,
+                deadline: Instant::now() + STARTUP_TIMEOUT,
+            });
             self.switching.pending_actions.push_front(input);
             return Ok(());
         }
@@ -348,8 +356,8 @@ impl App {
     }
 
     pub(super) fn check_gesture_timeout(&mut self, now: Instant) -> Result<bool> {
-        if let Some((_, deadline)) = self.switching.startup
-            && now >= deadline
+        if let Some(startup) = &self.switching.startup
+            && now >= startup.deadline
         {
             self.cancel_session(Some(
                 "Initial window discovery timed out; switching cancelled",
@@ -372,10 +380,10 @@ impl App {
     }
 
     pub(super) fn resume_startup(&mut self) -> Result<()> {
-        if let Some((pid, _)) = self.switching.startup
-            && !self.tracker.initializing(pid)
+        if let Some(startup) = &self.switching.startup
+            && !self.tracker.initializing(startup.pid)
         {
-            if !self.tracker.apps.contains_key(&pid) {
+            if !self.tracker.apps.contains_key(&startup.pid) {
                 return self.cancel_session(None);
             }
             self.switching.startup = None;
