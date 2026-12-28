@@ -119,8 +119,7 @@ impl Drop for Reader {
 struct Batches {
     latest: HashMap<WindowKey, favicons::WindowRequest>,
     pending: VecDeque<WindowKey>,
-    retries: HashMap<WindowKey, Retry>,
-    next_retry: Option<Instant>,
+    retries: Retries<WindowKey>,
     draining: bool,
 }
 
@@ -146,25 +145,20 @@ impl Batches {
             }
             let changed = previous != Some(&window);
             if changed {
-                self.retries.remove(&window.key);
+                self.retries.entries.remove(&window.key);
             }
-            let due = self
-                .retries
-                .get_mut(&window.key)
-                .is_some_and(|retry| retry.take_due(now));
+            let due = self.retries.take_due(&window.key, now);
             let reload = window
                 .page_id
-                .and_then(|page| decode.by_page.get_mut(&page))
-                .is_some_and(|retry| retry.take_due(now));
+                .is_some_and(|page| decode.take_due(&page, now));
             if (reload || changed || due) && queued.insert(window.key) {
                 self.pending.push_back(window.key);
             }
             latest.insert(window.key, window);
         }
-        decode.retain(&pages);
+        decode.retain(|page| pages.contains(page));
         self.pending.retain(|key| latest.contains_key(key));
-        self.retries.retain(|key, _| latest.contains_key(key));
-        self.next_retry = self.retries.values().filter_map(|retry| retry.at).min();
+        self.retries.retain(|key| latest.contains_key(key));
         self.latest = latest;
         bindings
     }
@@ -177,14 +171,9 @@ impl Batches {
                 continue;
             }
             if let Some(reason) = loaded.retry.get(&request.key) {
-                let at = self
-                    .retries
-                    .entry(request.key)
-                    .or_default()
-                    .schedule_lookup(now, *reason);
-                self.next_retry = Some(self.next_retry.map_or(at, |next| next.min(at)));
+                self.retries.schedule_lookup(request.key, now, *reason);
             } else {
-                self.retries.remove(&request.key);
+                self.retries.entries.remove(&request.key);
             }
             icons.push(icon);
         }
@@ -229,10 +218,6 @@ struct Retry {
 }
 
 impl Retry {
-    fn schedule(&mut self, now: Instant) -> Instant {
-        self.schedule_lookup(now, favicons::RetryReason::Read)
-    }
-
     fn schedule_lookup(&mut self, now: Instant, reason: favicons::RetryReason) -> Instant {
         *self.at.get_or_insert_with(|| {
             self.delay = match reason {
@@ -253,22 +238,48 @@ impl Retry {
     }
 }
 
-#[derive(Default)]
-struct DecodeRetries {
-    by_page: HashMap<PageId, Retry>,
+struct Retries<K> {
+    entries: HashMap<K, Retry>,
     next: Option<Instant>,
 }
 
-impl DecodeRetries {
-    fn schedule(&mut self, page: PageId, now: Instant) -> Instant {
-        let at = self.by_page.entry(page).or_default().schedule(now);
+impl<K> Default for Retries<K> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            next: None,
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash> Retries<K> {
+    fn schedule_lookup(&mut self, key: K, now: Instant, reason: favicons::RetryReason) -> Instant {
+        let at = self
+            .entries
+            .entry(key)
+            .or_default()
+            .schedule_lookup(now, reason);
         self.next = Some(self.next.map_or(at, |next| next.min(at)));
         at
     }
 
-    fn retain(&mut self, pages: &HashSet<PageId>) {
-        self.by_page.retain(|page, _| pages.contains(page));
-        self.next = self.by_page.values().filter_map(|retry| retry.at).min();
+    fn take_due(&mut self, key: &K, now: Instant) -> bool {
+        self.entries
+            .get_mut(key)
+            .is_some_and(|retry| retry.take_due(now))
+    }
+
+    fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+        self.entries.retain(|key, _| keep(key));
+        self.next = self.entries.values().filter_map(|retry| retry.at).min();
+    }
+}
+
+type DecodeRetries = Retries<PageId>;
+
+impl DecodeRetries {
+    fn schedule(&mut self, page: PageId, now: Instant) -> Instant {
+        self.schedule_lookup(page, now, favicons::RetryReason::Read)
     }
 }
 
@@ -437,7 +448,7 @@ impl BrowserIcons {
         let Some(session) = session else {
             return Ok(());
         };
-        let due = self.schedule.due(now, self.batches.next_retry);
+        let due = self.schedule.due(now, self.batches.retries.next);
         if due.documents && self.reader.active.is_none() {
             let (target, due) = tracker.next_browser_document(now, session.scope_pid);
             if let Some(target) = target {

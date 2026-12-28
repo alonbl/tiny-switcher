@@ -163,11 +163,11 @@ fn one_attempt_per_batch_advances_past_failures_without_backing_off_the_tail() {
         assert_eq!(batches.pending.len(), windows.len() - 1);
     }
     assert_eq!(
-        batches.retries[&windows[1].key].delay,
+        batches.retries.entries[&windows[1].key].delay,
         Duration::from_secs(1)
     );
     assert_eq!(
-        batches.retries[&windows[2].key].delay,
+        batches.retries.entries[&windows[2].key].delay,
         Duration::from_millis(500)
     );
 }
@@ -217,7 +217,7 @@ fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes(
         ]),
     };
     assert_eq!(batches.accept(loaded, now).len(), 63);
-    assert!(!batches.retries.contains_key(&windows[1].key));
+    assert!(!batches.retries.entries.contains_key(&windows[1].key));
     batches.draining = true;
     windows[64].url_pending = true;
     windows.remove(65);
