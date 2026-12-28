@@ -176,6 +176,158 @@ struct IconData {
     site_icon: bool,
 }
 
+impl IconData {
+    fn encode(self, total: &mut usize) -> Result<(String, bool)> {
+        ensure!(
+            !self.data.is_empty() && self.data.len() <= MAXIMUM_ICON_BYTES,
+            "Favicon is empty or exceeds its image size limit"
+        );
+        ensure!(
+            *total + self.data.len() <= MAXIMUM_BATCH_BYTES,
+            "Favicon batch exceeds its image memory limit"
+        );
+        *total += self.data.len();
+        Ok((STANDARD.encode(self.data), self.site_icon))
+    }
+}
+
+enum Lookup {
+    Found(String, bool),
+    NoUrl,
+    Unsupported,
+    Missing,
+    Failed(RetryReason, anyhow::Error),
+}
+
+impl Lookup {
+    fn retry(&self) -> Option<RetryReason> {
+        match self {
+            Self::Missing => Some(RetryReason::Missing),
+            Self::Failed(reason, _) => Some(*reason),
+            _ => None,
+        }
+    }
+
+    fn present(self, window: &WindowRequest) -> Icon {
+        let name = window.browser.name();
+        let (data, mut status) = match self {
+            Self::Found(data, true) => (
+                Some(data),
+                format!("{name} cached site icon (exact page unavailable)"),
+            ),
+            Self::Found(data, false) => (Some(data), format!("{name} page favicon")),
+            Self::NoUrl => (
+                None,
+                format!("{name} page URL not yet available; retrying through Accessibility"),
+            ),
+            Self::Missing | Self::Unsupported => (
+                None,
+                format!("No cached favicon for this {name} page or site"),
+            ),
+            Self::Failed(_, error) => (None, format!("{name} favicon unavailable: {error:#}")),
+        };
+        if window.url_pending && window.url.is_some() {
+            status.push_str("; using cached page URL while Accessibility refresh is pending");
+        }
+        Icon {
+            pid: window.key.pid,
+            window_id: window.key.id,
+            page_id: window.page_id,
+            data,
+            status,
+        }
+    }
+}
+
+#[derive(Default)]
+struct BatchCache {
+    safari: Option<Result<Connection>>,
+    firefox_ready: Option<Result<()>>,
+    image_bytes: usize,
+}
+
+impl BatchCache {
+    fn lookup(
+        &mut self,
+        window: &WindowRequest,
+        root: &Path,
+        firefox: &mut firefox::Cache,
+        cancelled: &Arc<AtomicBool>,
+        diagnostics: &mut Diagnostics,
+        deadline: Instant,
+    ) -> Lookup {
+        let Some(url) = window.cache_url() else {
+            return if window.url.is_none() {
+                Lookup::NoUrl
+            } else {
+                Lookup::Unsupported
+            };
+        };
+        let found = match window.browser {
+            Browser::Safari => {
+                let db = self
+                    .safari
+                    .get_or_insert_with(|| safari_database(root, cancelled, diagnostics));
+                match db {
+                    Ok(db) => safari_icon(db, root, url, cancelled, deadline),
+                    Err(error) => {
+                        let reason = match error
+                            .downcast_ref::<rusqlite::Error>()
+                            .and_then(|e| e.sqlite_error_code())
+                        {
+                            Some(
+                                rusqlite::ErrorCode::CannotOpen
+                                | rusqlite::ErrorCode::PermissionDenied,
+                            ) => RetryReason::Access,
+                            _ => RetryReason::Read,
+                        };
+                        return Lookup::Failed(
+                            reason,
+                            anyhow::anyhow!(
+                                "Safari favicon cache unavailable; check Full Disk Access and restart tiny-switcher: {error:#}"
+                            ),
+                        );
+                    }
+                }
+            }
+            Browser::Firefox => match self
+                .firefox_ready
+                .get_or_insert_with(|| firefox.refresh(cancelled, deadline))
+            {
+                Ok(()) => firefox.lookup(url, cancelled, deadline),
+                Err(error) => Err(anyhow::anyhow!("{error:#}")),
+            },
+        };
+        match found.and_then(|icon| {
+            icon.map(|icon| icon.encode(&mut self.image_bytes))
+                .transpose()
+        }) {
+            Ok(Some((data, site))) => Lookup::Found(data, site),
+            Ok(None) => Lookup::Missing,
+            Err(error) => Lookup::Failed(RetryReason::Read, error),
+        }
+    }
+}
+
+fn safari_icon(
+    db: &Connection,
+    root: &Path,
+    url: &str,
+    cancelled: &Arc<AtomicBool>,
+    deadline: Instant,
+) -> Result<Option<IconData>> {
+    let icon = query(db, cancelled, query_budget(deadline)?, |db| {
+        lookup(db, root, url)
+    })?;
+    icon.map(|icon| {
+        Ok(IconData {
+            data: read_icon(&icon.path, cancelled)?,
+            site_icon: icon.site_icon,
+        })
+    })
+    .transpose()
+}
+
 fn read_icon(path: &Path, cancelled: &AtomicBool) -> Result<Vec<u8>> {
     ensure!(!stopping(cancelled), "Favicon read cancelled");
     let deadline = Instant::now() + QUERY_TIMEOUT;
@@ -350,122 +502,35 @@ fn load_with_clock(
     if stopping(cancelled) {
         return None;
     }
-    let mut database = None;
-    let mut firefox_ready = None;
+    let mut cache = BatchCache::default();
     let mut icons = Vec::with_capacity(request.windows.len());
     let mut retry = HashMap::new();
-    let mut image_bytes = 0;
     let deadline = now() + BATCH_TIMEOUT;
     for window in &request.windows {
-        let WindowRequest {
-            key,
-            browser,
-            page_id,
-            url,
-            url_pending,
-        } = window;
         if stopping(cancelled) {
             return None;
         }
-        // Open each cache on first use so setup cannot starve the head of the FIFO.
         if !icons.is_empty() && now() >= deadline {
             break;
         }
-        let found = match (window.cache_url(), browser) {
-            (None, _) => Ok(None),
-            (Some(url), Browser::Safari) => match database.get_or_insert_with(|| safari_database(root, cancelled, diagnostics)) {
-                Ok(db) => query_budget(deadline).and_then(|budget| query(db, cancelled, budget, |db| lookup(db, root, url)))
-                    .and_then(|icon| {
-                        icon.map(|icon| {
-                            Ok(IconData {
-                                data: read_icon(&icon.path, cancelled)?,
-                                site_icon: icon.site_icon,
-                            })
-                        }).transpose()
-                    }),
-                _ => Err(anyhow::anyhow!(
-                    "Safari favicon cache unavailable; check Full Disk Access and restart tiny-switcher"
-                )),
-            },
-            (Some(url), Browser::Firefox) => match firefox_ready.get_or_insert_with(|| firefox.refresh(cancelled, deadline)) {
-                Ok(()) => firefox.lookup(url, cancelled, deadline),
-                Err(error) => Err(anyhow::anyhow!("{error:#}")),
-            },
-        }.and_then(|icon| {
-            icon.map(|icon| {
-                ensure!(
-                    !icon.data.is_empty() && icon.data.len() <= MAXIMUM_ICON_BYTES,
-                    "Favicon is empty or exceeds its image size limit"
-                );
-                ensure!(
-                    image_bytes + icon.data.len() <= MAXIMUM_BATCH_BYTES,
-                    "Favicon batch exceeds its image memory limit"
-                );
-                image_bytes += icon.data.len();
-                Ok((STANDARD.encode(icon.data), icon.site_icon))
-            }).transpose()
-        });
-        let name = browser.name();
-        let (data, mut status) = if url.is_none() {
-            (
-                None,
-                format!("{name} page URL not yet available; retrying through Accessibility"),
-            )
-        } else {
-            match found {
-                Ok(Some((data, site_icon))) => (
-                    Some(data),
-                    if site_icon {
-                        format!("{name} cached site icon (exact page unavailable)")
-                    } else {
-                        format!("{name} page favicon")
-                    },
-                ),
-                Ok(None) => {
-                    if window.cache_url().is_some() {
-                        retry.insert(*key, RetryReason::Missing);
-                    }
-                    (
-                        None,
-                        format!("No cached favicon for this {name} page or site"),
-                    )
-                }
-                Err(error) => {
-                    let unavailable = *browser == Browser::Safari
-                        && matches!(&database,
-                        Some(Err(error)) if matches!(error.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()),
-                            Some(rusqlite::ErrorCode::CannotOpen | rusqlite::ErrorCode::PermissionDenied)));
-                    retry.insert(
-                        *key,
-                        if unavailable {
-                            RetryReason::Access
-                        } else {
-                            RetryReason::Read
-                        },
-                    );
-                    (None, format!("{name} favicon unavailable: {error:#}"))
-                }
-            }
-        };
-        if *url_pending && url.is_some() {
-            status.push_str("; using cached page URL while Accessibility refresh is pending");
-        }
+        let result = cache.lookup(window, root, firefox, cancelled, diagnostics, deadline);
         if stopping(cancelled) {
             return None;
         }
-        if diagnostics.changed(Some(*key), &status) {
+        if let Some(reason) = result.retry() {
+            retry.insert(window.key, reason);
+        }
+        let icon = result.present(window);
+        if diagnostics.changed(Some(window.key), &icon.status) {
             eprintln!(
-                "tiny-switcher: {name} favicon {}/{}: {status}",
-                key.pid, key.id
+                "tiny-switcher: {} favicon {}/{}: {}",
+                window.browser.name(),
+                icon.pid,
+                icon.window_id,
+                icon.status
             );
         }
-        icons.push(Icon {
-            pid: key.pid,
-            window_id: key.id,
-            page_id: *page_id,
-            data,
-            status,
-        });
+        icons.push(icon);
     }
     Some(Batch {
         request,
