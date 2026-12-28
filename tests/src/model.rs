@@ -16,7 +16,7 @@ fn replacement_and_termination_retire_focus_deadlines() {
         history.focus_due(now + Duration::from_secs(3)),
         Some((key, SessionGeneration::fixture(2)))
     );
-    history.forget(1);
+    assert_eq!(history.forget(1), Some(SessionGeneration::fixture(2)));
     assert_eq!(history.focus_due(now + Duration::from_secs(4)), None);
 }
 
@@ -403,7 +403,7 @@ fn empty_single_reverse_and_pid_reuse() {
     );
     let mut history = History::default();
     history.observe(1, Some(1));
-    history.forget(1);
+    assert_eq!(history.forget(1), None);
     assert_eq!(history.window_rank(1, 1), 0);
 }
 

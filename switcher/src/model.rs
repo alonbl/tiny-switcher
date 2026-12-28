@@ -163,15 +163,15 @@ impl History {
         self.pending = None;
     }
 
-    pub fn forget(&mut self, pid: i32) {
-        if self.pending_focus().is_some_and(|target| target.pid == pid) {
-            self.cancel_focus();
-        }
+    pub fn forget(&mut self, pid: i32) -> Option<SessionGeneration> {
         self.apps.remove(&pid);
         self.windows.retain(|key, _| key.pid != pid);
         if self.current.is_some_and(|(front, _)| front == pid) {
             self.current = None;
         }
+        self.pending
+            .take_if(|pending| pending.target.pid == pid)
+            .map(|pending| pending.generation)
     }
 
     pub fn forget_window(&mut self, key: WindowKey) -> Option<SessionGeneration> {

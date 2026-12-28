@@ -267,6 +267,26 @@ fn confirmed_closure_requires_fresh_focus_before_the_next_shortcut() {
 }
 
 #[test]
+fn departing_switch_target_recovers_foreground_once_without_reviving_the_pid() {
+    for stale_front in [false, true] {
+        let (_directory, _events, mut app) = make_fixture(true);
+        let pid = app.history.pending_focus().unwrap().pid;
+        let other = pid + 1;
+        assert!(!app.history.observe(other, Some(30)));
+        app.activation_read = Some(native::ActivationRead::new(pid));
+        app.forget_app(pid, || Ok(Some(if stale_front { pid } else { other })))
+            .unwrap();
+        let expected = (!stale_front).then_some(other);
+        assert_eq!(app.history.pending_focus(), None);
+        assert_eq!(app.history.current_focus(), expected.map(|id| (id, None)));
+        assert_eq!(app.activation_read.as_ref().map(|read| read.pid), expected);
+        assert_eq!(app.history.window_rank(pid, 10), 0);
+        app.forget_app(pid, || panic!("duplicate departure"))
+            .unwrap();
+    }
+}
+
+#[test]
 fn closing_a_pending_target_rechecks_the_actual_foreground_before_the_deadline() {
     let (_directory, _events, mut app) = make_fixture(true);
     let mut target = app.history.pending_focus().unwrap();

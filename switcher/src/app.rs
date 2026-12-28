@@ -123,7 +123,7 @@ impl App {
             return Ok(());
         }
         for pid in self.tracker.synchronize()? {
-            self.history.forget(pid);
+            self.forget_app(pid, native::frontmost)?;
         }
         self.history.prune_windows(&self.tracker.live_windows());
         self.discover()
@@ -347,9 +347,8 @@ impl App {
             }
             Event::ApplicationsChanged => self.sync_membership(batch)?,
             Event::Terminated(pid) => {
-                self.activation_read.take_if(|read| read.pid == pid);
-                self.history.forget(pid);
                 self.tracker.remove_app(pid);
+                self.forget_app(pid, native::frontmost)?;
                 self.browser_icons.changed();
             }
             Event::UiClosed => return Ok(false),

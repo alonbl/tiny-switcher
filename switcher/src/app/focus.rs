@@ -23,6 +23,28 @@ impl App {
         Ok(())
     }
 
+    fn refresh_foreground(&mut self, front: Option<i32>) {
+        // The transition guard may have ignored focus in another application.
+        self.history.settle_focus(front.map(|pid| (pid, None)));
+        self.activation_read = front.map(native::ActivationRead::new);
+    }
+
+    pub(super) fn forget_app(
+        &mut self,
+        pid: i32,
+        frontmost: impl FnOnce() -> Result<Option<i32>>,
+    ) -> Result<()> {
+        self.activation_read.take_if(|read| read.pid == pid);
+        if let Some(generation) = self.history.forget(pid) {
+            self.refresh_foreground(frontmost()?.filter(|front| *front != pid));
+            self.report_activation_error(
+                generation,
+                &format!("PID {pid} exited before focus verification"),
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn reconcile_closed_windows(
         &mut self,
         frontmost: impl FnOnce() -> Result<Option<i32>>,
@@ -37,10 +59,7 @@ impl App {
             }
         }
         if let Some((key, generation)) = failed {
-            // The transition guard may have ignored focus in another application.
-            let front = frontmost()?;
-            self.history.settle_focus(front.map(|pid| (pid, None)));
-            self.activation_read = front.map(native::ActivationRead::new);
+            self.refresh_foreground(frontmost()?);
             self.report_activation_error(
                 generation,
                 &format!(
