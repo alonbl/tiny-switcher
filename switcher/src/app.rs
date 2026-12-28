@@ -234,6 +234,35 @@ impl App {
         Ok(())
     }
 
+    fn activated(
+        &mut self,
+        batch: &mut EventBatch,
+        pid: i32,
+        id: Option<u32>,
+        regular: bool,
+        front: Option<i32>,
+    ) -> Result<()> {
+        if front != Some(pid) {
+            if regular && !self.tracker.apps.contains_key(&pid) {
+                self.sync_membership(batch)?;
+            }
+            return Ok(());
+        }
+        self.interrupt_startup(front)?;
+        if regular && self.awaiting_workspace_activation {
+            self.awaiting_workspace_activation = false;
+            batch.resume_workspace = true;
+        }
+        self.pending_close.take_if(|pending| pending.pid() != pid);
+        if self.history.observe_activation(pid, id) {
+            #[cfg(debug_assertions)]
+            eprintln!("tiny-switcher: observed activation PID {pid} window {id:?}");
+        }
+        self.queue_activation(batch, pid, id, regular)?;
+        self.tracker.prioritize_startup(pid);
+        Ok(())
+    }
+
     fn handle_event(
         &mut self,
         event: Event,
@@ -285,24 +314,7 @@ impl App {
                 window_id: id,
                 regular,
             } => {
-                self.interrupt_startup(Some(pid))?;
-                self.tracker.prioritize_startup(pid);
-                if regular && self.awaiting_workspace_activation {
-                    self.awaiting_workspace_activation = false;
-                    batch.resume_workspace = true;
-                }
-                if self
-                    .pending_close
-                    .as_ref()
-                    .is_some_and(|pending| pending.pid() != pid)
-                {
-                    self.pending_close = None;
-                }
-                if native::frontmost()? == Some(pid) && self.history.observe_activation(pid, id) {
-                    #[cfg(debug_assertions)]
-                    eprintln!("tiny-switcher: observed activation PID {pid} window {id:?}");
-                }
-                self.queue_activation(batch, pid, id, regular)?;
+                self.activated(batch, pid, id, regular, native::frontmost()?)?;
             }
             Event::WorkspaceSuspended => {
                 self.browser_icons.invalidate();

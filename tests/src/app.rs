@@ -92,6 +92,22 @@ fn expect_selection(app: &App, events: &std::sync::mpsc::Receiver<Event>, id: u3
 }
 
 #[test]
+fn stale_activation_does_not_interrupt_the_current_startup_gesture() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let pid = std::process::id() as i32;
+    app.tracker.fixture_initializing();
+    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    let mut batch = EventBatch::default();
+    app.activated(&mut batch, pid + 1, None, false, Some(pid))
+        .unwrap();
+    assert!(app.gesture_active());
+    assert!(batch.refresh.is_empty());
+    app.activated(&mut batch, pid + 1, None, false, Some(pid + 1))
+        .unwrap();
+    assert!(!app.gesture_active());
+}
+
+#[test]
 fn known_activation_only_refreshes_the_affected_application() {
     let (_directory, _events, mut app) = fixture();
     app.tracker.fixture_windows();
