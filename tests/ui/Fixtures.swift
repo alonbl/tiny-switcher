@@ -43,6 +43,7 @@ final class FixtureCapture: WindowCapturing {
   var clears = 0
   var paused = false
   var pauseOnNextRequest = false
+  var denyNextRequest = false
   var failIDs: Set<UInt32> = []
   private var active = 0
   func requestAccess() async throws {
@@ -66,6 +67,10 @@ final class FixtureCapture: WindowCapturing {
     defer { active -= 1 }
     while paused { try await Task.sleep(for: .milliseconds(5)) }
     try await Task.sleep(for: .milliseconds(20))
+    if denyNextRequest {
+      denyNextRequest = false
+      throw PreviewPermissionDenied()
+    }
     if failIDs.contains(id) { throw UiError("Fixture capture unavailable") }
     guard
       let context = CGContext(

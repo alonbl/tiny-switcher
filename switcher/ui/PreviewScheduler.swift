@@ -44,6 +44,13 @@ final class PreviewScheduler {
     }
   }
 
+  private func denyPreviews() {
+    pending.removeAll()
+    for card in visibleCards { card.denyPreview() }
+    let retry = ProcessInfo.processInfo.systemUptime + refreshInterval
+    scheduleRefresh(at: min(refreshDeadline ?? .infinity, retry))
+  }
+
   func requestPreviews() {
     pending.removeAll()
     guard let overlay, overlay.visible else { return }
@@ -57,8 +64,7 @@ final class PreviewScheduler {
     }
     let now = ProcessInfo.processInfo.systemUptime
     guard capture.allowed else {
-      for card in cards { card.denyPreview() }
-      scheduleRefresh(at: min(refreshDeadline ?? .infinity, now + refreshInterval))
+      denyPreviews()
       return
     }
     let selected = overlay.cards[overlay.selectedIndex]
@@ -127,6 +133,10 @@ final class PreviewScheduler {
           guard generation == token, card.previewRevision == revision,
             let overlay = self.overlay, overlay.isVisible(card)
           else { continue }
+          guard capture.allowed else {
+            denyPreviews()
+            continue
+          }
           card.preview.image = NSImage(cgImage: image, size: .zero)
           metrics?.previewDisplayed(
             selected: overlay.cards[overlay.selectedIndex] === card, visible: visibleCards)
@@ -137,6 +147,10 @@ final class PreviewScheduler {
           guard generation == token, card.previewRevision == revision,
             self.overlay?.isVisible(card) == true
           else { continue }
+          if error is PreviewPermissionDenied || !capture.allowed {
+            denyPreviews()
+            continue
+          }
           let message = "Preview unavailable: \(error)"
           if card.lastError != message { log("Capture \(card.entry.pid)/\(id): \(error)") }
           card.lastError = message

@@ -4,6 +4,8 @@ import Foundation
 import ScreenCaptureKit
 import VideoToolbox
 
+struct PreviewPermissionDenied: Error {}
+
 @MainActor
 protocol WindowCapturing: AnyObject {
   var allowed: Bool { get }
@@ -99,9 +101,7 @@ final class Capture: WindowCapturing {
   func image(pid: Int32, id: UInt32, fullscreen: Bool?, metrics: OverlayMetrics?) async throws
     -> CGImage
   {
-    guard CGPreflightScreenCaptureAccess() else {
-      throw UiError("Screen Recording permission is required for window previews.")
-    }
+    guard allowed else { throw PreviewPermissionDenied() }
     let window = try await window(for: Entry.Identity(pid: pid, windowID: id), metrics: metrics)
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let dimensions = try CaptureDimensions(size: window.frame.size)

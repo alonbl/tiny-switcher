@@ -251,6 +251,28 @@ extension SwitcherUI {
     try await waitUntil { !ui.overlay.previews.capturing }
     guard ui.overlay.cards.allSatisfy({ $0.preview.image != nil && $0.previewMessage.isHidden })
     else { throw UiError("Permission recovery did not refresh visible previews") }
+    for deniedByCapture in [true, false] {
+      let before = fixture.requests.count
+      fixture.paused = true
+      fixture.denyNextRequest = deniedByCapture
+      for card in ui.overlay.cards { card.lastAttempt = nil }
+      ui.overlay.previews.requestPreviews()
+      try await waitUntil { ui.overlay.previews.inFlight != nil }
+      fixture.allowed = deniedByCapture
+      fixture.paused = false
+      try await waitUntil { !ui.overlay.previews.capturing }
+      guard fixture.requests.count == before + 1,
+        ui.overlay.cards.allSatisfy({
+          $0.preview.image == nil && $0.previewMessage.stringValue.contains("Permission required")
+        })
+      else { throw UiError("Permission loss during capture did not retire the batch") }
+      fixture.allowed = true
+      ui.overlay.previews.requestPreviews()
+      try await waitUntil { !ui.overlay.previews.capturing }
+      guard ui.overlay.cards.allSatisfy({ $0.preview.image != nil }) else {
+        throw UiError("Preview batch did not recover after permission loss")
+      }
+    }
     ui.overlay.hide()
     fixture.paused = true
     ui.overlay.show(generation: 2, mode: .allWindows, entries: entries, selected: 1)
