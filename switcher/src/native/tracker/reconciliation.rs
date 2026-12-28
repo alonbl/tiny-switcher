@@ -1,45 +1,9 @@
+use super::scheduler::{Check, ReadLane, Source, Work};
 use super::window_cache::{RefreshOutcome, replace_window, retain_live_window};
 use super::{Change, Element, Tracker, Window, WindowKey, WindowRead, observers};
 use anyhow::{Context, Result, ensure};
 use core_foundation_sys::base::CFEqual;
 use std::time::{Duration, Instant};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Check {
-    Live,
-    SubscribeNew,
-    Subscriptions,
-    Minimized,
-    Fullscreen,
-}
-
-pub(super) enum Work {
-    Sweep(WindowKey, Check),
-    Metadata(WindowKey, Change, ReadLane),
-    Adopt(WindowKey),
-    Application(i32),
-    Resume(ReadLane),
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum ReadLane {
-    Notification,
-    Retry,
-    Discovery,
-}
-
-pub(super) enum Source {
-    Metadata(WindowKey, Change),
-    Discovery(WindowKey),
-}
-
-impl Source {
-    pub(super) fn pid(&self) -> i32 {
-        match self {
-            Self::Metadata(key, _) | Self::Discovery(key) => key.pid,
-        }
-    }
-}
 
 pub struct ReconciliationResult {
     pub newly_closed: Vec<WindowKey>,
@@ -56,47 +20,7 @@ impl Tracker {
             let Some(work) = self.next_work(now) else {
                 break;
             };
-            match work {
-                Work::Application(pid) => changed |= self.step_app(pid, now),
-                Work::Resume(lane) => changed |= self.continue_read(lane, now),
-                Work::Sweep(key, stage) => {
-                    changed |= self.check_window(key, stage);
-                }
-                Work::Metadata(key, change, lane) => {
-                    let Ok(cached) = self.window(key) else {
-                        self.metadata_retries.remove(&key);
-                        continue;
-                    };
-                    match cached.is_live() {
-                        Ok(true) => {
-                            self.reads[lane as usize] = Some((
-                                Source::Metadata(key, change),
-                                WindowRead::Identity(cached.element.clone()),
-                            ))
-                        }
-                        result => {
-                            changed |=
-                                self.refresh_changed_window(key, change, now, result.map(|_| None))
-                        }
-                    }
-                }
-                Work::Adopt(key) => {
-                    if !self.can_adopt(key) {
-                        self.adoptions.remove(&key);
-                        continue;
-                    }
-                    let token = self.adoptions[&key].element_id;
-                    match Element::remote(key.pid, token, 0.2)
-                        .and_then(|e| e.context("Discovered AX element disappeared"))
-                    {
-                        Ok(element) => {
-                            self.reads[ReadLane::Discovery as usize] =
-                                Some((Source::Discovery(key), WindowRead::Role(element)))
-                        }
-                        Err(error) => changed |= self.adopt_discovered(key, now, Err(error)),
-                    }
-                }
-            }
+            changed |= self.execute(work, now);
         }
         let idle = !self.is_reconciling();
         if idle {
@@ -106,6 +30,47 @@ impl Tracker {
             newly_closed: std::mem::take(&mut self.newly_closed),
             browser_metadata_changed: changed,
             sweep_completed: idle && std::mem::take(&mut self.sweep_active),
+        }
+    }
+
+    fn execute(&mut self, work: Work, now: Instant) -> bool {
+        match work {
+            Work::Application(pid) => self.step_app(pid, now),
+            Work::Resume(lane) => self.continue_read(lane, now),
+            Work::Sweep(key, stage) => self.check_window(key, stage),
+            Work::Metadata(key, change, lane) => {
+                let Ok(cached) = self.window(key) else {
+                    self.metadata_retries.remove(&key);
+                    return false;
+                };
+                match cached.is_live() {
+                    Ok(true) => {
+                        self.reads[lane as usize] = Some((
+                            Source::Metadata(key, change),
+                            WindowRead::Identity(cached.element.clone()),
+                        ));
+                        false
+                    }
+                    result => self.refresh_changed_window(key, change, now, result.map(|_| None)),
+                }
+            }
+            Work::Adopt(key) => {
+                if !self.can_adopt(key) {
+                    self.adoptions.remove(&key);
+                    return false;
+                }
+                let token = self.adoptions[&key].element_id;
+                match Element::remote(key.pid, token, 0.2)
+                    .and_then(|e| e.context("Discovered AX element disappeared"))
+                {
+                    Ok(element) => {
+                        self.reads[ReadLane::Discovery as usize] =
+                            Some((Source::Discovery(key), WindowRead::Role(element)));
+                        false
+                    }
+                    Err(error) => self.adopt_discovered(key, now, Err(error)),
+                }
+            }
         }
     }
 
@@ -130,52 +95,6 @@ impl Tracker {
                 self.refresh_changed_window(key, change, now, result.map(Some))
             }
         }
-    }
-
-    pub(super) fn next_work(&mut self, now: Instant) -> Option<Work> {
-        // Advance before dispatch: one slow operation can consume the whole slice.
-        const LANES: usize = 5;
-        for _ in 0..LANES {
-            let lane = self.next_lane;
-            self.next_lane = (lane + 1) % LANES;
-            let work = match lane {
-                0 => self
-                    .reconciliation
-                    .pop_front()
-                    .map(|(key, stage)| Work::Sweep(key, stage)),
-                1 => self.next_read(ReadLane::Notification, now),
-                2 => self.next_read(ReadLane::Retry, now),
-                3 => self.next_read(ReadLane::Discovery, now),
-                _ => self.applications.pop_front().map(Work::Application),
-            };
-            if work.is_some() {
-                return work;
-            }
-        }
-        None
-    }
-
-    fn next_read(&self, lane: ReadLane, now: Instant) -> Option<Work> {
-        if self.reads[lane as usize].is_some() {
-            return Some(Work::Resume(lane));
-        }
-        let (key, change) = match lane {
-            ReadLane::Notification => observers::next_changed()?,
-            ReadLane::Retry => self.due_metadata(now)?,
-            ReadLane::Discovery => return self.next_adoption(now).map(Work::Adopt),
-        };
-        if self
-            .reads
-            .iter()
-            .flatten()
-            .any(|(source, _)| matches!(source, Source::Metadata(active, _) if *active == key))
-        {
-            if matches!(lane, ReadLane::Notification) {
-                observers::queue_changed(key, change);
-            }
-            return None;
-        }
-        Some(Work::Metadata(key, change, lane))
     }
 
     fn check_window(&mut self, key: WindowKey, stage: Check) -> bool {
@@ -297,26 +216,6 @@ impl Tracker {
         self.adoptions.remove(&key);
         self.rescans.remove(&key);
         self.apps[&key.pid].info.browser.is_some()
-    }
-
-    fn due_metadata(&self, now: Instant) -> Option<(WindowKey, Change)> {
-        self.metadata_retries
-            .iter()
-            .filter(|(_, (due, _))| *due <= now)
-            .min_by_key(|(_, (due, _))| *due)
-            .map(|(key, (_, change))| (*key, *change))
-    }
-
-    pub fn is_reconciling(&self) -> bool {
-        self.reconciliation
-            .iter()
-            .any(|(_, check)| *check != Check::SubscribeNew)
-            || self.applications.iter().any(|pid| {
-                self.apps[pid]
-                    .task
-                    .as_ref()
-                    .is_some_and(|task| task.part_of_sweep())
-            })
     }
 
     pub fn reconciling_pid(&self, pid: i32) -> bool {

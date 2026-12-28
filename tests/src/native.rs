@@ -1,7 +1,7 @@
 use super::super::*;
 use super::super::{
     document_tracking::next_document,
-    reconciliation::{ReadLane, Work},
+    scheduler::{ReadLane, Work},
     window_cache::{RefreshOutcome, replace_window, retain_live_window},
 };
 use super::{AppStage, EnumerationReason};

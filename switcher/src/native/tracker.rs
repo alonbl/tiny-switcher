@@ -2,6 +2,7 @@ mod adoption;
 mod document_tracking;
 mod enumeration;
 mod reconciliation;
+mod scheduler;
 mod window_cache;
 
 use super::{
@@ -14,7 +15,7 @@ use crate::model::WindowKey;
 use adoption::Adoption;
 use anyhow::{Context, Result};
 use enumeration::AppTask;
-use reconciliation::{Check, Source};
+use scheduler::{Check, Source};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 use window_cache::WindowCache;
