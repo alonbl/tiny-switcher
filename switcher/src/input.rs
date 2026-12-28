@@ -320,15 +320,9 @@ struct TapState {
     keys: Keys,
     sender: SyncSender<Event>,
     tap: CFMachPortRef,
-    failure: Option<anyhow::Error>,
 }
 
 impl TapState {
-    fn stop(&mut self, error: anyhow::Error) {
-        self.failure = Some(error);
-        STOP.store(true, Ordering::Relaxed);
-    }
-
     fn report(&self, error: anyhow::Error) -> Result<()> {
         self.sender
             .try_send(Event::TapDiagnostic(error))
@@ -368,7 +362,7 @@ extern "C" fn callback(
                 "event tap disabled; cancelling selection and re-enabling"
             ))
         }) {
-            state.stop(error);
+            crate::app::fail(error);
             return event;
         }
         unsafe { CGEventTapEnable(state.tap, true) };
@@ -379,7 +373,7 @@ extern "C" fn callback(
     }
     if (1_u64.checked_shl(kind).unwrap_or(0) & MOUSE_DOWN_MASK) != 0 {
         if state.sender.try_send(Event::UserInteraction).is_err() {
-            state.stop(anyhow!("cannot queue user interaction"));
+            crate::app::fail(anyhow!("cannot queue user interaction"));
         }
         return event;
     }
@@ -400,12 +394,12 @@ extern "C" fn callback(
         && action.is_none()
         && state.sender.try_send(Event::UserInteraction).is_err()
     {
-        state.stop(anyhow!("cannot queue user interaction"));
+        crate::app::fail(anyhow!("cannot queue user interaction"));
     }
     if let Some(action) = action
         && let Err(error) = state.send(action)
     {
-        state.stop(error);
+        crate::app::fail(error);
         unsafe { CGEventTapEnable(state.tap, false) };
         return event;
     }
@@ -419,7 +413,6 @@ pub fn start(sender: SyncSender<Event>) -> Result<Option<JoinHandle<()>>> {
             keys: Keys::default(),
             sender,
             tap: ptr::null_mut(),
-            failure: None,
         });
         let tap = CGEventTapCreate(
             0,
@@ -451,9 +444,6 @@ pub fn start(sender: SyncSender<Event>) -> Result<Option<JoinHandle<()>>> {
         CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
         CFRelease(source.cast());
         CFRelease(tap.cast());
-        if let Some(error) = state.failure.take() {
-            eprintln!("tiny-switcher: {error:#}; stopping");
-        }
     });
     let ready = ready_rx.recv().map_err(|e| anyhow!(e));
     if matches!(&ready, Ok(Ok(true))) {

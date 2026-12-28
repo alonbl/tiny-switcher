@@ -5,6 +5,26 @@ use crate::input::Input;
 use crate::model::{Direction, Entry, Mode, Session};
 use std::process::Command;
 
+#[test]
+fn queue_overflow_reports_the_first_failure_even_when_shutdown_is_requested() {
+    let reason = OnceLock::new();
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    assert!(shutdown_result(&reason, Ok(())).is_ok());
+    stop.store(false, Ordering::Relaxed);
+    let (sender, _receiver) = sync_channel(1);
+    sender.try_send(Event::UserInteraction).unwrap();
+    let full = sender.try_send(Event::UserInteraction).unwrap_err();
+    record_failure(&reason, &stop, anyhow::anyhow!("input: {full}"));
+    assert!(stop.load(Ordering::Acquire));
+    record_failure(&reason, &stop, anyhow::anyhow!("later error"));
+    assert!(
+        shutdown_result(&reason, Ok(()))
+            .unwrap_err()
+            .to_string()
+            .starts_with("input:")
+    );
+}
+
 fn entry(id: u32) -> Entry {
     Entry {
         pid: 42,

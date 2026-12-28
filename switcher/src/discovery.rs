@@ -196,8 +196,9 @@ impl Discovery {
                             if !found.is_empty()
                                 && events.try_send(Event::Discovered(found)).is_err()
                             {
-                                eprintln!("tiny-switcher: discovery event queue full or closed");
-                                STOP.store(true, Ordering::Relaxed);
+                                crate::app::fail(anyhow::anyhow!(
+                                    "Discovery event queue full or closed"
+                                ));
                                 return;
                             }
                         }
@@ -217,8 +218,7 @@ impl Discovery {
                     }
                 }
                 if events.try_send(Event::DiscoveryFinished { more }).is_err() {
-                    eprintln!("tiny-switcher: cannot report discovery completion");
-                    STOP.store(true, Ordering::Relaxed);
+                    crate::app::fail(anyhow::anyhow!("Cannot report discovery completion"));
                     break;
                 }
             }
@@ -244,7 +244,7 @@ impl Drop for Discovery {
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
-            eprintln!("tiny-switcher: discovery worker panicked");
+            crate::app::fail(anyhow::anyhow!("Discovery worker panicked"));
         }
     }
 }

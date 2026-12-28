@@ -83,8 +83,7 @@ pub(super) fn queue_changed(key: WindowKey, change: Change) {
             return;
         }
         if changes.queue.len() >= 1024 {
-            eprintln!("tiny-switcher: window notification queue full; stopping");
-            STOP.store(true, Ordering::Relaxed);
+            crate::app::fail(anyhow::anyhow!("Window notification queue full"));
             return;
         }
         changes.pending.insert(key, change);

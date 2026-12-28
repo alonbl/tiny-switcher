@@ -61,8 +61,7 @@ impl Reader {
                     .try_send(Event::BrowserDocument(Document { read: job, result }))
                     .is_err()
                 {
-                    eprintln!("tiny-switcher: browser document queue full or closed; stopping");
-                    STOP.store(true, Ordering::Relaxed);
+                    crate::app::fail(anyhow::anyhow!("Browser document queue full or closed"));
                     break;
                 }
             }
@@ -110,7 +109,7 @@ impl Drop for Reader {
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
-            eprintln!("tiny-switcher: browser document worker panicked");
+            crate::app::fail(anyhow::anyhow!("Browser document worker panicked"));
         }
     }
 }

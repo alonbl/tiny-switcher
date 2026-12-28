@@ -10,11 +10,10 @@ use anyhow::{Context, Result, ensure};
 use objc::{class, msg_send, sel, sel_impl};
 
 use crate::{
-    Event, STOP,
+    Event,
     input::{Action, CMD, Input, SHIFT, key},
     model::{Direction, Mode},
 };
-use std::sync::atomic::Ordering;
 
 type Handle = *mut c_void;
 const SIGNATURE: u32 = u32::from_be_bytes(*b"tiny");
@@ -193,8 +192,7 @@ impl State {
         let input = match input {
             Ok(input) => input,
             Err(error) => {
-                eprintln!("tiny-switcher: {error}; stopping");
-                STOP.store(true, Ordering::Relaxed);
+                crate::app::fail(error);
                 return;
             }
         };
@@ -203,8 +201,7 @@ impl State {
         }
         self.latest_input = Some(input);
         if self.sender.try_send(Event::Input(input)).is_err() {
-            eprintln!("tiny-switcher: registered hotkey queue full or closed; stopping");
-            STOP.store(true, Ordering::Relaxed);
+            crate::app::fail(anyhow::anyhow!("Registered hotkey queue full or closed"));
         }
     }
 

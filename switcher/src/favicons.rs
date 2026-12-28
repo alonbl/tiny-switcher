@@ -604,8 +604,7 @@ impl Worker {
                     break;
                 };
                 if events.try_send(Event::Favicons(loaded)).is_err() {
-                    eprintln!("tiny-switcher: favicon result queue full or closed; stopping");
-                    STOP.store(true, Ordering::Relaxed);
+                    crate::app::fail(anyhow::anyhow!("Favicon result queue full or closed"));
                     break;
                 }
             }
@@ -657,7 +656,7 @@ impl Drop for Worker {
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
-            eprintln!("tiny-switcher: favicon worker panicked");
+            crate::app::fail(anyhow::anyhow!("Favicon worker panicked"));
         }
     }
 }

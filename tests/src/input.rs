@@ -9,7 +9,6 @@ fn mouse_downs_signal_user_interaction_without_consuming_the_click() {
         keys: Keys::default(),
         sender,
         tap: ptr::null_mut(),
-        failure: None,
     };
     for kind in [
         CGEventType::LeftMouseDown,
@@ -42,7 +41,6 @@ fn tap_diagnostics_never_wait_for_capacity() {
         keys: Keys::default(),
         sender,
         tap: ptr::null_mut(),
-        failure: None,
     };
     state.report(anyhow!("first")).unwrap();
     assert!(state.report(anyhow!("second")).is_err());

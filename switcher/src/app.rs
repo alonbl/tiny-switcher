@@ -29,6 +29,29 @@ const BUILD: &str = env!(
 
 use tiny_switcher_common::{STOP, install_signal_handlers, state_lock};
 static EVENTS: OnceLock<SyncSender<Event>> = OnceLock::new();
+static FAILURE: OnceLock<anyhow::Error> = OnceLock::new();
+
+pub(crate) fn fail(error: anyhow::Error) {
+    record_failure(&FAILURE, &STOP, error);
+}
+
+fn record_failure(
+    reason: &OnceLock<anyhow::Error>,
+    stop: &std::sync::atomic::AtomicBool,
+    error: anyhow::Error,
+) {
+    // A full event queue must not prevent the core from learning why it stopped.
+    let _ = reason.set(error);
+    stop.store(true, Ordering::Release);
+}
+
+fn shutdown_result(reason: &OnceLock<anyhow::Error>, outcome: Result<()>) -> Result<()> {
+    match (reason.get(), outcome) {
+        (None, result) => result,
+        (Some(error), Ok(())) => Err(anyhow::anyhow!("{error:#}")),
+        (Some(error), Err(other)) => Err(other.context(format!("{error:#}"))),
+    }
+}
 const EVENT_BATCH: usize = 256;
 const EVENT_CAPACITY: usize = 1024;
 const DISCOVERY_PAUSE: Duration = Duration::from_millis(50);
@@ -76,8 +99,7 @@ pub(crate) fn emit(event: Event) {
     if let Some(sender) = EVENTS.get()
         && sender.try_send(event).is_err()
     {
-        eprintln!("tiny-switcher: native event queue full or closed; stopping");
-        STOP.store(true, Ordering::Relaxed);
+        fail(anyhow::anyhow!("Native event queue full or closed"));
     }
 }
 
@@ -468,6 +490,10 @@ impl App {
 }
 
 pub fn run() -> Result<()> {
+    shutdown_result(&FAILURE, run_core())
+}
+
+fn run_core() -> Result<()> {
     let _lock = state_lock("instance.lock")
         .context("tiny-switcher is already running or its instance lock is unavailable")?;
     install_signal_handlers()?;
