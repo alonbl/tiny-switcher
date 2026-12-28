@@ -11,6 +11,46 @@ extension SwitcherUI {
     }
   }
 
+  func testPreviewScrolling() async throws {
+    let fixture = FixtureCapture()
+    let ui = SwitcherUI(capture: fixture, responseOutput: { _ in })
+    defer {
+      fixture.paused = false
+      ui.hide()
+    }
+    let entries = (1...64).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    fixture.paused = true
+    ui.show(mode: .allWindows, entries: entries, selected: 0)
+    ui.refreshTimer?.invalidate()
+    try await waitUntil { fixture.requests == [1] }
+    let first = ui.cards[0]
+    let last = ui.cards[63]
+    let revision = first.previewRevision
+    ui.rows.scrollToVisible(last.frame)
+    let viewport = ui.scroll.documentVisibleRect
+    guard first.previewRevision != revision, first.lastAttempt == nil,
+      ui.pending.contains(where: { $0 === last }),
+      ui.pending.allSatisfy({ viewport.intersects($0.frame) })
+    else { throw UiError("Scrolling did not immediately retire and reprioritize previews") }
+
+    // Move a queued card without another clip notification to exercise the dequeue guard.
+    let moved = ui.pending.first { $0 !== last }!
+    moved.frame = first.frame
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard last.preview.image != nil, first.preview.image == nil,
+      !fixture.requests.contains(moved.entry.windowID!), fixture.maximumActive == 1
+    else { throw UiError("The scheduler captured or displayed an offscreen tile") }
+    ui.rows.scrollToVisible(first.frame)
+    guard last.preview.image == nil, ui.pending.contains(where: { $0 === first }) else {
+      throw UiError("Scrolling back retained an offscreen image or skipped a visible tile")
+    }
+  }
+
   func testPreviewScheduling() async throws {
     let fixture = FixtureCapture()
     let ui = SwitcherUI(capture: fixture)

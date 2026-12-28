@@ -4,6 +4,7 @@ import AppKit
 final class SwitcherUI: NSObject, NSApplicationDelegate {
   let panel: OverlayPanel
   let scroll = NSScrollView()
+  var rendering = false
   let rows = FlippedView()
   let panelMessage = NSTextField(wrappingLabelWithString: "")
   let status: NSStatusItem
@@ -25,6 +26,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate {
   var generation: UInt64 = 0
   var pending: [WindowCard] = []
   var inFlight: WindowCard?
+  var inFlightRevision: UInt64 = 0
   var capturing = false
   enum Presentation {
     case idle, prepared, visible

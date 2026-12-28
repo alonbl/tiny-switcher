@@ -73,6 +73,7 @@ struct Main {
           where error.description == "Favicon is invalid or exceeds image limits"
         {}
         try await ui.testPreviewScheduling()
+        try await ui.testPreviewScrolling()
         print(
           "Swift protocol, permission menu, thumbnail scheduling and 40-tile layout checks passed"
         )

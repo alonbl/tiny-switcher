@@ -24,6 +24,10 @@ extension SwitcherUI {
     scroll.hasVerticalScroller = true
     scroll.drawsBackground = false
     scroll.documentView = rows
+    scroll.contentView.postsBoundsChangedNotifications = true
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(viewportChanged(_:)), name: NSView.boundsDidChangeNotification,
+      object: scroll.contentView)
     content.addSubview(scroll)
     panelMessage.font = .systemFont(ofSize: 14, weight: .semibold)
     panelMessage.maximumNumberOfLines = 3
@@ -34,6 +38,11 @@ extension SwitcherUI {
       NSColor.windowBackgroundColor.withAlphaComponent(0.95).cgColor
     panelMessage.layer?.cornerRadius = 8
     content.addSubview(panelMessage)
+  }
+
+  @objc private func viewportChanged(_ notification: Notification) {
+    // Layout can synchronously change the clip bounds before the grid is complete.
+    if !rendering { requestPreviews() }
   }
 
   private func sendMouseAction(_ command: MouseCommand, card: WindowCard, generation: UInt64) {
@@ -65,6 +74,8 @@ extension SwitcherUI {
   }
 
   func render(mode: SwitcherMode, entries: [Entry], selected: Int) {
+    rendering = true
+    defer { rendering = false }
     let newSession = self.mode != mode || renderedSessionGeneration != sessionGeneration
     let frame = panelFrame()
     panelMessage.isHidden = true

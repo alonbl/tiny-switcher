@@ -13,6 +13,7 @@ extension SwitcherUI {
   }
 
   func requestPreviews() {
+    pending.removeAll()
     guard visible, !cards.isEmpty else { return }
     let viewport = scroll.documentVisibleRect
     let allowed = capture.allowed
@@ -28,7 +29,8 @@ extension SwitcherUI {
         card.denyPreview()
         continue
       }
-      if card !== inFlight && (card.lastAttempt == nil || now - (card.lastAttempt ?? now) >= 3) {
+      if card === inFlight && card.previewRevision == inFlightRevision { continue }
+      if card.lastAttempt == nil || now - (card.lastAttempt ?? now) >= 3 {
         eligible.append(card)
       }
     }
@@ -43,10 +45,14 @@ extension SwitcherUI {
     Task {
       while !pending.isEmpty {
         let card = pending.removeFirst()
-        guard visible, let id = card.entry.windowID else { continue }
+        guard visible, let id = card.entry.windowID,
+          cardsByIdentity[card.entry.identity] === card,
+          scroll.documentVisibleRect.intersects(card.frame)
+        else { continue }
         let token = generation
         let revision = card.previewRevision
         inFlight = card
+        inFlightRevision = revision
         defer { inFlight = nil }
         card.lastAttempt = ProcessInfo.processInfo.systemUptime
         if card.preview.image == nil && card.lastError == nil {
