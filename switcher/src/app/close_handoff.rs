@@ -76,7 +76,7 @@ impl App {
         let deadline = pending.deadline;
         self.pending_close = None;
         self.tracker.refresh_after_close(pid)?;
-        if Instant::now() >= deadline || native::frontmost()? != Some(pid) {
+        if self.stopping() || Instant::now() >= deadline || native::frontmost()? != Some(pid) {
             return Ok(());
         }
         if let Some(target) = self

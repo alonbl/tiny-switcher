@@ -1,11 +1,5 @@
 use super::*;
 
-#[test]
-fn quit_discards_the_entire_input_batch() {
-    let commit = || Event::Input(Input::new(Action::Commit).unwrap());
-    assert!(running_batch([commit(), Event::UiClosed, commit()].into_iter()).is_none());
-    assert_eq!(running_batch([commit()].into_iter()).unwrap().len(), 1);
-}
 use crate::model::{Direction, Entry, Mode};
 use std::process::Command;
 

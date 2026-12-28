@@ -78,7 +78,8 @@ fn write_message(writer: &mut impl Write, mut bytes: &[u8], cancelled: &AtomicBo
     Ok(())
 }
 
-fn notify_closed(sender: &SyncSender<Event>) {
+fn notify_closed(sender: &SyncSender<Event>, cancelled: &AtomicBool) {
+    cancelled.store(true, Ordering::Release);
     if sender.try_send(Event::UiClosed).is_err() {
         STOP.store(true, Ordering::Relaxed);
     }
@@ -334,6 +335,10 @@ pub struct Ui {
 }
 
 impl Ui {
+    pub fn closed(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
     pub fn start(sender: SyncSender<Event>) -> Result<Self> {
         let executable = std::env::current_exe()?.with_file_name("tiny-switcher-ui");
         Self::spawn(
@@ -386,7 +391,7 @@ impl Ui {
         ui.writer = Some(std::thread::spawn(move || {
             if let Err(error) = write_messages(&mut stdin, messages, &favicons, &cancelled) {
                 eprintln!("tiny-switcher: UI write failed: {error:#}");
-                notify_closed(&writer_sender);
+                notify_closed(&writer_sender, &cancelled);
             }
             // Closing stdin tells the UI to retire its panel and exit.
         }));
@@ -451,7 +456,7 @@ impl Ui {
                     },
                 }
             }
-            notify_closed(&sender);
+            notify_closed(&sender, &cancelled);
         }));
         ready_rx
             .recv_timeout(startup_timeout)

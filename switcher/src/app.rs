@@ -38,19 +38,6 @@ const EVENT_POLL: Duration = Duration::from_millis(20);
 const OVERLAY_REFRESH: Duration = Duration::from_millis(500);
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(2);
 
-fn running_batch(events: impl Iterator<Item = Event>) -> Option<Vec<Event>> {
-    events
-        .take(EVENT_BATCH)
-        .map(|event| {
-            if matches!(event, Event::UiClosed) {
-                None
-            } else {
-                Some(event)
-            }
-        })
-        .collect()
-}
-
 pub(crate) enum Event {
     Input(input::Input),
     Mouse(ui::MouseAction),
@@ -129,6 +116,10 @@ struct App {
 }
 
 impl App {
+    fn stopping(&self) -> bool {
+        STOP.load(Ordering::Relaxed) || self.ui.closed()
+    }
+
     fn synchronize(&mut self) -> Result<()> {
         if self.awaiting_workspace_activation {
             return Ok(());
@@ -244,7 +235,7 @@ pub fn run() -> Result<()> {
     let mut retry_tap_at = Instant::now();
     let tap = loop {
         workspace.pump_events(PERMISSION_POLL)?;
-        if STOP.load(Ordering::Relaxed) {
+        if app.stopping() {
             return Ok(());
         }
         let permissions = native::Permissions::read();
@@ -299,22 +290,18 @@ pub fn run() -> Result<()> {
             std::process::id()
         );
         let mut reconciliation = Instant::now();
-        while !STOP.load(Ordering::Relaxed) {
+        while !app.stopping() {
             objc::rc::autoreleasepool(|| -> Result<()> {
                 workspace.pump_events(EVENT_POLL)?;
-                hotkeys.poll(app.session.is_some())?;
-                if STOP.load(Ordering::Relaxed) {
+                if app.stopping() {
                     return Ok(());
                 }
+                hotkeys.poll(app.session.is_some())?;
                 let mut refresh = HashSet::new();
                 let mut synchronized = false;
                 let mut resume_workspace = false;
-                let Some(batch) = running_batch(receiver.try_iter()) else {
-                    STOP.store(true, Ordering::Relaxed);
-                    return Ok(());
-                };
-                for event in batch {
-                    if STOP.load(Ordering::Relaxed) {
+                for event in receiver.try_iter().take(EVENT_BATCH) {
+                    if app.stopping() {
                         return Ok(());
                     }
                     match event {
@@ -409,7 +396,7 @@ pub fn run() -> Result<()> {
                             app.tracker.apps.remove(&pid);
                             app.browser_icons.changed();
                         }
-                        Event::UiClosed => unreachable!("filtered by running_batch"),
+                        Event::UiClosed => return Ok(()),
                         Event::RequestPermission(permission) => permission.request(),
                         Event::Discovered(windows) => app.discovered(windows),
                         Event::DiscoveryFinished { more } => app.discovery_finished(more),
@@ -429,12 +416,12 @@ pub fn run() -> Result<()> {
                         }
                         Event::BrowserDocument(document) => app.browser_icons.document(document),
                     }
-                    if STOP.load(Ordering::Relaxed) {
+                    if app.stopping() {
                         return Ok(());
                     }
                     app.drain_actions()?;
                 }
-                if STOP.load(Ordering::Relaxed) {
+                if app.stopping() {
                     return Ok(());
                 }
                 if app.check_layout_timeout(Instant::now())? {
@@ -465,6 +452,9 @@ pub fn run() -> Result<()> {
                             eprintln!("tiny-switcher: refresh PID {pid}: {error:#}");
                         }
                     }
+                }
+                if app.stopping() {
+                    return Ok(());
                 }
                 if let Err(error) = app.check_closed_window() {
                     app.pending_close = None;

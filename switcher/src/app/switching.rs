@@ -253,7 +253,7 @@ impl App {
     }
 
     pub(super) fn drain_actions(&mut self) -> Result<()> {
-        while !self.session.as_ref().is_some_and(Session::is_committing) {
+        while !self.stopping() && !self.session.as_ref().is_some_and(Session::is_committing) {
             let Some(input) = self.pending_actions.pop_front() else {
                 break;
             };

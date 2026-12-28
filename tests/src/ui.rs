@@ -86,6 +86,22 @@ fn enqueue(ui: &Ui, bytes: Vec<u8>) -> Result<()> {
 }
 
 #[test]
+fn shutdown_signal_overtakes_queued_commits() {
+    let (sender, receiver) = sync_channel(512);
+    let cancelled = AtomicBool::new(false);
+    for _ in 0..300 {
+        sender
+            .try_send(Event::Input(
+                crate::input::Input::new(crate::input::Action::Commit).unwrap(),
+            ))
+            .unwrap();
+    }
+    notify_closed(&sender, &cancelled);
+    assert!(cancelled.load(Ordering::Acquire));
+    assert!(matches!(receiver.try_recv(), Ok(Event::Input(_))));
+}
+
+#[test]
 fn mouse_protocol_uses_exact_targets_and_rejects_invalid_commands() {
     let Event::Mouse(close) =
         Response::parse(r#"{"command":"close","generation":2,"pid":10,"window_id":42}"#).unwrap()
