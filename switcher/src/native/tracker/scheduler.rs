@@ -18,7 +18,7 @@ pub(super) enum Work {
     Resume(ReadLane),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadLane {
     Notification,
     Retry,
@@ -38,28 +38,45 @@ impl Source {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Lane {
+    #[default]
+    Sweep,
+    Read(ReadLane),
+    Application,
+}
+
+impl Lane {
+    fn next(self) -> Self {
+        match self {
+            Self::Sweep => Self::Read(ReadLane::Notification),
+            Self::Read(ReadLane::Notification) => Self::Read(ReadLane::Retry),
+            Self::Read(ReadLane::Retry) => Self::Read(ReadLane::Discovery),
+            Self::Read(ReadLane::Discovery) => Self::Application,
+            Self::Application => Self::Sweep,
+        }
+    }
+}
+
 impl Tracker {
     pub(super) fn next_work(&mut self, now: Instant) -> Option<Work> {
-        // Advance before dispatch: one slow operation can consume the whole slice.
-        const LANES: usize = 5;
-        for _ in 0..LANES {
+        let start = self.next_lane;
+        loop {
             let lane = self.next_lane;
-            self.next_lane = (lane + 1) % LANES;
+            // Advance before dispatch: one slow operation can consume the whole slice.
+            self.next_lane = lane.next();
             let work = match lane {
-                0 => self
+                Lane::Sweep => self
                     .reconciliation
                     .pop_front()
                     .map(|(key, stage)| Work::Sweep(key, stage)),
-                1 => self.next_read(ReadLane::Notification, now),
-                2 => self.next_read(ReadLane::Retry, now),
-                3 => self.next_read(ReadLane::Discovery, now),
-                _ => self.applications.pop_front().map(Work::Application),
+                Lane::Read(read) => self.next_read(read, now),
+                Lane::Application => self.applications.pop_front().map(Work::Application),
             };
-            if work.is_some() {
+            if work.is_some() || self.next_lane == start {
                 return work;
             }
         }
-        None
     }
 
     fn next_read(&self, lane: ReadLane, now: Instant) -> Option<Work> {

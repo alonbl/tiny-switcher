@@ -44,7 +44,7 @@ pub struct Tracker {
     adoptions: HashMap<WindowKey, Adoption>,
     // One delayed rescan per unresolved surface; None means its retries also failed.
     rescans: HashMap<WindowKey, Option<Instant>>,
-    next_lane: usize,
+    next_lane: scheduler::Lane,
     reads: [Option<(Source, WindowRead)>; 3],
     applications: VecDeque<i32>,
     startup_priority: Option<i32>,
