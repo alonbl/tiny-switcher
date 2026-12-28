@@ -1,3 +1,5 @@
+mod focus;
+
 use std::collections::{HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
@@ -90,14 +92,6 @@ struct PendingClose {
 }
 
 impl App {
-    fn observe_frontmost(&mut self, pid: i32, focused: Result<Option<u32>>) {
-        let id = focused.unwrap_or_else(|error| {
-            eprintln!("tiny-switcher: focused window for PID {pid}: {error:#}");
-            None
-        });
-        self.history.observe_activation(pid, id);
-    }
-
     fn synchronize(&mut self) -> Result<()> {
         if self.awaiting_workspace_activation {
             return Ok(());
@@ -129,8 +123,7 @@ impl App {
         self.awaiting_workspace_activation = true;
         self.discovery_restart = true;
         self.discovery_retry_at = None;
-        self.history.cancel_focus();
-        self.focus_deadline = None;
+        self.cancel_focus();
         self.action(Action::Cancel)
     }
 
@@ -293,8 +286,7 @@ impl App {
         self.pending_close = None;
         match action {
             Action::CloseRequested => {
-                self.history.cancel_focus();
-                self.focus_deadline = None;
+                self.cancel_focus();
                 if self.session.is_none()
                     && let Some(pid) = native::frontmost()?
                     && let Some(app) = self.tracker.apps.get(&pid)
@@ -351,8 +343,7 @@ impl App {
                             self.focus_window(target)?;
                         }
                         None => {
-                            self.history.cancel_focus();
-                            self.focus_deadline = None;
+                            self.cancel_focus();
                             native::reopen(selected.pid, self.ui.generation())?;
                         }
                     }
@@ -489,20 +480,6 @@ impl App {
         Ok(())
     }
 
-    fn focus_window(&mut self, target: WindowKey) -> Result<()> {
-        self.history.expect_focus(target);
-        self.focus_deadline = Some((
-            Instant::now() + Duration::from_secs(2),
-            self.ui.generation(),
-        ));
-        if let Err(error) = self.tracker.focus(target) {
-            self.history.cancel_focus();
-            self.focus_deadline = None;
-            return Err(error);
-        }
-        Ok(())
-    }
-
     fn check_closed_window(&mut self) -> Result<()> {
         let Some(pending) = self.pending_close.as_mut() else {
             return Ok(());
@@ -557,50 +534,6 @@ impl App {
             self.focus_window(target)?;
         }
         Ok(())
-    }
-
-    fn check_focus_transition(&mut self) -> Result<()> {
-        let Some(target) = self.history.pending_focus() else {
-            self.focus_deadline = None;
-            return Ok(());
-        };
-        let Some((_, generation)) = self
-            .focus_deadline
-            .filter(|(due, _)| Instant::now() >= *due)
-        else {
-            return Ok(());
-        };
-        self.focus_deadline = None;
-        let observed = (|| -> Result<_> {
-            let front = native::frontmost()?;
-            let focused = front.map(native::focused).transpose()?.flatten();
-            Ok((front, focused))
-        })();
-        let message = match observed {
-            Ok((front, focused)) => {
-                if self.history.settle_focus(front.map(|pid| (pid, focused))) {
-                    return Ok(());
-                }
-                format!(
-                    "Window switch to PID {} window {} was not confirmed (observed PID {front:?}, window {focused:?})",
-                    target.pid, target.id
-                )
-            }
-            Err(error) => {
-                self.history.cancel_focus();
-                format!("Cannot verify selected window focus: {error:#}")
-            }
-        };
-        self.report_activation_error(generation, &message)
-    }
-
-    fn report_activation_error(&mut self, generation: u64, message: &str) -> Result<()> {
-        eprintln!("tiny-switcher: {message}");
-        if generation != self.ui.generation() || self.session.is_some() {
-            self.ui.notice(message)
-        } else {
-            self.ui.error(message)
-        }
     }
 }
 
@@ -773,8 +706,7 @@ pub fn run() -> Result<()> {
                         Event::WorkspaceResumed => resume_workspace = true,
                         Event::UserInteraction => {
                             app.pending_close = None;
-                            app.history.cancel_focus();
-                            app.focus_deadline = None;
+                            app.cancel_focus();
                         }
                         Event::Refresh(pid) => {
                             refresh.insert(pid);
