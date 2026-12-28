@@ -164,6 +164,28 @@ fn held_arrows_repeat_only_during_their_original_gesture() {
 }
 
 #[test]
+fn arrows_pressed_during_dismissal_cannot_repeat_into_a_new_gesture() {
+    for hide_before_press in [false, true] {
+        let mut keys = Keys::default();
+        keys.handle(KEY_DOWN, key::TAB, CMD);
+        keys.set_overlay_open(true);
+        keys.handle(KEY_UP, key::TAB, CMD);
+        keys.handle(FLAGS_CHANGED, 0, 0);
+        assert!(keys.handle(KEY_DOWN, key::DOWN, 0).0);
+        if hide_before_press {
+            keys.set_overlay_open(false);
+        }
+        keys.handle(KEY_DOWN, key::GRAVE, CMD);
+        assert_eq!(keys.handle(KEY_DOWN, key::DOWN, CMD), (true, None));
+        assert_eq!(keys.handle(KEY_UP, key::DOWN, CMD), (true, None));
+        let navigation = (true, Some(Action::Navigate(Direction::Down)));
+        assert_eq!(keys.handle(KEY_DOWN, key::DOWN, CMD), navigation);
+        keys.handle(KEY_DOWN, key::TAB, CMD);
+        assert_eq!(keys.handle(KEY_DOWN, key::DOWN, CMD), navigation);
+    }
+}
+
+#[test]
 fn mouse_selection_retires_queued_and_held_arrow_repeats() {
     let mut keys = Keys::default();
     keys.set_overlay_open(true);

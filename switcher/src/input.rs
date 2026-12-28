@@ -255,6 +255,10 @@ impl Keys {
         }
         if flags & CMD != 0 && flags & OTHER_MODIFIERS == 0 && matches!(key, key::TAB | key::GRAVE)
         {
+            if !self.active {
+                // Arrows may have arrived while the previous overlay was dismissing.
+                self.retire_repeats();
+            }
             self.active = true;
             self.awaiting_open = true;
             self.repeating.entry(key).or_default();
