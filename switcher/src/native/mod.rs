@@ -1,6 +1,7 @@
 mod accessibility;
 mod activation;
 mod applications;
+mod inventory;
 mod observers;
 mod permissions;
 
@@ -12,6 +13,7 @@ use activation::activate_window;
 use activation::make_key_window;
 use applications::{AppInfo, Id, apps, class, string, workspace};
 pub use applications::{frontmost, quit, reopen};
+use inventory::{Inventory, inventory};
 pub use observers::WorkspaceObserver;
 use observers::{Observer, observer};
 pub use permissions::{Permission, Permissions};
@@ -24,25 +26,16 @@ use crate::{STOP, discovery, favicons::Browser, model::WindowKey};
 use accessibility_sys::*;
 use anyhow::{Context, Result, ensure};
 use core_foundation::base::TCFType;
-use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
-use core_foundation_sys::array::{
-    CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFArrayRef,
-};
-use core_foundation_sys::base::{CFEqual, CFGetTypeID, CFRetain, CFTypeRef};
+use core_foundation_sys::array::{CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex};
+use core_foundation_sys::base::{CFEqual, CFGetTypeID, CFRetain};
 use core_foundation_sys::data::CFDataRef;
-use core_foundation_sys::dictionary::{CFDictionaryGetTypeID, CFDictionaryGetValue};
-use core_foundation_sys::string::CFStringRef;
-
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     // Private AX -> WindowServer identity bridge; never substitute a pointer address.
     fn _AXUIElementGetWindow(element: AXUIElementRef, id: *mut u32) -> AXError;
     fn _AXUIElementCreateWithRemoteToken(token: CFDataRef) -> AXUIElementRef;
-    fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> CFArrayRef;
-    static kCGWindowNumber: CFStringRef;
-    static kCGWindowOwnerPID: CFStringRef;
-    static kCGWindowLayer: CFStringRef;
+
 }
 
 pub fn focused(pid: i32) -> Result<Option<u32>> {
@@ -150,43 +143,6 @@ fn windows(app: &Element, info: &AppInfo) -> Result<Vec<Window>> {
             Ok(window) if seen.insert(window.key) => result.push(window),
             Ok(_) => {}
             Err(error) => eprintln!("tiny-switcher: window in {}: {error:#}", info.name),
-        }
-    }
-    Ok(result)
-}
-
-#[derive(Default)]
-struct Inventory {
-    live: HashSet<WindowKey>,
-    candidates: HashMap<i32, HashSet<u32>>,
-}
-
-fn inventory() -> Result<Inventory> {
-    let raw = unsafe { CGWindowListCopyWindowInfo(1 << 4, 0) }; // All, excluding desktop furniture.
-    ensure!(!raw.is_null(), "WindowServer inventory is unavailable");
-    let rows = OwnedCf(raw.cast());
-    let number = |dict: CFTypeRef, key: CFStringRef| -> Result<i64> {
-        let value = unsafe { CFDictionaryGetValue(dict.cast(), key.cast()) };
-        ensure!(
-            !value.is_null() && unsafe { CFGetTypeID(value) } == CFNumber::type_id(),
-            "WindowServer inventory contains an invalid numeric field"
-        );
-        unsafe { CFNumber::wrap_under_get_rule(value.cast()) }
-            .to_i64()
-            .context("WindowServer numeric field is out of range")
-    };
-    let mut result = Inventory::default();
-    for i in 0..unsafe { CFArrayGetCount(rows.0.cast()) } {
-        let row = unsafe { CFArrayGetValueAtIndex(rows.0.cast(), i) };
-        ensure!(
-            !row.is_null() && unsafe { CFGetTypeID(row) } == unsafe { CFDictionaryGetTypeID() },
-            "WindowServer inventory contains a non-dictionary"
-        );
-        let pid = i32::try_from(number(row, unsafe { kCGWindowOwnerPID })?)?;
-        let id = u32::try_from(number(row, unsafe { kCGWindowNumber })?)?;
-        result.live.insert(WindowKey { pid, id });
-        if number(row, unsafe { kCGWindowLayer })? == 0 {
-            result.candidates.entry(pid).or_default().insert(id);
         }
     }
     Ok(result)
