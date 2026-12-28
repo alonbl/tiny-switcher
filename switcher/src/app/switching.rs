@@ -19,10 +19,17 @@ struct PendingStartup {
     deadline: Instant,
 }
 
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Idle,
+    Preparing(PendingStartup),
+    Active(Session),
+}
+
 pub(super) struct Switching {
-    pub(super) session: Option<Session>,
+    phase: Phase,
     pub(super) pending_actions: VecDeque<Input>,
-    startup: Option<PendingStartup>,
     pub(super) overlay_refresh: Instant,
     pub(super) overlay_revision: u64,
 }
@@ -30,20 +37,54 @@ pub(super) struct Switching {
 impl Switching {
     pub(super) fn new() -> Self {
         Self {
-            session: None,
+            phase: Phase::Idle,
             pending_actions: VecDeque::new(),
-            startup: None,
             overlay_refresh: Instant::now(),
             overlay_revision: 0,
         }
     }
 
     pub(super) fn active(&self) -> bool {
-        self.session.is_some() || self.startup.is_some()
+        !matches!(self.phase, Phase::Idle)
+    }
+
+    fn startup(&self) -> Option<&PendingStartup> {
+        match &self.phase {
+            Phase::Preparing(startup) => Some(startup),
+            _ => None,
+        }
+    }
+
+    pub(super) fn session(&self) -> Option<&Session> {
+        match &self.phase {
+            Phase::Active(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    pub(super) fn session_mut(&mut self) -> Option<&mut Session> {
+        match &mut self.phase {
+            Phase::Active(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_session(&mut self, session: Option<Session>) {
+        self.phase = session.map_or(Phase::Idle, Phase::Active);
+    }
+
+    fn take_session(&mut self) -> Option<Session> {
+        match std::mem::take(&mut self.phase) {
+            Phase::Active(session) => Some(session),
+            other => {
+                self.phase = other;
+                None
+            }
+        }
     }
 
     fn wait_for_startup(&mut self, pid: i32, input: Input) {
-        self.startup = Some(PendingStartup {
+        self.phase = Phase::Preparing(PendingStartup {
             pid,
             deadline: input.pressed_at + STARTUP_TIMEOUT,
         });
@@ -51,7 +92,7 @@ impl Switching {
     }
 
     fn committing(&self) -> bool {
-        self.session.as_ref().is_some_and(Session::is_committing)
+        self.session().is_some_and(Session::is_committing)
     }
 
     fn admit(&mut self, input: Input) -> Result<bool> {
@@ -65,10 +106,8 @@ impl Switching {
         }
         let behind_commit = self.committing()
             && (!self.pending_actions.is_empty() || matches!(action, Action::Cycle(..)));
-        if self.startup.is_none() && !behind_commit {
-            return Ok(
-                self.session.is_some() || !matches!(action, Action::Commit | Action::Confirm)
-            );
+        if self.startup().is_none() && !behind_commit {
+            return Ok(self.active() || !matches!(action, Action::Commit | Action::Confirm));
         }
         if self.pending_actions.len() >= MAX_DEFERRED_INPUTS {
             bail!("Input queue full while waiting for the switcher");
@@ -78,24 +117,22 @@ impl Switching {
     }
 
     fn next_action(&mut self) -> Option<Input> {
-        if self.startup.is_some() || self.committing() {
+        if self.startup().is_some() || self.committing() {
             return None;
         }
         self.pending_actions.pop_front()
     }
 
     fn timeout(&self, now: Instant) -> Option<&'static str> {
-        if self
-            .startup
-            .as_ref()
-            .is_some_and(|startup| now >= startup.deadline)
-        {
-            return Some("Initial window discovery timed out; switching cancelled");
+        match &self.phase {
+            Phase::Preparing(startup) if now >= startup.deadline => {
+                Some("Initial window discovery timed out; switching cancelled")
+            }
+            Phase::Active(session) if session.layout_timed_out(now) => {
+                Some("Switcher layout did not arrive within two seconds; switching cancelled")
+            }
+            _ => None,
         }
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.layout_timed_out(now))
-            .then_some("Switcher layout did not arrive within two seconds; switching cancelled")
     }
 
     fn cancel(&mut self, failed: bool) {
@@ -103,9 +140,8 @@ impl Switching {
         if failed && !self.active() {
             return;
         }
-        self.session = None;
         // A trailing autorepeat can belong to an earlier physical press.
-        if self.startup.take().is_some()
+        if matches!(std::mem::take(&mut self.phase), Phase::Preparing(_))
             && let Some(latest) = self
                 .pending_actions
                 .iter()
@@ -123,7 +159,7 @@ impl Switching {
 
 impl App {
     pub(super) fn interrupt_startup(&mut self, active_pid: Option<i32>) -> Result<()> {
-        if let Some(startup) = &self.switching.startup
+        if let Some(startup) = self.switching.startup()
             && active_pid != Some(startup.pid)
         {
             self.cancel_session(None)?;
@@ -132,7 +168,7 @@ impl App {
     }
 
     fn cycle(&mut self, mode: Mode, direction: CycleDirection, input: Input) -> Result<()> {
-        if let Some(session) = self.switching.session.as_mut().filter(|s| s.mode == mode) {
+        if let Some(session) = self.switching.session_mut().filter(|s| s.mode == mode) {
             if session.navigate(if direction == CycleDirection::Reverse {
                 Direction::Left
             } else {
@@ -162,7 +198,7 @@ impl App {
         input: Input,
         front: Option<i32>,
     ) -> Result<()> {
-        if self.switching.session.take().is_some() {
+        if self.switching.take_session().is_some() {
             self.ui.start_replacement()?;
         }
         if let Some(pid) = front {
@@ -212,7 +248,7 @@ impl App {
         let current_present = entries
             .first()
             .is_some_and(|entry| front == Some(entry.pid) && focused == entry.window_id);
-        self.switching.session = Session::new(
+        self.switching.set_session(Session::new(
             mode,
             entries,
             direction,
@@ -221,9 +257,9 @@ impl App {
             } else {
                 CurrentEntry::Absent
             },
-        );
+        ));
         self.switching.overlay_revision = self.tracker.revision();
-        if let Some(session) = &self.switching.session {
+        if let Some(session) = self.switching.session() {
             #[cfg(debug_assertions)]
             eprintln!(
                 "tiny-switcher: selected PID {} window {:?}; current PID {front:?} window {focused:?}",
@@ -305,13 +341,13 @@ impl App {
             }
             Action::Cycle(mode, direction) => {
                 let result = self.cycle(mode, direction, input);
-                if self.switching.startup.is_none() {
+                if self.switching.startup().is_none() {
                     input::acknowledge_cycle(input.sequence);
                 }
                 result
             }
             Action::Navigate(direction) => {
-                if let Some(session) = self.switching.session.as_mut()
+                if let Some(session) = self.switching.session_mut()
                     && session.navigate(direction)?
                 {
                     self.ui.select(session)?;
@@ -320,7 +356,7 @@ impl App {
             }
             Action::Cancel => self.cancel_session(None),
             Action::Commit | Action::Confirm => {
-                if let Some(session) = self.switching.session.as_mut() {
+                if let Some(session) = self.switching.session_mut() {
                     let intent = if action == Action::Confirm {
                         CommitIntent::Confirm
                     } else {
@@ -336,7 +372,7 @@ impl App {
                 }
                 // Only repainting is throttled; commit against the latest cached inventory.
                 self.refresh_session();
-                let session = self.switching.session.take();
+                let session = self.switching.take_session();
                 self.ui.hide()?;
                 if let Some(session) = session
                     && let Some(selected) = session.commit_target()
@@ -373,7 +409,7 @@ impl App {
         }
         // An app-only tile may already have been replaced by a window.
         self.refresh_snapshot(Instant::now())?;
-        let Some(session) = self.switching.session.as_mut() else {
+        let Some(session) = self.switching.session_mut() else {
             return Ok(());
         };
         let Some(index) = session
@@ -388,10 +424,10 @@ impl App {
         match action.command {
             ui::MouseCommand::Select => {
                 input::cancel_through(action.sequence);
+                session.select(index);
                 self.switching
                     .pending_actions
                     .retain(|input| input.sequence > action.sequence);
-                session.select(index);
                 self.action(Action::Confirm)
             }
             ui::MouseCommand::Close => {
@@ -419,7 +455,7 @@ impl App {
     ) -> Result<()> {
         if self.ui.accepts(generation)
             && !self.check_gesture_timeout(now)?
-            && let Some(session) = self.switching.session.as_mut()
+            && let Some(session) = self.switching.session_mut()
         {
             match session.set_columns(columns) {
                 LayoutUpdate::Commit(CommitIntent::Release) => return self.action(Action::Commit),
@@ -432,7 +468,7 @@ impl App {
     }
 
     pub(super) fn cancel_session(&mut self, error: Option<&str>) -> Result<()> {
-        if let Some(startup) = &self.switching.startup {
+        if let Some(startup) = self.switching.startup() {
             self.tracker.release_priority(startup.pid);
         }
         self.switching.cancel(error.is_some());
@@ -469,7 +505,7 @@ impl App {
     }
 
     pub(super) fn prioritize_pending_switch(&mut self) {
-        if let Some(startup) = &self.switching.startup {
+        if let Some(startup) = self.switching.startup() {
             let pid = startup.pid;
             if self.tracker.initializing(pid) || self.focused_window_missing(pid) {
                 self.tracker.prioritize_enumeration(pid);
@@ -480,7 +516,7 @@ impl App {
     }
 
     pub(super) fn resume_startup(&mut self, now: Instant) -> Result<()> {
-        if let Some(startup) = &self.switching.startup
+        if let Some(startup) = self.switching.startup()
             && !self.tracker.initializing(startup.pid)
             && !(self.tracker.enumerating(startup.pid) && self.focused_window_missing(startup.pid))
             && self
@@ -498,7 +534,7 @@ impl App {
                 return self.cancel_session(None);
             }
             self.tracker.release_priority(pid);
-            self.switching.startup = None;
+            self.switching.phase = Phase::Idle;
             let Some(input) = self.switching.pending_actions.pop_front() else {
                 bail!("Missing initial switching input");
             };
@@ -516,7 +552,7 @@ impl App {
     }
 
     fn refresh_session(&mut self) -> Option<bool> {
-        let session = self.switching.session.as_ref()?;
+        let session = self.switching.session()?;
         let revision = self.tracker.revision();
         if revision == self.switching.overlay_revision {
             return None;
@@ -524,16 +560,16 @@ impl App {
         let mut entries = self.entries(session.mode, session.scope_pid);
         self.history.order(&mut entries, None);
         self.switching.overlay_revision = revision;
-        Some(self.switching.session.as_mut()?.refresh(entries))
+        Some(self.switching.session_mut()?.refresh(entries))
     }
 
     pub(super) fn refresh_overlay(&mut self, now: Instant) -> Result<()> {
-        let Some(session) = self.switching.session.as_mut() else {
-            return Ok(());
-        };
         if now < self.switching.overlay_refresh {
             return Ok(());
         }
+        let Some(session) = self.switching.session_mut() else {
+            return Ok(());
+        };
         if session.awaiting_close(now) && !self.tracker.is_reconciling() {
             self.switching.overlay_refresh = now + super::OVERLAY_REFRESH;
             self.synchronize()?;
@@ -545,7 +581,7 @@ impl App {
         let Some(changed) = self.refresh_session() else {
             return Ok(());
         };
-        if changed && let Some(session) = self.switching.session.as_ref() {
+        if changed && let Some(session) = self.switching.session() {
             if let Err(error) = self.ui.update_snapshot(session) {
                 // Subsequent index-only selections require this exact snapshot.
                 return self.cancel_session(Some(&format!("Cannot update switcher: {error:#}")));

@@ -38,7 +38,7 @@ impl App {
         frontmost: impl FnOnce() -> Result<Option<i32>>,
     ) -> Result<()> {
         let deadline = pressed_at + CLOSE_CONFIRMATION_TIMEOUT;
-        if now >= deadline || self.switching.session.is_some() {
+        if now >= deadline || self.switching.session().is_some() {
             return self.user_interaction(frontmost);
         }
         let front = frontmost()?;

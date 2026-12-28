@@ -138,7 +138,7 @@ impl App {
         message: &str,
     ) -> Result<()> {
         eprintln!("tiny-switcher: {message}");
-        if generation != self.ui.generation() || self.switching.session.is_some() {
+        if generation != self.ui.generation() || self.switching.session().is_some() {
             self.ui.notice(message)
         } else {
             self.ui.error(message)

@@ -308,7 +308,7 @@ impl App {
             Event::Mouse(action) => {
                 if let Err(error) = self.mouse_action(action) {
                     eprintln!("tiny-switcher: mouse action: {error:#}");
-                    if self.switching.session.is_some() {
+                    if self.switching.session().is_some() {
                         self.ui.notice(&format!("{error:#}"))?;
                     } else {
                         self.ui.error(&format!("{error:#}"))?;
@@ -433,13 +433,13 @@ impl App {
             self.ui
                 .notice(&format!("Cannot update switcher: {error:#}"))?;
         }
-        if let Some(session) = self.switching.session.as_ref() {
+        if let Some(session) = self.switching.session() {
             self.ui.reveal(session, now, command_down())?;
         }
         self.browser_icons.tick(
             &mut self.tracker,
             &mut self.ui,
-            self.switching.session.as_ref(),
+            self.switching.session(),
             now,
         )?;
         // Reconcile application lifecycle only, not a substitute for focus notifications.
