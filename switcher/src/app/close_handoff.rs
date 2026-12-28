@@ -3,6 +3,9 @@ use crate::{model::Mode, native};
 use anyhow::Result;
 use std::time::{Duration, Instant};
 
+const CLOSE_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(2);
+const CLOSE_POLL: Duration = Duration::from_millis(100);
+
 #[cfg(test)]
 #[path = "../../../tests/src/close_handoff.rs"]
 mod tests;
@@ -43,8 +46,8 @@ impl App {
             self.pending_close = Some(PendingClose {
                 window: window.clone(),
                 stage: CloseStage::WaitingForClose,
-                deadline: now + Duration::from_secs(2),
-                next_check: now + Duration::from_millis(100),
+                deadline: now + CLOSE_CONFIRMATION_TIMEOUT,
+                next_check: now + CLOSE_POLL,
             });
         }
         Ok(())
@@ -73,7 +76,7 @@ impl App {
         }
         match pending.stage {
             CloseStage::WaitingForClose => {
-                pending.next_check = now + Duration::from_millis(100);
+                pending.next_check = now + CLOSE_POLL;
                 if !pending.window.is_live()? {
                     self.tracker.prioritize_close(pid);
                     pending.stage = CloseStage::Reconciling;

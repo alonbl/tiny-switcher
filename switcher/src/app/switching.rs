@@ -8,7 +8,9 @@ use crate::{
 use anyhow::{Result, bail};
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct Switching {
     pub(super) session: Option<Session>,
@@ -87,8 +89,7 @@ impl App {
             && self.tracker.initializing(pid)
         {
             self.tracker.prioritize_startup(pid);
-            self.switching.startup =
-                Some((pid, Instant::now() + std::time::Duration::from_secs(2)));
+            self.switching.startup = Some((pid, Instant::now() + STARTUP_TIMEOUT));
             self.switching.pending_actions.push_front(input);
             return Ok(());
         }

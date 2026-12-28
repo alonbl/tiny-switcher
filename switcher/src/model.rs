@@ -57,6 +57,10 @@ pub struct WindowKey {
     pub id: u32,
 }
 
+const FOCUS_TIMEOUT: Duration = Duration::from_secs(2);
+const LAYOUT_TIMEOUT: Duration = Duration::from_secs(2);
+const TILE_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[derive(Default)]
 pub struct History {
     clock: u64,
@@ -122,7 +126,7 @@ impl History {
         self.pending = Some(PendingFocus {
             target,
             confirmed: false,
-            deadline: now + Duration::from_secs(2),
+            deadline: now + FOCUS_TIMEOUT,
             generation,
         });
     }
@@ -273,7 +277,7 @@ impl Session {
             selected: 0,
             close_request: None,
             commit_pending: false,
-            layout_deadline: Some(Instant::now() + Duration::from_secs(2)),
+            layout_deadline: Some(Instant::now() + LAYOUT_TIMEOUT),
             columns: None,
             pending_navigation: Vec::new(),
         };
@@ -383,7 +387,7 @@ impl Session {
         self.close_request = Some(CloseRequest {
             pid: entry.pid,
             window_id: entry.window_id,
-            deadline: now + Duration::from_secs(2),
+            deadline: now + TILE_CLOSE_TIMEOUT,
         });
     }
 
