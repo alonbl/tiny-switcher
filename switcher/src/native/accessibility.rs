@@ -254,10 +254,27 @@ impl Clone for Element {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct AxFailure {
+    pub(super) status: AXError,
+    operation: String,
+}
+
+impl std::fmt::Display for AxFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: Accessibility error {}", self.operation, self.status)
+    }
+}
+
+impl std::error::Error for AxFailure {}
+
 pub(super) fn ax_result(status: AXError, operation: &str) -> Result<()> {
-    ensure!(
-        status == kAXErrorSuccess,
-        "{operation}: Accessibility error {status}"
-    );
+    if status != kAXErrorSuccess {
+        return Err(AxFailure {
+            status,
+            operation: operation.into(),
+        }
+        .into());
+    }
     Ok(())
 }
