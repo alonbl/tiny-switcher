@@ -272,7 +272,12 @@ enum Match {
     RootIcon,
 }
 
-fn lookup(db: &Connection, value: &str, kind: Match) -> Result<Option<Vec<u8>>> {
+enum Raster {
+    Usable(Vec<u8>),
+    Invalid,
+}
+
+fn lookup(db: &Connection, value: &str, kind: Match) -> Result<Option<Raster>> {
     let pages = "moz_pages_w_icons p
          JOIN moz_icons_to_pages ip ON ip.page_id = p.id
          JOIN moz_icons i ON i.id = ip.icon_id";
@@ -290,19 +295,18 @@ fn lookup(db: &Connection, value: &str, kind: Match) -> Result<Option<Vec<u8>>> 
         ),
     };
     let sql = format!(
-        "SELECT CASE WHEN length(i.data) BETWEEN 1 AND {MAXIMUM_ICON_BYTES}
-         THEN i.data END FROM {source}
+        "SELECT CASE WHEN typeof(i.data) = 'blob' AND length(i.data) BETWEEN 1 AND {MAXIMUM_ICON_BYTES}
+         THEN i.data END AS bounded FROM {source}
          WHERE {predicate} AND i.width BETWEEN 1 AND 4096
-         GROUP BY i.id ORDER BY {order} LIMIT 1"
+         GROUP BY i.id ORDER BY bounded IS NULL, {order} LIMIT 1"
     );
     let mut statement = db.prepare_cached(&sql)?;
     let data = statement
         .query_row([value], |row| {
-            let blob = row.get_ref(0)?.as_blob()?;
-            if blob.is_empty() || blob.len() > MAXIMUM_ICON_BYTES {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
-            Ok(blob.to_vec())
+            Ok(match row.get(0)? {
+                Some(bytes) => Raster::Usable(bytes),
+                None => Raster::Invalid,
+            })
         })
         .optional()
         .context("Cannot read a bounded Firefox raster favicon")?;
@@ -373,18 +377,24 @@ impl Cache {
                 (&*root_icon, Match::RootIcon, true),
                 (&*pattern, Match::Site, true),
             ]);
+        let mut invalid = false;
         for (value, kind, site_icon) in searches {
             for db in &snapshot.databases {
-                if let Some(bytes) = query(db, cancelled, query_budget(deadline)?, |db| {
+                match query(db, cancelled, query_budget(deadline)?, |db| {
                     lookup(db, value, kind)
                 })? {
-                    return Ok(Some(IconData {
-                        data: bytes,
-                        site_icon,
-                    }));
+                    Some(Raster::Usable(bytes)) => {
+                        return Ok(Some(IconData {
+                            data: bytes,
+                            site_icon,
+                        }));
+                    }
+                    Some(Raster::Invalid) => invalid = true,
+                    None => {}
                 }
             }
         }
+        ensure!(!invalid, "Cannot read a bounded Firefox raster favicon");
         Ok(None)
     }
 }

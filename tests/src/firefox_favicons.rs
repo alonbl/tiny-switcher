@@ -196,13 +196,20 @@ fn exact_icons_across_profiles_precede_same_origin_fallback() {
 
 #[test]
 fn oversized_raster_icons_fail_and_svg_is_not_sent_to_the_raster_decoder() {
-    let (_root, db) = fixture();
+    let (root, db) = fixture();
     db.execute(
         "UPDATE moz_icons SET data=zeroblob(?1)",
         [MAXIMUM_ICON_BYTES + 1],
     )
     .unwrap();
-    assert!(lookup(&db, "https://example.test/page", Match::Page).is_err());
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut cache = Cache::new(root.path().into());
+    cache.refresh(&stop, deadline()).unwrap();
+    assert!(
+        cache
+            .lookup("https://example.test/page", &stop, deadline())
+            .is_err()
+    );
     db.execute("UPDATE moz_icons SET width=65535", []).unwrap();
     assert!(
         lookup(&db, "https://example.test/page", Match::Page)
@@ -216,12 +223,29 @@ fn oversized_raster_icons_fail_and_svg_is_not_sent_to_the_raster_decoder() {
     .unwrap();
     db.execute("INSERT INTO moz_icons_to_pages VALUES (1, 2)", [])
         .unwrap();
-    assert_eq!(
-        lookup(&db, "https://example.test/page", Match::Page)
+    for width in [65535, 256] {
+        db.execute("UPDATE moz_icons SET width=?1 WHERE id=1", [width])
+            .unwrap();
+        cache.refresh(&stop, deadline()).unwrap();
+        let icon = cache
+            .lookup("https://example.test/page", &stop, deadline())
             .unwrap()
-            .unwrap(),
-        [1, 2]
-    );
+            .unwrap();
+        assert_eq!(icon.data, [1, 2]);
+        assert!(!icon.site_icon);
+    }
+    db.execute_batch(
+        "DELETE FROM moz_icons_to_pages WHERE icon_id=2;
+        UPDATE moz_icons SET root=1, icon_url='https://example.test/favicon.ico' WHERE id=2;",
+    )
+    .unwrap();
+    cache.refresh(&stop, deadline()).unwrap();
+    let icon = cache
+        .lookup("https://example.test/page", &stop, deadline())
+        .unwrap()
+        .unwrap();
+    assert_eq!(icon.data, [1, 2]);
+    assert!(icon.site_icon);
 }
 
 #[test]
