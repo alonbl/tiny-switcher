@@ -142,16 +142,6 @@ impl WindowRead {
     }
 }
 
-fn window(element: Element, info: &AppInfo) -> Result<Window> {
-    let mut read = WindowRead::Identity(element);
-    loop {
-        match read.step(info)? {
-            std::ops::ControlFlow::Break(window) => return Ok(window),
-            std::ops::ControlFlow::Continue(next) => read = next,
-        }
-    }
-}
-
 #[derive(Default)]
 enum WindowElements {
     #[default]
@@ -220,20 +210,13 @@ fn window_elements(app: &Element, check: impl Fn() -> Result<()>) -> Result<(Vec
     }
 }
 
+#[cfg(test)]
 struct Enumeration {
     items: Vec<Window>,
     complete: bool,
 }
 
-fn windows(app: &Element, info: &AppInfo) -> Result<Enumeration> {
-    let (elements, complete) = window_elements(app, || Ok(()))?;
-    Ok(collect_windows(
-        elements.into_iter().map(|element| window(element, info)),
-        complete,
-        &info.name,
-    ))
-}
-
+#[cfg(test)]
 fn collect_windows(
     reads: impl Iterator<Item = Result<Window>>,
     complete: bool,

@@ -5,9 +5,16 @@ use std::time::{Duration, Instant};
 
 pub(super) struct PendingClose {
     window: native::Window,
-    awaiting_inventory: bool,
+    stage: CloseStage,
     deadline: Instant,
     next_check: Instant,
+}
+
+enum CloseStage {
+    WaitingForClose,
+    Reconciling,
+    Enumerating,
+    Ready,
 }
 
 impl PendingClose {
@@ -30,7 +37,7 @@ impl App {
             eprintln!("tiny-switcher: watching Cmd-W closure of {:?}", window.key);
             self.pending_close = Some(PendingClose {
                 window: window.clone(),
-                awaiting_inventory: false,
+                stage: CloseStage::WaitingForClose,
                 deadline: Instant::now() + Duration::from_secs(2),
                 next_check: Instant::now() + Duration::from_millis(100),
             });
@@ -55,28 +62,43 @@ impl App {
         if now < pending.next_check {
             return Ok(());
         }
-        pending.next_check = now + Duration::from_millis(100);
         let pid = pending.window.key.pid;
         if native::frontmost()? != Some(pid) {
             self.pending_close = None;
             return Ok(());
         }
-        if !pending.awaiting_inventory {
-            if pending.window.is_live()? {
+        match pending.stage {
+            CloseStage::WaitingForClose => {
+                pending.next_check = now + Duration::from_millis(100);
+                if !pending.window.is_live()? {
+                    self.tracker.prioritize_close(pid);
+                    pending.stage = CloseStage::Reconciling;
+                }
                 return Ok(());
             }
-            pending.awaiting_inventory = true;
-            self.tracker.prioritize_close(pid);
-            // Let bounded reconciliation retire stale handles before deciding.
-            return Ok(());
-        }
-        if self.tracker.reconciling_pid(pid) {
-            return Ok(());
+            CloseStage::Reconciling => {
+                if !self.tracker.reconciling_pid(pid) {
+                    self.tracker.queue_close_confirmation(pid);
+                    pending.stage = CloseStage::Enumerating;
+                }
+                return Ok(());
+            }
+            CloseStage::Enumerating => {
+                if !self.tracker.enumerating(pid) {
+                    self.tracker.refresh_inventory()?;
+                    pending.stage = CloseStage::Ready;
+                }
+                return Ok(());
+            }
+            CloseStage::Ready => {}
         }
         let deadline = pending.deadline;
         self.pending_close = None;
-        self.tracker.refresh_after_close(pid)?;
-        if self.stopping() || Instant::now() >= deadline || native::frontmost()? != Some(pid) {
+        if self.stopping()
+            || self.tracker.enumerating(pid)
+            || Instant::now() >= deadline
+            || !self.tracker.app_windows_closed(pid)
+        {
             return Ok(());
         }
         if let Some(target) = self

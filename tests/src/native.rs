@@ -507,6 +507,33 @@ fn close_confirmation_does_not_wait_for_an_unrelated_application() {
 }
 
 #[test]
+fn close_confirmation_waits_for_a_fresh_complete_list_not_an_older_pass() {
+    let mut tracker = Tracker::default();
+    let mut app = tracked_app();
+    let pid = app.info.pid;
+    app.windows_readable = true;
+    tracker.apps.insert(pid, app);
+    tracker.queue_refresh(pid);
+    let task = tracker.apps.get_mut(&pid).unwrap().task.as_mut().unwrap();
+    task.stage = AppStage::Enumerate;
+    task.cursor = WindowElements::Done(true);
+    tracker.queue_close_confirmation(pid);
+    let now = Instant::now();
+    assert_eq!(tracker.applications.pop_front(), Some(pid));
+    tracker.step_app(pid, now);
+    assert!(tracker.enumerating(pid));
+    let task = tracker.apps.get_mut(&pid).unwrap().task.as_mut().unwrap();
+    assert_eq!(task.reason, EnumerationReason::CloseConfirmation);
+    assert!(matches!(task.cursor, WindowElements::List));
+    task.stage = AppStage::Enumerate;
+    task.cursor = WindowElements::Done(false);
+    assert_eq!(tracker.applications.pop_front(), Some(pid));
+    tracker.step_app(pid, now);
+    assert!(!tracker.enumerating(pid));
+    assert!(!tracker.app_windows_closed(pid));
+}
+
+#[test]
 fn discovered_tokens_retry_without_rescanning_and_retire_on_failure_or_resume() {
     let mut tracker = Tracker::default();
     let app = tracked_app();

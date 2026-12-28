@@ -3,7 +3,6 @@ use super::{
     applications::apps,
     inventory::{Inventory, inventory},
     observers::{self, Change, Observer, observer},
-    windows,
 };
 use crate::{discovery, model::WindowKey};
 use anyhow::{Context, Result, ensure};
@@ -107,6 +106,7 @@ fn replace_window(existing: &mut Window, mut update: Window, change: Change) -> 
     }
 }
 
+#[cfg(test)]
 fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) -> bool {
     let mut visible = false;
     for update in updates {
@@ -223,6 +223,7 @@ enum EnumerationReason {
     Periodic,
     Notification,
     Recovery,
+    CloseConfirmation,
 }
 
 struct Adoption {
@@ -745,8 +746,21 @@ impl Tracker {
         }
     }
 
-    pub fn refresh_after_close(&mut self, pid: i32) -> Result<()> {
-        self.refresh(pid)?;
+    pub fn queue_close_confirmation(&mut self, pid: i32) {
+        // An enumeration already in progress may predate the close. queue_app
+        // schedules another pass in that case, even for a readable application.
+        self.queue_app(pid, EnumerationReason::CloseConfirmation);
+        if let Some(index) = self.applications.iter().position(|&id| id == pid) {
+            self.applications.remove(index);
+            self.applications.push_front(pid);
+        }
+    }
+
+    pub fn enumerating(&self, pid: i32) -> bool {
+        self.apps.get(&pid).is_some_and(|app| app.task.is_some())
+    }
+
+    pub fn refresh_inventory(&mut self) -> Result<()> {
         self.replace_inventory(inventory()?);
         Ok(())
     }
@@ -961,21 +975,6 @@ impl Tracker {
         }
     }
 
-    pub fn refresh(&mut self, pid: i32) -> Result<()> {
-        self.cancel_app_task(pid);
-        if let Some(app) = self.apps.get_mut(&pid) {
-            let readable = app.windows_readable;
-            let result = app.refresh();
-            self.revision += u64::from(readable != app.windows_readable);
-            self.revision += u64::from(result?);
-            let keys: Vec<_> = app.windows.iter().map(|window| window.key).collect();
-            for key in keys {
-                self.subscribe_new(key);
-            }
-        }
-        Ok(())
-    }
-
     pub fn focus(&self, key: WindowKey) -> Result<()> {
         self.window(key)?.focus()
     }
@@ -1022,17 +1021,13 @@ impl TrackedApp {
         }
     }
 
-    fn refresh(&mut self) -> Result<bool> {
-        let app = self.app.as_ref().context("AX application unavailable")?;
-        let result = windows(app, &self.info);
-        self.apply_enumeration(result)
-    }
-
+    #[cfg(test)]
     fn apply_enumeration(&mut self, result: Result<super::Enumeration>) -> Result<bool> {
         self.windows_readable = result.as_ref().is_ok_and(|list| list.complete);
         Ok(self.adopt(result?.items))
     }
 
+    #[cfg(test)]
     fn adopt(&mut self, windows: Vec<Window>) -> bool {
         merge_windows(&mut self.windows, windows)
     }
