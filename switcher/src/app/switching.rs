@@ -23,11 +23,11 @@ struct PendingStartup {
     deadline: Instant,
 }
 
-enum SessionRefresh {
+enum SessionRefresh<'a> {
     Inactive,
     RevisionUnchanged,
     EntriesUnchanged,
-    SnapshotChanged,
+    SnapshotChanged(&'a Session),
 }
 
 #[derive(Default)]
@@ -46,6 +46,28 @@ pub(super) struct Switching {
 }
 
 impl Switching {
+    fn refresh_session(
+        &mut self,
+        tracker: &native::Tracker,
+        history: &crate::model::History,
+    ) -> SessionRefresh<'_> {
+        let Phase::Active(session) = &mut self.phase else {
+            return SessionRefresh::Inactive;
+        };
+        let revision = tracker.revision();
+        if revision == self.overlay_revision {
+            return SessionRefresh::RevisionUnchanged;
+        }
+        let mut entries = App::collect_entries(tracker, session.mode, session.scope_pid);
+        history.order(&mut entries, None);
+        self.overlay_revision = revision;
+        if session.refresh(entries) {
+            SessionRefresh::SnapshotChanged(session)
+        } else {
+            SessionRefresh::EntriesUnchanged
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             phase: Phase::Idle,
@@ -292,8 +314,12 @@ impl App {
     }
 
     pub(super) fn entries(&self, mode: Mode, front: Option<i32>) -> Vec<Entry> {
+        Self::collect_entries(&self.tracker, mode, front)
+    }
+
+    fn collect_entries(tracker: &native::Tracker, mode: Mode, front: Option<i32>) -> Vec<Entry> {
         let mut entries = Vec::new();
-        for app in self.tracker.apps.values() {
+        for app in tracker.apps.values() {
             if mode == Mode::AppWindows && front != Some(app.info.pid) {
                 continue;
             }
@@ -319,7 +345,7 @@ impl App {
                     },
                     app_name: app.info.name.clone(),
                     minimized: false,
-                    closed: self.tracker.app_windows_closed(app.info.pid),
+                    closed: tracker.app_windows_closed(app.info.pid),
                     fullscreen: None,
                 });
             }
@@ -382,7 +408,7 @@ impl App {
                     }
                 }
                 // Only repainting is throttled; commit against the latest cached inventory.
-                self.refresh_session();
+                self.switching.refresh_session(&self.tracker, &self.history);
                 let session = self.switching.take_session();
                 self.ui.hide()?;
                 if let Some(session) = session
@@ -562,28 +588,6 @@ impl App {
         Ok(())
     }
 
-    fn refresh_session(&mut self) -> SessionRefresh {
-        let Some(session) = self.switching.session() else {
-            return SessionRefresh::Inactive;
-        };
-        let revision = self.tracker.revision();
-        if revision == self.switching.overlay_revision {
-            return SessionRefresh::RevisionUnchanged;
-        }
-        let mut entries = self.entries(session.mode, session.scope_pid);
-        self.history.order(&mut entries, None);
-        self.switching.overlay_revision = revision;
-        if self
-            .switching
-            .session_mut()
-            .is_some_and(|session| session.refresh(entries))
-        {
-            SessionRefresh::SnapshotChanged
-        } else {
-            SessionRefresh::EntriesUnchanged
-        }
-    }
-
     pub(super) fn refresh_overlay(&mut self, now: Instant) -> Result<()> {
         if now < self.switching.overlay_refresh {
             return Ok(());
@@ -599,13 +603,10 @@ impl App {
     }
 
     fn refresh_snapshot(&mut self, now: Instant) -> Result<()> {
-        match self.refresh_session() {
+        match self.switching.refresh_session(&self.tracker, &self.history) {
             SessionRefresh::Inactive | SessionRefresh::RevisionUnchanged => return Ok(()),
             SessionRefresh::EntriesUnchanged => {}
-            SessionRefresh::SnapshotChanged => {
-                let Some(session) = self.switching.session() else {
-                    return Ok(());
-                };
+            SessionRefresh::SnapshotChanged(session) => {
                 if let Err(error) = self.ui.update_snapshot(session) {
                     // Subsequent index-only selections require this exact snapshot.
                     return self
