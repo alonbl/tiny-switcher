@@ -16,23 +16,33 @@ fn entry(id: u32) -> Entry {
 }
 
 fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
+    make_fixture(false)
+}
+
+fn make_fixture(overlay: bool) -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
     let directory =
         tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
-    let executable = std::env::var_os("TINY_SWITCHER_TEST_UI_FIXTURE").unwrap();
+    let mut command = if overlay {
+        let mut command = Command::new(std::env::var_os("TINY_SWITCHER_TEST_OVERLAY").unwrap());
+        command.arg("--overlay-fixture");
+        command
+    } else {
+        let mut command = Command::new(std::env::var_os("TINY_SWITCHER_TEST_UI_FIXTURE").unwrap());
+        command.arg("fragmented").arg(directory.path());
+        command
+    };
     let (sender, events) = sync_channel(128);
     let ui = ui::Ui::spawn(
-        Command::new(executable)
-            .arg("fragmented")
-            .arg(directory.path()),
+        &mut command,
         sender.clone(),
-        Duration::from_secs(3),
+        Duration::from_secs(10),
         Duration::from_secs(2),
     )
     .unwrap();
-    let app = App {
+    let mut app = App {
         tracker: native::Tracker::default(),
         history: History::default(),
-        session: Session::new(Mode::AllWindows, vec![entry(10), entry(20)], false, true),
+        session: None,
         pending_actions: VecDeque::new(),
         ui,
         discovery: discovery::Discovery::start(sender.clone()),
@@ -45,7 +55,58 @@ fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
         overlay_refresh: Instant::now(),
         browser_icons: BrowserIcons::start(sender).unwrap(),
     };
+    if overlay {
+        app.tracker.fixture_windows();
+        let pid = std::process::id() as i32;
+        app.history.observe(pid, Some(10));
+        // Use observed focus rather than querying the user's foreground application.
+        app.history.expect_focus(
+            crate::model::WindowKey { pid, id: 10 },
+            SessionGeneration(1),
+            Instant::now(),
+        );
+    } else {
+        app.session = Session::new(Mode::AllWindows, vec![entry(10), entry(20)], false, true);
+    }
     (directory, events, app)
+}
+
+fn expect_layout(app: &mut App, events: &std::sync::mpsc::Receiver<Event>) {
+    let Event::Layout {
+        generation,
+        columns,
+    } = events.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("Swift did not prepare the new session")
+    };
+    assert!(app.ui.accepts(generation));
+    app.layout(generation, columns).unwrap();
+}
+
+fn expect_selection(app: &App, events: &std::sync::mpsc::Receiver<Event>, id: u32) {
+    let Event::Mouse(action) = events.recv_timeout(Duration::from_secs(5)).unwrap() else {
+        panic!("Missing rendered selection")
+    };
+    assert!(app.ui.accepts(action.generation));
+    assert_eq!(action.window_id, Some(id));
+}
+
+#[test]
+fn first_shortcut_prepares_and_reveals_the_previous_window_in_swift() {
+    for mode in [Mode::AllWindows, Mode::AppWindows] {
+        let (_directory, events, mut app) = make_fixture(true);
+        app.action(Action::Cycle(mode, false)).unwrap();
+        expect_layout(&mut app, &events);
+        app.ui
+            .reveal(
+                app.session.as_ref().unwrap(),
+                Instant::now() + Duration::from_secs(1),
+                true,
+            )
+            .unwrap();
+        expect_selection(&app, &events, 20);
+        app.action(Action::Cancel).unwrap();
+    }
 }
 
 #[test]

@@ -13,6 +13,38 @@ struct Main {
     signal(SIGPIPE, SIG_IGN)
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    if CommandLine.arguments.dropFirst().first == "--overlay-fixture" {
+      let fixture = SwitcherUI(capture: FixtureCapture())
+      app.delegate = fixture
+      DispatchQueue.global(qos: .userInitiated).async {
+        var reader = IPCReader(descriptor: STDIN_FILENO)
+        reader.deliver { result in
+          switch result {
+          case .success(.some(let message)):
+            fixture.receive(message)
+            switch message {
+            case .show, .select:
+              let overlay = fixture.overlay
+              guard overlay.cards.indices.contains(overlay.selectedIndex) else { exit(1) }
+              let entry = overlay.cards[overlay.selectedIndex].entry
+              fixture.output.send(
+                .mouse(
+                  MouseAction(
+                    command: .select, generation: overlay.sessionGeneration,
+                    pid: entry.pid, windowID: entry.windowID)))
+            default: break
+            }
+          case .success(.none): app.terminate(nil)
+          case .failure(let error):
+            log("Overlay fixture: \(error)")
+            exit(1)
+          }
+        }
+      }
+      app.run()
+      withExtendedLifetime(fixture) {}
+      return
+    }
     let ui = SwitcherUI(capture: Capture())
     app.delegate = ui
     Task { @MainActor in

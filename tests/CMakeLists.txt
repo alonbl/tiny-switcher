@@ -37,6 +37,7 @@ tiny_switcher_build_swift(
 		${capture_sources}
 )
 add_dependencies(swift-tests build-info)
+set_property(TARGET swift-tests PROPERTY TINY_SWITCHER_FIXTURE "${unit_binary}")
 add_dependencies(swift-capture-tests build-info)
 configure_file(capture-Info.plist.in capture-Info.plist @ONLY)
 tiny_switcher_bundle(
@@ -99,7 +100,7 @@ tiny_switcher_build_rust(
 	PACKAGE tiny-switcher-test-fixtures
 	BINARY tiny-switcher-ui-fixture
 )
-add_dependencies(rust-check rust-style-check app hotkey-guard-fixture ui-fixture)
+add_dependencies(rust-check rust-style-check app hotkey-guard-fixture ui-fixture swift-tests)
 add_custom_target(
 	check
 	DEPENDS

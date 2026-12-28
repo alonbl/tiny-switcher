@@ -54,7 +54,7 @@ impl App {
                 "tiny-switcher: selected PID {} window {:?}; current PID {front:?} window {focused:?}",
                 session.entries[session.selected].pid, session.entries[session.selected].window_id
             );
-            self.ui.select(session)?;
+            self.ui.show(session)?;
         } else {
             self.ui.error(match mode {
                 Mode::AllWindows => "No accessible windows or running applications",
