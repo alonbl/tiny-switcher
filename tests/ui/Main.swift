@@ -50,10 +50,10 @@ struct Main {
     Task { @MainActor in
       do {
         let data = Data(
-          #"{"command":"show","generation":1,"mode":"all_windows","selected":0,"entries":[{"pid":1,"window_id":12,"title":"日本語\nTabbed\twindow","app_name":"Test","minimized":false,"closed":false}]}"#
+          #"{"command":"show","generation":1,"shortcut_ns":123,"mode":"all_windows","selected":0,"entries":[{"pid":1,"window_id":12,"title":"日本語\nTabbed\twindow","app_name":"Test","minimized":false,"closed":false}]}"#
             .utf8)
         let message = try JSONDecoder().decode(Message.self, from: data)
-        guard case .show(.allWindows, 0, let entries, 1) = message,
+        guard case .show(.allWindows, 0, let entries, 1, 123) = message,
           entries.first?.title == "日本語\nTabbed\twindow"
         else {
           throw UiError("UTF-8/JSON round trip failed")
@@ -100,6 +100,7 @@ struct Main {
           where error.description == "Favicon is invalid or exceeds image limits"
         {}
         try await ui.testPreviewScheduling()
+        try await ui.testOverlayMetrics()
         try await ui.testPreviewScrolling()
         print(
           "Swift protocol, permission menu, thumbnail scheduling and 40-tile layout checks passed"

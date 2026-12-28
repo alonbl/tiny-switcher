@@ -39,9 +39,11 @@ final class SwitcherUI: NSObject, NSApplicationDelegate {
     case .prepare(let mode, let selected, let entries, let generation):
       menuBar.clearNotice()
       overlay.prepare(generation: generation, mode: mode, entries: entries, selected: selected)
-    case .show(let mode, let selected, let entries, let generation):
+    case .show(let mode, let selected, let entries, let generation, let shortcutNS):
       menuBar.clearNotice()
-      overlay.show(generation: generation, mode: mode, entries: entries, selected: selected)
+      overlay.show(
+        generation: generation, mode: mode, entries: entries, selected: selected,
+        shortcutNS: shortcutNS)
     case .hide:
       overlay.hide()
       menuBar.clearNotice()

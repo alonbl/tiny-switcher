@@ -1,5 +1,50 @@
 import AppKit
 
+@MainActor
+final class OverlayMetrics {
+  static let output: ((String) -> Void)? =
+    ProcessInfo.processInfo.environment["TINY_SWITCHER_PERF"] == "1" ? { log($0) } : nil
+
+  private let start: UInt64
+
+  init(shortcutNS: UInt64?) {
+    let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+    start = min(shortcutNS ?? now, now)
+  }
+  private var presentation: Int?
+  private var selectedPreview: Int?
+  private var captures = 0
+  private var failures = 0
+  private var captureDuration: TimeInterval = 0
+  private var peakImages = 0
+  var inventoryReloads = 0
+
+  private var elapsedMS: Int { Int((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1_000_000) }
+
+  func presented() {
+    if presentation == nil { presentation = elapsedMS }
+  }
+
+  func previewDisplayed(selected: Bool, visible: Set<WindowCard>) {
+    if selected, selectedPreview == nil { selectedPreview = elapsedMS }
+    peakImages = max(peakImages, visible.count { $0.preview.image != nil })
+  }
+
+  func captured(since: TimeInterval, failed: Bool) {
+    captures += 1
+    if failed { failures += 1 }
+    captureDuration += ProcessInfo.processInfo.systemUptime - since
+  }
+
+  var summary: String {
+    "performance presentation_ms=\(presentation.map(String.init) ?? "none")"
+      + " selected_preview_ms=\(selectedPreview.map(String.init) ?? "none")"
+      + " inventory_reloads=\(inventoryReloads) captures=\(captures)"
+      + " capture_total_ms=\(Int(captureDuration * 1000)) failures=\(failures)"
+      + " peak_images=\(peakImages)"
+  }
+}
+
 final class OverlayPanel: NSPanel {
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
@@ -34,14 +79,18 @@ final class OverlayController: NSObject {
   private let cardHeight: CGFloat = 180
   private var gridSize: NSSize = .zero
   private let panelFrame: @MainActor () -> NSRect
+  private let metricsOutput: ((String) -> Void)?
+  private(set) var metrics: OverlayMetrics?
   private var requestedFrame: NSRect = .zero
   private var reportedLayout: LayoutResponse?
   private var rendering = false
 
   init(
     capture: any WindowCapturing, output: ResponseOutput,
-    panelFrame: @escaping @MainActor () -> NSRect = OverlayController.screenFrame
+    panelFrame: @escaping @MainActor () -> NSRect = OverlayController.screenFrame,
+    metricsOutput: ((String) -> Void)? = OverlayMetrics.output
   ) {
+    self.metricsOutput = metricsOutput
     self.panelFrame = panelFrame
     self.output = output
     previews = PreviewScheduler(capture: capture)
@@ -277,12 +326,25 @@ final class OverlayController: NSObject {
     if layout != reportedLayout, output.send(.layout(layout)) { reportedLayout = layout }
   }
 
-  func show(generation: UInt64, mode: SwitcherMode, entries: [Entry], selected: Int) {
+  func show(
+    generation: UInt64, mode: SwitcherMode, entries: [Entry], selected: Int,
+    shortcutNS: UInt64? = nil
+  ) {
+    if metricsOutput != nil, !visible || generation != sessionGeneration || self.mode != mode {
+      finishMetrics()
+      metrics = OverlayMetrics(shortcutNS: shortcutNS)
+    }
     render(generation: generation, mode: mode, entries: entries, selected: selected)
     presentation = .visible
     reportLayout()
     panel.orderFrontRegardless()
+    metrics?.presented()
     previews.requestPreviews()
+  }
+
+  private func finishMetrics() {
+    if let metrics { metricsOutput?(metrics.summary) }
+    metrics = nil
   }
 
   func hide() {
@@ -295,6 +357,7 @@ final class OverlayController: NSObject {
       card.clearFavicon()
     }
     panel.orderOut(nil)
+    finishMetrics()
     panelMessage.isHidden = true
   }
 }

@@ -102,6 +102,7 @@ impl App {
         self.switching.session = Session::new(mode, entries, reverse, current_present);
         self.switching.overlay_revision = self.tracker.revision();
         if let Some(session) = &self.switching.session {
+            self.ui.record_shortcut(input.uptime_ns);
             #[cfg(debug_assertions)]
             eprintln!(
                 "tiny-switcher: selected PID {} window {:?}; current PID {front:?} window {focused:?}",

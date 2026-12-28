@@ -183,6 +183,7 @@ fn swift_helper_accepts_fragmented_unicode_and_exits_on_eof() -> Result<()> {
     }];
     let mut bytes = serde_json::to_vec(&Message::Show {
         generation: SessionGeneration::INITIAL,
+        shortcut_ns: Some(123),
         mode: Mode::AllWindows,
         selected: 0,
         entries: &entries,

@@ -61,6 +61,9 @@ final class PreviewScheduler {
       return
     }
     let selected = overlay.cards[overlay.selectedIndex]
+    if overlay.metrics != nil, current.contains(selected), selected.preview.image != nil {
+      overlay.metrics?.previewDisplayed(selected: true, visible: current)
+    }
     var fresh: [WindowCard] = []
     var refresh: [WindowCard] = []
     var next = TimeInterval.infinity
@@ -107,20 +110,26 @@ final class PreviewScheduler {
             scheduleRefresh(at: min(refreshDeadline ?? .infinity, attempt + refreshInterval))
           }
         }
-        card.lastAttempt = ProcessInfo.processInfo.systemUptime
+        let start = ProcessInfo.processInfo.systemUptime
+        card.lastAttempt = start
+        let metrics = self.overlay?.metrics
         if card.preview.image == nil && card.lastError == nil {
           card.status("Loading preview...")
         }
         do {
           let image = try await capture.image(
-            pid: card.entry.pid, id: id, fullscreen: card.entry.fullscreen)
+            pid: card.entry.pid, id: id, fullscreen: card.entry.fullscreen, metrics: metrics)
+          metrics?.captured(since: start, failed: false)
           guard generation == token, card.previewRevision == revision,
-            self.overlay?.isVisible(card) == true
+            let overlay = self.overlay, overlay.isVisible(card)
           else { continue }
           card.preview.image = NSImage(cgImage: image, size: .zero)
+          metrics?.previewDisplayed(
+            selected: overlay.cards[overlay.selectedIndex] === card, visible: visibleCards)
           card.lastError = nil
           card.status(nil)
         } catch {
+          metrics?.captured(since: start, failed: true)
           guard generation == token, card.previewRevision == revision,
             self.overlay?.isVisible(card) == true
           else { continue }

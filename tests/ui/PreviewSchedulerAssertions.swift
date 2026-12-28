@@ -1,6 +1,34 @@
 import AppKit
 
 extension SwitcherUI {
+  func testOverlayMetrics() async throws {
+    let fixture = FixtureCapture()
+    fixture.failIDs = [2]
+    var reports: [String] = []
+    let overlay = OverlayController(
+      capture: fixture, output: ResponseOutput { _ in }, metricsOutput: { reports.append($0) })
+    defer { overlay.hide() }
+    let entries = (1...3).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Private title", appName: "Private app",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    overlay.prepare(generation: 1, mode: .allWindows, entries: entries, selected: 1)
+    overlay.hide()
+    overlay.show(generation: 2, mode: .allWindows, entries: entries, selected: 1)
+    try await waitUntil { !overlay.previews.capturing }
+    guard overlay.metrics?.summary.contains("selected_preview_ms=none") == true else {
+      throw UiError("A failed selection was counted as a displayed preview")
+    }
+    overlay.select(0, generation: 2)
+    overlay.hide()
+    guard reports.count == 1, let report = reports.first,
+      !report.contains("none"), !report.contains("Private"),
+      report.contains("inventory_reloads=0 captures=3"),
+      report.contains("failures=1 peak_images=2")
+    else { throw UiError("Overlay metrics did not aggregate a visible session") }
+  }
+
   private func waitUntil(_ condition: () -> Bool) async throws {
     let deadline = ProcessInfo.processInfo.systemUptime + 3
     while !condition() {

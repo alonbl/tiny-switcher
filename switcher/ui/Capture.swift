@@ -9,7 +9,8 @@ protocol WindowCapturing: AnyObject {
   var allowed: Bool { get }
   func requestAccess() async throws
   func clear()
-  func image(pid: Int32, id: UInt32, fullscreen: Bool?) async throws -> CGImage
+  func image(pid: Int32, id: UInt32, fullscreen: Bool?, metrics: OverlayMetrics?) async throws
+    -> CGImage
 }
 
 // A shareable-content snapshot can serve a batch of distinct windows, but
@@ -61,11 +62,14 @@ final class Capture: WindowCapturing {
     inventory = CaptureInventory()
   }
 
-  private func window(for identity: Entry.Identity) async throws -> SCWindow {
+  private func window(for identity: Entry.Identity, metrics: OverlayMetrics?) async throws
+    -> SCWindow
+  {
     if let window = inventory.take(identity, now: ProcessInfo.processInfo.systemUptime) {
       return window
     }
     let token = generation
+    metrics?.inventoryReloads += 1
     let content = try await SCShareableContent.excludingDesktopWindows(
       true, onScreenWindowsOnly: false)
     guard generation == token else { throw CancellationError() }
@@ -83,11 +87,13 @@ final class Capture: WindowCapturing {
     return window
   }
 
-  func image(pid: Int32, id: UInt32, fullscreen: Bool?) async throws -> CGImage {
+  func image(pid: Int32, id: UInt32, fullscreen: Bool?, metrics: OverlayMetrics?) async throws
+    -> CGImage
+  {
     guard CGPreflightScreenCaptureAccess() else {
       throw UiError("Screen Recording permission is required for window previews.")
     }
-    let window = try await window(for: Entry.Identity(pid: pid, windowID: id))
+    let window = try await window(for: Entry.Identity(pid: pid, windowID: id), metrics: metrics)
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let dimensions = try CaptureDimensions(size: window.frame.size)
     // The newer screenshot API fails with -3811 for inactive full-screen Spaces.

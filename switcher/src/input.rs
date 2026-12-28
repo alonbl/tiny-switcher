@@ -86,10 +86,15 @@ pub enum Action {
     Confirm,
 }
 
+unsafe extern "C" {
+    fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Input {
     pub action: Action,
     pub sequence: InputSequence,
+    pub uptime_ns: u64,
 }
 
 impl Input {
@@ -97,6 +102,7 @@ impl Input {
         Ok(Self {
             action,
             sequence: next_sequence()?,
+            uptime_ns: unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) },
         })
     }
 
@@ -136,6 +142,7 @@ impl Keys {
             Input {
                 action,
                 sequence: self.latest_cycle,
+                uptime_ns: unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) },
             }
         } else {
             Input::new(action)?

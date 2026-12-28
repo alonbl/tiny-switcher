@@ -53,7 +53,9 @@ final class FixtureCapture: WindowCapturing {
     if accessRequestFails { throw UiError("Fixture Screen Recording denied") }
   }
   func clear() { clears += 1 }
-  func image(pid: Int32, id: UInt32, fullscreen: Bool?) async throws -> CGImage {
+  func image(pid: Int32, id: UInt32, fullscreen: Bool?, metrics: OverlayMetrics? = nil) async throws
+    -> CGImage
+  {
     requests.append(id)
     if pauseOnNextRequest {
       paused = true

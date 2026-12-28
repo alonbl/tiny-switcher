@@ -107,6 +107,8 @@ enum Message<'a> {
     },
     Show {
         generation: SessionGeneration,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shortcut_ns: Option<u64>,
         mode: Mode,
         selected: usize,
         entries: &'a [Entry],
@@ -337,6 +339,7 @@ pub struct Ui {
     cancelled: Arc<AtomicBool>,
     shutdown_timeout: Duration,
     presentation: Presentation,
+    shortcut_ns: Option<u64>,
     favicons: Arc<FaviconQueue>,
 }
 
@@ -382,6 +385,7 @@ impl Ui {
             cancelled: Arc::new(AtomicBool::new(false)),
             shutdown_timeout,
             presentation: Presentation::Idle(SessionGeneration::INITIAL),
+            shortcut_ns: None,
             favicons: Arc::new(FaviconQueue::default()),
         };
         let mut stdin = ui.child.stdin.take().context("UI stdin pipe missing")?;
@@ -502,6 +506,12 @@ impl Ui {
         Ok(())
     }
 
+    pub fn record_shortcut(&mut self, uptime_ns: u64) {
+        self.shortcut_ns = (std::env::var_os("TINY_SWITCHER_PERF").as_deref()
+            == Some("1".as_ref()))
+        .then_some(uptime_ns);
+    }
+
     pub fn begin_session(&mut self, session: &Session, now: Instant) -> Result<()> {
         let Presentation::Idle(last) = self.presentation else {
             anyhow::bail!("UI session already active");
@@ -536,6 +546,7 @@ impl Ui {
             },
             Presentation::Visible(generation) => Message::Show {
                 generation,
+                shortcut_ns: self.shortcut_ns,
                 mode: session.mode,
                 selected: session.selected,
                 entries: &session.entries,

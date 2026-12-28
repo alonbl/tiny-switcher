@@ -31,7 +31,9 @@ enum SwitcherMode: String, Decodable, Sendable {
 enum Message: Decodable, Sendable {
   case select(generation: UInt64, selected: Int)
   case prepare(mode: SwitcherMode, selected: Int, entries: [Entry], generation: UInt64)
-  case show(mode: SwitcherMode, selected: Int, entries: [Entry], generation: UInt64)
+  case show(
+    mode: SwitcherMode, selected: Int, entries: [Entry], generation: UInt64,
+    shortcutNS: UInt64? = nil)
   case hide
   case resetPreviews
   case permissions(inputMonitoringRequired: Bool)
@@ -50,6 +52,7 @@ enum Message: Decodable, Sendable {
   private enum CodingKeys: String, CodingKey {
     case command, mode, selected, entries, message, pages, icons, available
     case inputMonitoringRequired = "input_monitoring_required"
+    case shortcutNS = "shortcut_ns"
     case generation
   }
 
@@ -71,7 +74,8 @@ enum Message: Decodable, Sendable {
         mode: try values.decode(SwitcherMode.self, forKey: .mode),
         selected: try values.decode(Int.self, forKey: .selected),
         entries: try values.decode([Entry].self, forKey: .entries),
-        generation: try values.decode(UInt64.self, forKey: .generation))
+        generation: try values.decode(UInt64.self, forKey: .generation),
+        shortcutNS: try values.decodeIfPresent(UInt64.self, forKey: .shortcutNS))
     case .hide: self = .hide
     case .resetPreviews: self = .resetPreviews
     case .permissions:
@@ -97,7 +101,7 @@ enum Message: Decodable, Sendable {
     switch self {
     case .select(let generation, let selected):
       guard generation > 0, selected >= 0 else { throw UiError("Invalid selection") }
-    case .show(_, let selected, let entries, let generation),
+    case .show(_, let selected, let entries, let generation, _),
       .prepare(_, let selected, let entries, let generation):
       guard generation > 0,
         entries.indices.contains(selected) || (entries.isEmpty && selected == 0),
