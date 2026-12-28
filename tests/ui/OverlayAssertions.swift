@@ -33,7 +33,7 @@ extension SwitcherUI {
     }
     ui.sessionGeneration = 1
     ui.render(mode: .allWindows, entries: entries, selected: 0)
-    ui.visible = true
+    ui.presentation = .visible
     ui.rows.scrollToVisible(ui.cards[25].frame)
     let origin = ui.scroll.documentVisibleRect.origin
     guard origin.y > 0 else { throw UiError("Fixture did not scroll away from the first row") }

@@ -26,8 +26,12 @@ final class SwitcherUI: NSObject, NSApplicationDelegate {
   var pending: [WindowCard] = []
   var inFlight: WindowCard?
   var capturing = false
-  var visible = false
-  var prepared = false
+  enum Presentation {
+    case idle, prepared, visible
+  }
+  var presentation: Presentation = .idle
+  var visible: Bool { presentation == .visible }
+  var prepared: Bool { presentation != .idle }
   var cards: [WindowCard] = []
   var selectedIndex = 0
   var mode: SwitcherMode?

@@ -88,7 +88,7 @@ extension SwitcherUI {
       first.title.stringValue == "Test: Renamed", first.stateBadge.toolTip == "Minimized",
       fixture.clears == clears
     else { throw UiError("Metadata updates or insertion discarded retained cards and images") }
-    ui.visible = true
+    ui.presentation = .visible
     first.closeButton.performClick(nil)
     guard output.count == 1 else { throw UiError("Updated card lost its mouse action") }
     fixture.paused = true

@@ -165,22 +165,21 @@ extension SwitcherUI {
   func prepare(mode: SwitcherMode, entries: [Entry], selected: Int) {
     clearNotice()
     render(mode: mode, entries: entries, selected: selected)
-    prepared = true
+    if !visible { presentation = .prepared }
     let layout = LayoutResponse(generation: sessionGeneration, columns: columns)
     if layout != reportedLayout, send(.layout(layout)) { reportedLayout = layout }
   }
 
   func show(mode: SwitcherMode, entries: [Entry], selected: Int) {
     prepare(mode: mode, entries: entries, selected: selected)
-    visible = true
+    presentation = .visible
     panel.orderFrontRegardless()
     startPreviews()
   }
 
   func hide() {
     reportedLayout = nil
-    prepared = false
-    visible = false
+    presentation = .idle
     mode = nil
     generation &+= 1
     pending.removeAll()
