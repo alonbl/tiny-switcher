@@ -222,6 +222,7 @@ enum EnumerationReason {
     #[default]
     Periodic,
     Notification,
+    Recovery,
 }
 
 struct Adoption {
@@ -986,6 +987,12 @@ impl TrackedApp {
 }
 
 impl AppTask {
+    fn recover_inventory(&mut self) {
+        if self.reason == EnumerationReason::Periodic {
+            self.reason = EnumerationReason::Recovery;
+        }
+    }
+
     fn step(
         &mut self,
         tracked: &mut TrackedApp,
@@ -1014,7 +1021,12 @@ impl AppTask {
             AppStage::Observer => {
                 if tracked.observer.is_none() {
                     match observe(pid, self.retrying) {
-                        Ok(observer) => tracked.observer = Some(observer),
+                        Ok(observer) => {
+                            tracked.observer = Some(observer);
+                            if self.retrying {
+                                self.recover_inventory();
+                            }
+                        }
                         Err(error) => {
                             tracked.retry_at = Some(now + Duration::from_secs(2));
                             eprintln!("tiny-switcher: PID {pid}: {error:#}; will retry");
@@ -1025,8 +1037,12 @@ impl AppTask {
             }
             AppStage::Subscriptions => {
                 if let Some(observer) = &mut tracked.observer {
-                    if observer.retry(pid, tracked.app.as_ref().context("Missing AX application")?)
-                    {
+                    let (more, recovered) = observer
+                        .retry(pid, tracked.app.as_ref().context("Missing AX application")?);
+                    if recovered == observers::Recovery::Inventory {
+                        self.recover_inventory();
+                    }
+                    if more {
                         return Ok(Continue(None));
                     }
                     tracked.retry_at = None;

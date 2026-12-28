@@ -29,6 +29,14 @@ pub(super) enum Change {
     Document,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Recovery {
+    None,
+    Focus,
+    Inventory,
+    Window(Change),
+}
+
 #[derive(Default)]
 struct ChangedWindows {
     pending: HashMap<WindowKey, Change>,
@@ -129,20 +137,23 @@ impl Subscriptions {
         pid: i32,
         now: Instant,
         subscribe: impl FnOnce(&str) -> AXError,
-    ) -> (bool, Option<Change>) {
+    ) -> (bool, Recovery) {
         if self.pending.is_empty() || now < self.retry_at {
-            return (false, None);
+            return (false, Recovery::None);
         }
-        let mut resync = None;
+        let mut resync = Recovery::None;
         let (name, last_error) = &mut self.pending[self.cursor];
         let status = subscribe(name);
         if status == kAXErrorSuccess || status == kAXErrorNotificationAlreadyRegistered {
             if last_error.is_some() {
                 eprintln!("tiny-switcher: PID {pid} subscription recovered: {name}");
                 resync = match *name {
-                    "AXMainWindowChanged" | "AXWindowCreated" => None,
-                    "AXWindowMiniaturized" | "AXWindowDeminiaturized" => Some(Change::State),
-                    _ => Some(Change::Document),
+                    "AXFocusedWindowChanged" => Recovery::Focus,
+                    "AXMainWindowChanged" | "AXWindowCreated" => Recovery::Inventory,
+                    "AXWindowMiniaturized" | "AXWindowDeminiaturized" => {
+                        Recovery::Window(Change::State)
+                    }
+                    _ => Recovery::Window(Change::Document),
                 };
             }
             self.pending.remove(self.cursor);
@@ -191,18 +202,18 @@ impl Observer {
             .step(window.key.pid, now, |name| {
                 Self::subscribe(self.raw, &window.element, name, window_context(window.key))
             });
-        if let Some(change) = change {
+        if let Recovery::Window(change) = change {
             queue_changed(window.key, change);
         }
         more
     }
 
-    pub(super) fn retry(&mut self, pid: i32, app: &Element) -> bool {
+    pub(super) fn retry(&mut self, pid: i32, app: &Element) -> (bool, Recovery) {
         let (more, recovered) = self.subscriptions.step(pid, Instant::now(), |name| {
             Self::subscribe(self.raw, app, name, ptr::null_mut())
         });
-        self.resync |= recovered.is_some();
-        more
+        self.resync |= recovered == Recovery::Focus;
+        (more, recovered)
     }
 
     pub(super) fn recover_focus(&mut self, pid: i32, app: &Element) -> Option<Element> {

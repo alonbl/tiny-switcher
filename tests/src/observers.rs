@@ -10,7 +10,7 @@ impl Subscriptions {
         let mut recovered = false;
         loop {
             let (more, change) = self.step(pid, now, &mut subscribe);
-            recovered |= change.is_some();
+            recovered |= matches!(change, Recovery::Focus | Recovery::Window(_));
             if !more {
                 return recovered;
             }
@@ -40,7 +40,34 @@ fn subscriptions_can_yield_after_each_attempt_and_resume_at_the_next_name() {
             assert_eq!(name, "AXWindowMiniaturized");
             kAXErrorSuccess
         }),
-        (false, Some(Change::State))
+        (false, Recovery::Window(Change::State))
+    );
+}
+
+#[test]
+fn recovered_inventory_subscriptions_request_fresh_windows_not_focus() {
+    let now = Instant::now();
+    let mut subscriptions = Subscriptions::new(now);
+    subscriptions.retry(42, now, |name| {
+        if name == "AXFocusedWindowChanged" {
+            kAXErrorSuccess
+        } else {
+            kAXErrorCannotComplete
+        }
+    });
+    let due = now + Duration::from_secs(2);
+    for (expected, more) in [("AXMainWindowChanged", true), ("AXWindowCreated", false)] {
+        assert_eq!(
+            subscriptions.step(42, due, |name| {
+                assert_eq!(name, expected);
+                kAXErrorNotificationAlreadyRegistered
+            }),
+            (more, Recovery::Inventory)
+        );
+    }
+    assert_eq!(
+        subscriptions.step(42, due, |_| unreachable!()),
+        (false, Recovery::None)
     );
 }
 

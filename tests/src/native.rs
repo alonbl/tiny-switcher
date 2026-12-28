@@ -295,6 +295,29 @@ fn failed_application_keeps_unknown_placeholder_and_retries_even_if_observer_fai
 }
 
 #[test]
+fn inventory_recovery_enumerates_even_a_previously_readable_application() {
+    let mut app = tracked_app();
+    app.windows_readable = true;
+    let mut task = AppTask {
+        stage: AppStage::Focus,
+        ..Default::default()
+    };
+    task.recover_inventory();
+    assert!(
+        task.step(
+            &mut app,
+            Instant::now(),
+            |_| unreachable!(),
+            |_, _| unreachable!()
+        )
+        .unwrap()
+        .is_continue()
+    );
+    assert!(matches!(task.stage, AppStage::Enumerate));
+    assert!(task.repeat.is_none());
+}
+
+#[test]
 fn individual_refreshes_do_not_restart_the_periodic_sweep_clock() {
     let mut tracker = Tracker::default();
     let app = tracked_app();
