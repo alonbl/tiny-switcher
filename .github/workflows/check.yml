@@ -20,6 +20,8 @@ jobs:
           persist-credentials: false
       - name: Test release ordering
         run: ruby .github/scripts/check-release-test.rb
+      - name: Test signed build and artifact selection
+        run: ruby .github/scripts/select-artifact-test.rb
       - name: Validate GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
