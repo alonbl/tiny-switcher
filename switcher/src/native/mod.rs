@@ -1,5 +1,6 @@
 mod accessibility;
 mod activation;
+mod applications;
 mod observers;
 mod permissions;
 
@@ -9,15 +10,17 @@ use accessibility::{PageNode, find_page_url};
 use activation::activate_window;
 #[cfg(test)]
 use activation::make_key_window;
+use applications::{AppInfo, Id, apps, class, string, workspace};
+pub use applications::{frontmost, quit, reopen};
 pub use observers::WorkspaceObserver;
 use observers::{Observer, observer};
 pub use permissions::{Permission, Permissions};
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::{STOP, discovery, favicons::Browser, model::WindowKey};
 use accessibility_sys::*;
 use anyhow::{Context, Result, ensure};
 use core_foundation::base::TCFType;
@@ -30,15 +33,6 @@ use core_foundation_sys::base::{CFEqual, CFGetTypeID, CFRetain, CFTypeRef};
 use core_foundation_sys::data::CFDataRef;
 use core_foundation_sys::dictionary::{CFDictionaryGetTypeID, CFDictionaryGetValue};
 use core_foundation_sys::string::CFStringRef;
-use objc::runtime::{BOOL, Class, Object, YES};
-use objc::{msg_send, sel, sel_impl};
-
-use crate::{Event, STOP, discovery, emit, favicons::Browser, model::WindowKey};
-
-type Id = *mut Object;
-
-#[link(name = "AppKit", kind = "framework")]
-unsafe extern "C" {}
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -49,80 +43,6 @@ unsafe extern "C" {
     static kCGWindowNumber: CFStringRef;
     static kCGWindowOwnerPID: CFStringRef;
     static kCGWindowLayer: CFStringRef;
-}
-
-fn class(name: &str) -> Result<&'static Class> {
-    Class::get(name).with_context(|| format!("AppKit class {name} is unavailable"))
-}
-
-fn workspace() -> Result<Id> {
-    let class = class("NSWorkspace")?;
-    let workspace: Id = unsafe { msg_send![class, sharedWorkspace] };
-    ensure!(!workspace.is_null(), "NSWorkspace unavailable");
-    Ok(workspace)
-}
-
-fn string(value: Id) -> String {
-    if value.is_null() {
-        return String::new();
-    }
-    unsafe { CFString::wrap_under_get_rule(value.cast()) }.to_string()
-}
-
-#[derive(Clone)]
-pub struct AppInfo {
-    pub pid: i32,
-    pub name: String,
-    pub hidden: bool,
-    pub browser: Option<Browser>,
-}
-
-pub fn apps() -> Result<Vec<AppInfo>> {
-    let workspace = workspace()?;
-    unsafe {
-        let apps: Id = msg_send![workspace, runningApplications];
-        ensure!(
-            !apps.is_null(),
-            "NSWorkspace returned no applications array"
-        );
-        let count: usize = msg_send![apps, count];
-        let mut result = Vec::new();
-        for i in 0..count {
-            let app: Id = msg_send![apps, objectAtIndex: i];
-            let policy: isize = msg_send![app, activationPolicy];
-            if policy != 0 {
-                continue;
-            }
-            let pid: i32 = msg_send![app, processIdentifier];
-            let name: Id = msg_send![app, localizedName];
-            let hidden: BOOL = msg_send![app, isHidden];
-            let bundle_id: Id = msg_send![app, bundleIdentifier];
-            let name = string(name);
-            result.push(AppInfo {
-                pid,
-                name: if name.trim().is_empty() {
-                    format!("Application {pid}")
-                } else {
-                    name
-                },
-                hidden: hidden == YES,
-                browser: Browser::from_bundle_id(&string(bundle_id)),
-            });
-        }
-        Ok(result)
-    }
-}
-
-pub fn frontmost() -> Result<Option<i32>> {
-    let workspace = workspace()?;
-    unsafe {
-        let app: Id = msg_send![workspace, frontmostApplication];
-        if app.is_null() {
-            return Ok(None);
-        }
-        let pid: i32 = msg_send![app, processIdentifier];
-        Ok(Some(pid))
-    }
 }
 
 pub fn focused(pid: i32) -> Result<Option<u32>> {
@@ -404,63 +324,6 @@ fn reconcile_batch(
         };
         check(key);
     }
-}
-
-pub fn reopen(pid: i32, generation: u64) -> Result<()> {
-    let application_class = class("NSRunningApplication")?;
-    let workspace = workspace()?;
-    unsafe {
-        let app: Id = msg_send![application_class, runningApplicationWithProcessIdentifier: pid];
-        ensure!(!app.is_null(), "Application {pid} has exited");
-        let url: Id = msg_send![app, bundleURL];
-        ensure!(
-            !url.is_null(),
-            "Application {pid} has no bundle URL to reopen"
-        );
-        let configuration: Id = msg_send![class("NSWorkspaceOpenConfiguration")?, configuration];
-        ensure!(
-            !configuration.is_null(),
-            "Cannot create application launch configuration"
-        );
-        let completion = block2::RcBlock::new(move |app: *mut c_void, error: *mut c_void| {
-            let error = error.cast::<Object>();
-            let error = if !error.is_null() {
-                let description: Id = msg_send![error, localizedDescription];
-                Some(format!(
-                    "Cannot reopen application {pid}: {}",
-                    string(description)
-                ))
-            } else if app.is_null() {
-                Some(format!(
-                    "Reopening application {pid} returned no application"
-                ))
-            } else {
-                None
-            };
-            emit(Event::ReopenFinished(generation, error));
-        });
-        // Use the application API, not a generic file/URL open of the app bundle.
-        let _: () = msg_send![workspace,
-            openApplicationAtURL: url
-            configuration: configuration
-            completionHandler: &*completion
-        ];
-    }
-    Ok(())
-}
-
-pub fn quit(pid: i32) -> Result<()> {
-    let application_class = class("NSRunningApplication")?;
-    unsafe {
-        let app: Id = msg_send![application_class, runningApplicationWithProcessIdentifier: pid];
-        ensure!(!app.is_null(), "Application {pid} has exited");
-        let accepted: BOOL = msg_send![app, terminate];
-        ensure!(
-            accepted == YES,
-            "Application {pid} refused the quit request"
-        );
-    }
-    Ok(())
 }
 
 impl Window {
