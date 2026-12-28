@@ -19,7 +19,6 @@ fn late_enumeration_cannot_resume_an_expired_or_cancelled_handoff() {
         app.pending_close = Some(PendingClose {
             window,
             stage: CloseStage::Enumerating,
-            next_check: Instant::now(),
             deadline,
         });
         if cancel {

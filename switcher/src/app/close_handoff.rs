@@ -14,11 +14,10 @@ pub(super) struct PendingClose {
     window: native::Window,
     stage: CloseStage,
     deadline: Instant,
-    next_check: Instant,
 }
 
 enum CloseStage {
-    WaitingForClose,
+    WaitingForClose { next_check: Instant },
     Reconciling,
     Enumerating,
     Ready,
@@ -45,9 +44,10 @@ impl App {
             let now = Instant::now();
             self.pending_close = Some(PendingClose {
                 window: window.clone(),
-                stage: CloseStage::WaitingForClose,
+                stage: CloseStage::WaitingForClose {
+                    next_check: now + CLOSE_POLL,
+                },
                 deadline: now + CLOSE_CONFIRMATION_TIMEOUT,
-                next_check: now + CLOSE_POLL,
             });
         }
         Ok(())
@@ -66,7 +66,7 @@ impl App {
             self.pending_close = None;
             return Ok(());
         }
-        if now < pending.next_check {
+        if matches!(pending.stage, CloseStage::WaitingForClose { next_check } if now < next_check) {
             return Ok(());
         }
         let pid = pending.window.key.pid;
@@ -75,9 +75,10 @@ impl App {
             return Ok(());
         }
         match pending.stage {
-            CloseStage::WaitingForClose => {
-                pending.next_check = now + CLOSE_POLL;
-                if !pending.window.is_live()? {
+            CloseStage::WaitingForClose { ref mut next_check } => {
+                if pending.window.is_live()? {
+                    *next_check = now + CLOSE_POLL;
+                } else {
                     self.tracker.prioritize_close(pid);
                     pending.stage = CloseStage::Reconciling;
                 }
