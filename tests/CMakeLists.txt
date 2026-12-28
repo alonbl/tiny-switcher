@@ -84,7 +84,7 @@ tiny_switcher_build_rust(
 	PACKAGE tiny-switcher-test-fixtures
 	BINARY tiny-switcher-ui-fixture
 )
-add_dependencies(rust-check app hotkey-guard-fixture ui-fixture)
+add_dependencies(rust-check rust-style-check app hotkey-guard-fixture ui-fixture)
 add_custom_target(
 	check
 	DEPENDS

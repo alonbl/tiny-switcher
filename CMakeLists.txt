@@ -34,8 +34,20 @@ add_custom_target(
 )
 
 add_custom_target(
+	rust-style-check
+	COMMAND
+		${CARGO_ENV_COMMAND}
+			--
+		"${CARGO}"
+			fmt --all -- --check
+	WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+	VERBATIM
+)
+
+add_custom_target(
 	style-check
 	DEPENDS
+		rust-style-check
 		swift-style-check
 		test-style-check
 		tools-style-check

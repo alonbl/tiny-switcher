@@ -68,11 +68,6 @@ function(tiny_switcher_check_rust)
 			${CARGO_ENV_COMMAND}
 				--
 			"${CARGO}"
-				fmt --all -- --check
-		COMMAND
-			${CARGO_ENV_COMMAND}
-				--
-			"${CARGO}"
 				check
 				--locked
 				--workspace --all-targets

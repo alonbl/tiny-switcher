@@ -661,10 +661,12 @@ the production app and the separate capture-test bundle.
 
 ```bash
 cmake --build build --target style
+cmake --build build --target style-check
 cmake --build build --target capture-check
 ```
 
 `style` applies Rust and Swift formatting to runtime, tools and tests.
+`style-check` checks the same sources without writing changes.
 `capture-check` launches `build/tests/tiny-switcher-capture-tests.app` and checks
 pixels from **three project-owned windows**, including unselected
 tiles and active/inactive full-screen Spaces. It temporarily changes Spaces,
