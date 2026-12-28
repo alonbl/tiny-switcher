@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::{Direction, Entry, Mode};
 use std::process::Command;
 
 fn entry(id: u32) -> Entry {
