@@ -116,6 +116,9 @@ final class OverlayController: NSObject {
     NotificationCenter.default.addObserver(
       self, selector: #selector(viewportChanged(_:)), name: NSView.boundsDidChangeNotification,
       object: scroll.contentView)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(displayChanged(_:)),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
     content.addSubview(scroll)
     panelMessage.font = .systemFont(ofSize: 14, weight: .semibold)
     panelMessage.maximumNumberOfLines = 3
@@ -131,6 +134,29 @@ final class OverlayController: NSObject {
   @objc private func viewportChanged(_ notification: Notification) {
     // Layout can synchronously change the clip bounds before the grid is complete.
     if !rendering { previews.requestPreviews() }
+  }
+
+  @objc private func displayChanged(_ notification: Notification) {
+    guard prepared, !rendering else { return }
+    let frame = panelFrame()
+    guard frame != requestedFrame || gridSize != scroll.contentSize else { return }
+    let viewport = scroll.documentVisibleRect
+    let reveal =
+      cards.indices.contains(selectedIndex)
+      && viewport.intersects(cards[selectedIndex].frame)
+    let anchor = cards.first { viewport.intersects($0.frame) }
+    let offset = viewport.minY - (anchor?.frame.minY ?? 0)
+    rendering = true
+    layoutPanel(frame)
+    layoutGrid()
+    if reveal {
+      rows.scrollToVisible(cards[selectedIndex].frame)
+    } else if let anchor {
+      rows.scroll(NSPoint(x: 0, y: anchor.frame.minY + offset))
+    }
+    rendering = false
+    reportLayout()
+    if visible { previews.requestPreviews() }
   }
 
   func isVisible(_ card: WindowCard) -> Bool {
@@ -195,6 +221,7 @@ final class OverlayController: NSObject {
   }
 
   private func layoutPanel(_ frame: NSRect) {
+    requestedFrame = frame
     panel.setFrame(frame, display: false)
     let width = frame.width
     let height = frame.height
@@ -238,7 +265,6 @@ final class OverlayController: NSObject {
     let selectionWasVisible =
       previousSelection != nil
       && scroll.documentVisibleRect.intersects(cards[selectedIndex].frame)
-    requestedFrame = frame
     layoutPanel(frame)
     let revealSelection =
       newSession || previousSelection == nil
@@ -288,6 +314,17 @@ final class OverlayController: NSObject {
     cardsByIdentity = Dictionary(uniqueKeysWithValues: cards.map { ($0.entry.identity, $0) })
     self.mode = mode
     selectedIndex = selected
+    layoutGrid()
+    guard !entries.isEmpty else {
+      panelMessage.stringValue = "No remaining windows. Press Escape to close the switcher."
+      panelMessage.toolTip = panelMessage.stringValue
+      panelMessage.isHidden = false
+      return
+    }
+    if revealSelection { rows.scrollToVisible(cards[selected].frame) }
+  }
+
+  private func layoutGrid() {
     gridSize = scroll.contentSize
     let width = gridSize.width
     let columns = max(1, Int((width + gap) / 200))
@@ -302,16 +339,9 @@ final class OverlayController: NSObject {
         x: CGFloat(index % columns) * (cardWidth + gap),
         y: CGFloat(index / columns) * (cardHeight + gap),
         width: cardWidth, height: cardHeight)
-      card.select(index == selected)
+      card.select(index == selectedIndex)
       card.layoutSubtreeIfNeeded()
     }
-    guard !entries.isEmpty else {
-      panelMessage.stringValue = "No remaining windows. Press Escape to close the switcher."
-      panelMessage.toolTip = panelMessage.stringValue
-      panelMessage.isHidden = false
-      return
-    }
-    if revealSelection { rows.scrollToVisible(cards[selected].frame) }
   }
 
   func prepare(generation: UInt64, mode: SwitcherMode, entries: [Entry], selected: Int) {

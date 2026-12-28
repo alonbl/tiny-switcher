@@ -6,8 +6,10 @@ extension SwitcherUI {
       var frame = NSRect(x: 0, y: 0, width: 900, height: 450)
     }
     let display = Display()
+    var output: [Data] = []
     let overlay = OverlayController(
-      capture: FixtureCapture(), output: ResponseOutput { _ in }, panelFrame: { display.frame })
+      capture: FixtureCapture(), output: ResponseOutput { output.append($0) },
+      panelFrame: { display.frame })
     defer { overlay.hide() }
     let entries = (1...40).map {
       Entry(
@@ -15,15 +17,29 @@ extension SwitcherUI {
         minimized: false, closed: false, fullscreen: nil)
     }
     overlay.prepare(generation: 1, mode: .allWindows, entries: entries, selected: 32)
+    let cards = overlay.cards
+    func notify() {
+      NotificationCenter.default.post(
+        name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+    }
     display.frame.size.width = 500
-    overlay.prepare(generation: 1, mode: .allWindows, entries: entries, selected: 32)
-    guard overlay.scroll.documentVisibleRect.contains(overlay.cards[32].frame) else {
+    notify()
+    guard overlay.scroll.documentVisibleRect.contains(cards[32].frame), output.count == 2,
+      !overlay.panel.isVisible, !overlay.previews.capturing,
+      let layout = try JSONSerialization.jsonObject(with: output[1]) as? [String: Any],
+      layout["columns"] as? Int == 2, layout["generation"] as? Int == 1
+    else {
       throw UiError("Narrower grid lost the previously visible selection")
     }
-    overlay.rows.scrollToVisible(overlay.cards[0].frame)
+    overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 32)
+    overlay.rows.scrollToVisible(cards[8].frame)
     display.frame.size.width = 900
-    overlay.prepare(generation: 1, mode: .allWindows, entries: entries, selected: 32)
-    guard overlay.scroll.documentVisibleRect.contains(overlay.cards[0].frame) else {
+    notify()
+    notify()
+    guard overlay.scroll.documentVisibleRect.contains(cards[8].frame), output.count == 3,
+      overlay.cards.elementsEqual(cards, by: { $0 === $1 }),
+      Set(overlay.previews.pending) == Set(overlay.visibleCards)
+    else {
       throw UiError("Resize undid manual scrolling away from the selection")
     }
   }
