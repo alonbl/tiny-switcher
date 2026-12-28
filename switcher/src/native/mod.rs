@@ -386,7 +386,7 @@ impl Window {
         match result {
             Ok(Some(url)) => {
                 if self.document_url.as_ref() != Some(&url) {
-                    self.page_id = Some(PageId(next_revision()));
+                    self.page_id = Some(PageId::new(next_revision()).expect("Zero page revision"));
                 }
                 self.document_url = Some(url);
                 self.document_retry_at = None;

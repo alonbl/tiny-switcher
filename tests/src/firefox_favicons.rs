@@ -258,19 +258,19 @@ fn mixed_browser_batches_distinguish_firefox_read_errors_from_misses() {
     let (root, db) = fixture();
     safari_fixture(root.path(), &[7, 8, 9]);
     let request = Request {
-        generation: SessionGeneration(1),
+        generation: SessionGeneration::INITIAL,
         windows: vec![
             WindowRequest {
                 key: WindowKey { pid: 1, id: 10 },
                 browser: Browser::Safari,
-                page_id: Some(PageId(1)),
+                page_id: PageId::new(1),
                 url: Some("https://example.test/page".into()),
                 url_pending: false,
             },
             WindowRequest {
                 key: WindowKey { pid: 2, id: 20 },
                 browser: Browser::Firefox,
-                page_id: Some(PageId(1)),
+                page_id: PageId::new(1),
                 url: Some("https://example.test/page".into()),
                 url_pending: false,
             },
@@ -293,7 +293,7 @@ fn mixed_browser_batches_distinguish_firefox_read_errors_from_misses() {
     assert_eq!(result.icons[0].data.as_deref(), Some("BwgJ"));
     assert_eq!(result.icons[1].data.as_deref(), Some("AQID"));
     let mut pending = request.clone();
-    pending.generation = SessionGeneration(2);
+    pending.generation = SessionGeneration::fixture(2);
     pending.windows[1].url_pending = true;
     let retained = load(pending, root.path(), &mut cache, &stop, &mut diagnostics).unwrap();
     assert_eq!(retained.icons[1].data, result.icons[1].data);
@@ -348,7 +348,7 @@ fn mixed_browser_image_batches_share_one_memory_budget() {
     )
     .unwrap();
     let request = Request {
-        generation: SessionGeneration(1),
+        generation: SessionGeneration::INITIAL,
         windows: (1..=65)
             .map(|id| WindowRequest {
                 key: WindowKey { pid: 1, id },
@@ -357,7 +357,7 @@ fn mixed_browser_image_batches_share_one_memory_budget() {
                 } else {
                     Browser::Safari
                 },
-                page_id: Some(PageId(1)),
+                page_id: PageId::new(1),
                 url: Some("https://example.test/page".into()),
                 url_pending: false,
             })

@@ -63,7 +63,7 @@ fn make_fixture(overlay: bool) -> (tempfile::TempDir, std::sync::mpsc::Receiver<
         // Use observed focus rather than querying the user's foreground application.
         app.history.expect_focus(
             crate::model::WindowKey { pid, id: 10 },
-            SessionGeneration(1),
+            SessionGeneration::INITIAL,
             Instant::now(),
         );
     } else {
@@ -277,27 +277,33 @@ fn favicon_image_retries_coalesce_and_reject_hidden_or_retired_sessions() {
     let now = Instant::now();
     let due = Some(now + Duration::from_millis(500));
     assert_eq!(
-        app.browser_icons.retry(&app.ui, generation, PageId(1), now),
+        app.browser_icons
+            .retry(&app.ui, generation, PageId::new(1).unwrap(), now),
         due
     );
     assert_eq!(
         app.browser_icons.retry(
             &app.ui,
             generation,
-            PageId(1),
+            PageId::new(1).unwrap(),
             now + Duration::from_millis(100)
         ),
         due
     );
     assert!(
         app.browser_icons
-            .retry(&app.ui, generation.next().unwrap(), PageId(1), now)
+            .retry(
+                &app.ui,
+                generation.next().unwrap(),
+                PageId::new(1).unwrap(),
+                now
+            )
             .is_none()
     );
     app.ui.hide().unwrap();
     assert!(
         app.browser_icons
-            .retry(&app.ui, generation, PageId(1), now)
+            .retry(&app.ui, generation, PageId::new(1).unwrap(), now)
             .is_none()
     );
 }

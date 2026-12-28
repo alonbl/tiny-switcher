@@ -256,7 +256,7 @@ enum Response {
     },
     Retryfavicons {
         generation: SessionGeneration,
-        page_id: std::num::NonZeroU64,
+        page_id: PageId,
     },
 }
 
@@ -267,8 +267,7 @@ impl Response {
                 generation,
                 page_id,
             } => {
-                ensure!(generation.0 > 0, "Invalid favicon retry generation");
-                return Ok(Event::RetryFavicons(generation, PageId(page_id.get())));
+                return Ok(Event::RetryFavicons(generation, page_id));
             }
             Self::Select {
                 generation,
@@ -296,10 +295,7 @@ impl Response {
                 generation,
                 columns,
             } => {
-                ensure!(
-                    generation.0 > 0 && columns.get() <= 256,
-                    "Invalid switcher layout"
-                );
+                ensure!(columns.get() <= 256, "Invalid switcher layout");
                 return Ok(Event::Layout {
                     generation,
                     columns,
@@ -307,7 +303,7 @@ impl Response {
             }
         };
         ensure!(
-            action.generation.0 > 0 && action.pid > 0 && action.window_id != Some(0),
+            action.pid > 0 && action.window_id != Some(0),
             "Invalid switcher mouse target"
         );
         Ok(Event::Mouse(action))
@@ -374,7 +370,7 @@ impl Ui {
             reader: None,
             cancelled: Arc::new(AtomicBool::new(false)),
             shutdown_timeout,
-            presentation: Presentation::Idle(SessionGeneration(0)),
+            presentation: Presentation::Idle(SessionGeneration::INITIAL),
             favicons: Arc::new(FaviconQueue::default()),
         };
         let mut stdin = ui.child.stdin.take().context("UI stdin pipe missing")?;

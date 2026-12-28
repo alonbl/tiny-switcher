@@ -1,21 +1,34 @@
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct SessionGeneration(pub u64);
+pub struct SessionGeneration(NonZeroU64);
 
 impl SessionGeneration {
+    pub const INITIAL: Self = Self(NonZeroU64::MIN);
+
     pub fn next(self) -> Option<Self> {
         self.0.checked_add(1).map(Self)
     }
+
+    #[cfg(test)]
+    pub fn fixture(value: u64) -> Self {
+        Self(NonZeroU64::new(value).unwrap())
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-pub struct PageId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
+pub struct PageId(NonZeroU64);
+
+impl PageId {
+    pub fn new(value: u64) -> Option<Self> {
+        NonZeroU64::new(value).map(Self)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentRevision(pub u64);
