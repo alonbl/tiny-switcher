@@ -75,15 +75,28 @@ add_custom_target(
 	VERBATIM
 )
 tiny_switcher_build_rust(
-	TARGET hotkey-guard-fixture
+	TARGET process-fixtures
 	PACKAGE tiny-switcher-test-fixtures
-	BINARY tiny-switcher-guard-fixture
+	BINARIES
+		tiny-switcher-guard-fixture
+		tiny-switcher-ui-fixture
+)
+add_custom_target(
+	hotkey-guard-fixture
+	DEPENDS
+		process-fixtures
+)
+add_custom_target(
+	ui-fixture
+	DEPENDS
+		process-fixtures
 )
 tiny_switcher_check_rust(TARGET rust-check)
 tiny_switcher_build_rust(
 	TARGET compatibility-fixture
 	PACKAGE tiny-switcher-test-fixtures
-	BINARY tiny-switcher-compatibility-fixture
+	BINARIES
+		tiny-switcher-compatibility-fixture
 )
 add_custom_target(
 	compatibility-check
@@ -94,11 +107,6 @@ add_custom_target(
 		app
 		compatibility-fixture
 	VERBATIM
-)
-tiny_switcher_build_rust(
-	TARGET ui-fixture
-	PACKAGE tiny-switcher-test-fixtures
-	BINARY tiny-switcher-ui-fixture
 )
 add_dependencies(rust-check rust-style-check app hotkey-guard-fixture ui-fixture swift-tests)
 add_custom_target(

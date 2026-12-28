@@ -25,12 +25,18 @@ function(tiny_switcher_build_rust)
 		PARSE_ARGV 0
 		ARG
 		""
-		"TARGET;PACKAGE;BINARY"
-		""
+		"TARGET;PACKAGE"
+		"BINARIES"
 	)
-	if(NOT ARG_TARGET OR NOT ARG_PACKAGE OR NOT ARG_BINARY OR ARG_UNPARSED_ARGUMENTS)
-		message(FATAL_ERROR "tiny_switcher_build_rust requires TARGET, PACKAGE and BINARY")
+	if(NOT ARG_TARGET OR NOT ARG_PACKAGE OR NOT ARG_BINARIES OR ARG_UNPARSED_ARGUMENTS)
+		message(FATAL_ERROR "tiny_switcher_build_rust requires TARGET, PACKAGE and BINARIES")
 	endif()
+	set(binary_options)
+	set(outputs)
+	foreach(binary IN LISTS ARG_BINARIES)
+		list(APPEND binary_options --bin "${binary}")
+		list(APPEND outputs "${CARGO_BINARY_DIRECTORY}/${binary}")
+	endforeach()
 	add_custom_target(
 		${ARG_TARGET}
 		COMMAND
@@ -40,11 +46,11 @@ function(tiny_switcher_build_rust)
 				build
 				--locked
 				--package "${ARG_PACKAGE}"
-				--bin "${ARG_BINARY}"
+				${binary_options}
 				--profile "${CARGO_PROFILE}"
 				--target-dir "${CARGO_TARGET_DIRECTORY}"
 		BYPRODUCTS
-			"${CARGO_BINARY_DIRECTORY}/${ARG_BINARY}"
+			${outputs}
 		WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 		VERBATIM
 		USES_TERMINAL

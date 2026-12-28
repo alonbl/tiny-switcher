@@ -787,6 +787,22 @@ checks: `check`, `package-check` (extract and verify the ZIP) and
 Each target can also run independently. This does not run `capture-check`,
 install the app or request permissions.
 
+Cargo takes a build-directory lock per invocation. `runtime-binaries` builds
+the core and guard together; `process-fixtures` builds the guard and UI fixtures
+together. Their individual CMake targets still exist and build the corresponding
+pair. The build utility and compatibility fixture remain independent.
+To measure contention, start with a fresh `build/bench` directory. Compare
+`real` time and Cargo build-directory waits for clean and unchanged Debug checks:
+
+```bash
+cmake -S . -B build/bench -DSIGNING_IDENTITY=-
+for phase in clean unchanged; do
+  /usr/bin/time -p cmake --build build/bench --parallel 8 --target check \
+    > "build/bench/$phase.log" 2>&1 || break
+  grep -E 'lock on build directory|^real ' "build/bench/$phase.log"
+done
+```
+
 ```bash
 cmake --build build --target style
 cmake --build build --target style-check

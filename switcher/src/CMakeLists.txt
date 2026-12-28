@@ -1,10 +1,17 @@
 tiny_switcher_build_rust(
-	TARGET tiny-switcher-bin
+	TARGET runtime-binaries
 	PACKAGE tiny-switcher
-	BINARY tiny-switcher
+	BINARIES
+		tiny-switcher
+		tiny-switcher-hotkey-guard
 )
-tiny_switcher_build_rust(
-	TARGET tiny-switcher-hotkey-guard-bin
-	PACKAGE tiny-switcher
-	BINARY tiny-switcher-hotkey-guard
+add_custom_target(
+	tiny-switcher-bin
+	DEPENDS
+		runtime-binaries
+)
+add_custom_target(
+	tiny-switcher-hotkey-guard-bin
+	DEPENDS
+		runtime-binaries
 )

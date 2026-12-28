@@ -1,7 +1,8 @@
 tiny_switcher_build_rust(
 	TARGET tiny-switcher-tools-bin
 	PACKAGE tiny-switcher-tools
-	BINARY tiny-switcher-tools
+	BINARIES
+		tiny-switcher-tools
 )
 add_custom_target(
 	create-signing-p12
