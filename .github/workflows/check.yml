@@ -12,7 +12,11 @@ concurrency:
 
 jobs:
   check:
-    name: macOS PR checks
+    name: macOS PR checks (${{ matrix.profile }})
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [Debug, Release]
     runs-on: xcode-27
     timeout-minutes: 45
     defaults:
@@ -40,7 +44,9 @@ jobs:
           cmake --version
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
 
-      - name: Build and check Release
+      - name: Build and check ${{ matrix.profile }}
+        env:
+          PROFILE: ${{ matrix.profile }}
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSIGNING_IDENTITY=-
+          cmake -S . -B build "-DCMAKE_BUILD_TYPE=${PROFILE}" -DSIGNING_IDENTITY=-
           cmake --build build --target check

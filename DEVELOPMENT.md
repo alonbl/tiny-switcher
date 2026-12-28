@@ -494,7 +494,8 @@ destinations outside the build directory.
 
 ## CI signing and artifacts
 
-`.github/workflows/check.yml` runs the CMake `check` target for pull requests,
+`.github/workflows/check.yml` runs the CMake `check` target for pull requests
+in separate Debug and Release jobs,
 using the same macOS/Xcode toolchain as the signed build and ad-hoc signing.
 It has read-only repository permissions, does not use the signing environment
 or its credentials, and does not publish artifacts. New commits cancel an
