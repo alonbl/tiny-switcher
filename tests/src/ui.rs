@@ -171,7 +171,7 @@ fn swift_helper_accepts_fragmented_unicode_and_exits_on_eof() -> Result<()> {
     for byte in bytes {
         enqueue(ui, vec![byte])?;
     }
-    ui.send(Message::Hide)?;
+    enqueue(ui, encode(Message::Hide)?)?;
     ui.shutdown()?;
     ensure!(
         ui.child
