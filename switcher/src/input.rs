@@ -54,6 +54,26 @@ pub fn next_sequence() -> Result<u64> {
 const CMD: u64 = 1 << 20;
 const SHIFT: u64 = 1 << 17;
 const OTHER_MODIFIERS: u64 = (1 << 18) | (1 << 19);
+const LEFT_DOWN: u32 = 1;
+const RIGHT_DOWN: u32 = 3;
+const KEY_DOWN: u32 = 10;
+const KEY_UP: u32 = 11;
+const FLAGS_CHANGED: u32 = 12;
+const KEY_CODE: u32 = 9;
+const TAP_TIMEOUT: u32 = 0xffff_fffe;
+const TAP_DISABLED: u32 = 0xffff_ffff;
+
+pub mod key {
+    pub const W: i64 = 13;
+    pub const RETURN: i64 = 36;
+    pub const TAB: i64 = 48;
+    pub const GRAVE: i64 = 50;
+    pub const ESCAPE: i64 = 53;
+    pub const LEFT: i64 = 123;
+    pub const RIGHT: i64 = 124;
+    pub const DOWN: i64 = 125;
+    pub const UP: i64 = 126;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -153,16 +173,16 @@ impl Keys {
     }
 
     fn handle(&mut self, kind: u32, key: i64, flags: u64) -> (bool, Option<Action>) {
-        if kind == 11 {
+        if kind == KEY_UP {
             self.forwarded.remove(&key);
             self.cycling.remove(&key);
             return (self.swallowed.remove(&key), None);
         }
-        if kind == 12 && flags & CMD == 0 && self.active {
+        if kind == FLAGS_CHANGED && flags & CMD == 0 && self.active {
             self.active = false;
             return (false, Some(Action::Commit));
         }
-        if kind != 10 {
+        if kind != KEY_DOWN {
             return (false, None);
         }
         if !self.suppresses_input()
@@ -170,25 +190,26 @@ impl Keys {
         {
             return (true, None);
         }
-        if key == 53 && self.suppresses_input() {
+        if key == key::ESCAPE && self.suppresses_input() {
             self.active = false;
             self.swallow(key);
             return (true, Some(Action::Cancel));
         }
-        if key == 36 && self.suppresses_input() {
+        if key == key::RETURN && self.suppresses_input() {
             self.active = false;
             self.swallow(key);
             return (true, Some(Action::Confirm));
         }
         if !self.suppresses_input()
-            && key == 13
+            && key == key::W
             && flags & CMD != 0
             && flags & (SHIFT | OTHER_MODIFIERS) == 0
         {
             self.forwarded.insert(key);
             return (false, Some(Action::CloseRequested));
         }
-        if flags & CMD != 0 && flags & OTHER_MODIFIERS == 0 && (key == 48 || key == 50) {
+        if flags & CMD != 0 && flags & OTHER_MODIFIERS == 0 && matches!(key, key::TAB | key::GRAVE)
+        {
             self.active = true;
             self.awaiting_open = true;
             self.cycling.insert(key);
@@ -196,7 +217,7 @@ impl Keys {
             return (
                 true,
                 Some(Action::Cycle(
-                    if key == 48 {
+                    if key == key::TAB {
                         Mode::AllWindows
                     } else {
                         Mode::AppWindows
@@ -208,10 +229,10 @@ impl Keys {
         if self.suppresses_input() {
             self.swallow(key);
             let direction = match key {
-                123 => Some(Direction::Left),
-                124 => Some(Direction::Right),
-                125 => Some(Direction::Down),
-                126 => Some(Direction::Up),
+                key::LEFT => Some(Direction::Left),
+                key::RIGHT => Some(Direction::Right),
+                key::DOWN => Some(Direction::Down),
+                key::UP => Some(Direction::Up),
                 _ => None,
             };
             return (true, direction.map(Action::Navigate));
@@ -260,7 +281,7 @@ extern "C" fn callback(
 ) -> CGEventRef {
     // The box outlives the tap and is accessed only on its dedicated run-loop thread.
     let state = unsafe { &mut *info.cast::<TapState>() };
-    if kind == 0xffff_fffe || kind == 0xffff_ffff {
+    if matches!(kind, TAP_TIMEOUT | TAP_DISABLED) {
         const HID_SYSTEM_STATE: i32 = 1;
         state.keys.recover(|key| {
             u16::try_from(key)
@@ -278,7 +299,7 @@ extern "C" fn callback(
     if event.is_null() {
         return event;
     }
-    if kind == 1 || kind == 3 {
+    if matches!(kind, LEFT_DOWN | RIGHT_DOWN) {
         if state.sender.try_send(Event::UserInteraction).is_err() {
             eprintln!("tiny-switcher: cannot queue user interaction; stopping");
             STOP.store(true, Ordering::Relaxed);
@@ -293,12 +314,12 @@ extern "C" fn callback(
         .keys
         .set_overlay_open(OVERLAY_OPEN.load(Ordering::Relaxed));
     state.keys.cancel_through(cancelled_through());
-    let key = unsafe { CGEventGetIntegerValueField(event, 9) };
-    let repeating = kind == 10 && state.keys.cycling.contains(&key);
+    let key = unsafe { CGEventGetIntegerValueField(event, KEY_CODE) };
+    let repeating = kind == KEY_DOWN && state.keys.cycling.contains(&key);
     let (absorb, action) = state
         .keys
         .handle(kind, key, unsafe { CGEventGetFlags(event) });
-    if kind == 10
+    if kind == KEY_DOWN
         && !absorb
         && action.is_none()
         && state.sender.try_send(Event::UserInteraction).is_err()
@@ -329,7 +350,11 @@ pub fn start(sender: SyncSender<Event>) -> Result<Option<JoinHandle<()>>> {
             0,
             0,
             0,
-            (1 << 1) | (1 << 3) | (1 << 10) | (1 << 11) | (1 << 12),
+            (1 << LEFT_DOWN)
+                | (1 << RIGHT_DOWN)
+                | (1 << KEY_DOWN)
+                | (1 << KEY_UP)
+                | (1 << FLAGS_CHANGED),
             callback,
             (&mut *state as *mut TapState).cast(),
         );

@@ -9,7 +9,7 @@ use objc::{class, msg_send, sel, sel_impl};
 
 use crate::{
     Event, STOP,
-    input::{Action, Input},
+    input::{Action, Input, key},
     model::{Direction, Mode},
 };
 use std::sync::atomic::Ordering;
@@ -20,6 +20,24 @@ const CMD: u64 = 1 << 20;
 const CARBON_CMD: u32 = 1 << 8;
 const CARBON_SHIFT: u32 = 1 << 9;
 const NOT_HANDLED: i32 = -9874;
+const PRESSED: u32 = 5;
+const RELEASED: u32 = 6;
+const SWITCHES: [(i64, Mode, bool); 4] = [
+    (key::TAB, Mode::AllWindows, false),
+    (key::TAB, Mode::AllWindows, true),
+    (key::GRAVE, Mode::AppWindows, false),
+    (key::GRAVE, Mode::AppWindows, true),
+];
+const FIRST_CONTROL: u32 = 10;
+const MODIFIERS: [u32; 4] = [0, CARBON_CMD, CARBON_SHIFT, CARBON_CMD | CARBON_SHIFT];
+const CONTROLS: [(i64, Action); 6] = [
+    (key::ESCAPE, Action::Cancel),
+    (key::RETURN, Action::Confirm),
+    (key::LEFT, Action::Navigate(Direction::Left)),
+    (key::RIGHT, Action::Navigate(Direction::Right)),
+    (key::DOWN, Action::Navigate(Direction::Down)),
+    (key::UP, Action::Navigate(Direction::Up)),
+];
 
 #[repr(C)]
 #[derive(Default)]
@@ -77,17 +95,13 @@ pub fn command_down() -> bool {
 }
 
 fn action(id: u32) -> Option<Action> {
-    match id {
-        1 | 2 => Some(Action::Cycle(Mode::AllWindows, id == 2)),
-        3 | 4 => Some(Action::Cycle(Mode::AppWindows, id == 4)),
-        10..=13 => Some(Action::Cancel),
-        14..=17 => Some(Action::Confirm),
-        18..=21 => Some(Action::Navigate(Direction::Left)),
-        22..=25 => Some(Action::Navigate(Direction::Right)),
-        26..=29 => Some(Action::Navigate(Direction::Down)),
-        30..=33 => Some(Action::Navigate(Direction::Up)),
-        _ => None,
+    if id < FIRST_CONTROL {
+        let &(_, mode, reverse) = SWITCHES.get(id.checked_sub(1)? as usize)?;
+        return Some(Action::Cycle(mode, reverse));
     }
+    CONTROLS
+        .get((id - FIRST_CONTROL) as usize / MODIFIERS.len())
+        .map(|&(_, action)| action)
 }
 
 #[derive(Default)]
@@ -229,7 +243,7 @@ extern "C" fn handler(_: Handle, event: Handle, data: Handle) -> i32 {
     }
     // Carbon dispatch and this boxed state are confined to the AppKit main thread.
     let state = unsafe { &mut *data.cast::<State>() };
-    if unsafe { GetEventKind(event) } == 5 {
+    if unsafe { GetEventKind(event) } == PRESSED {
         state.press(id.id, Instant::now());
         // A quick press/release may both precede main-thread delivery.
         state.poll();
@@ -273,11 +287,11 @@ impl Hotkeys {
         let types = [
             EventType {
                 class: u32::from_be_bytes(*b"keyb"),
-                kind: 5,
+                kind: PRESSED,
             },
             EventType {
                 class: u32::from_be_bytes(*b"keyb"),
-                kind: 6,
+                kind: RELEASED,
             },
         ];
         let status = unsafe {
@@ -295,13 +309,11 @@ impl Hotkeys {
             status == 0,
             "Cannot install Carbon hotkey handler: OSStatus {status}"
         );
-        for (id, key, modifiers) in [
-            (1, 48, CARBON_CMD),
-            (2, 48, CARBON_CMD | CARBON_SHIFT),
-            (3, 50, CARBON_CMD),
-            (4, 50, CARBON_CMD | CARBON_SHIFT),
-        ] {
-            result.switching.push(register(id, key, modifiers)?);
+        for (index, (key, _, reverse)) in SWITCHES.into_iter().enumerate() {
+            let modifiers = CARBON_CMD | if reverse { CARBON_SHIFT } else { 0 };
+            result
+                .switching
+                .push(register(index as u32 + 1, key.try_into()?, modifiers)?);
         }
         Ok(result)
     }
@@ -315,20 +327,11 @@ impl Hotkeys {
         state.poll();
         let controls_needed = overlay_open || state.hold.active;
         if controls_needed && self.controls.is_empty() {
-            for (base, key) in [
-                (10, 53),
-                (14, 36),
-                (18, 123),
-                (22, 124),
-                (26, 125),
-                (30, 126),
-            ] {
-                for (index, modifiers) in [0, CARBON_CMD, CARBON_SHIFT, CARBON_CMD | CARBON_SHIFT]
-                    .into_iter()
-                    .enumerate()
-                {
+            for (control, (key, _)) in CONTROLS.into_iter().enumerate() {
+                let base = FIRST_CONTROL + (control * MODIFIERS.len()) as u32;
+                for (index, modifiers) in MODIFIERS.into_iter().enumerate() {
                     self.controls
-                        .push(register(base + index as u32, key, modifiers)?);
+                        .push(register(base + index as u32, key.try_into()?, modifiers)?);
                 }
             }
         } else if !controls_needed {
