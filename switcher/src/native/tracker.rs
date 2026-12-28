@@ -209,12 +209,19 @@ enum AppStage {
 struct AppTask {
     stage: AppStage,
     part_of_sweep: bool,
-    refresh: bool,
-    repeat: bool,
+    reason: EnumerationReason,
+    repeat: Option<EnumerationReason>,
     retrying: bool,
     cursor: WindowElements,
     seen: HashSet<WindowKey>,
     failed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum EnumerationReason {
+    #[default]
+    Periodic,
+    Notification,
 }
 
 struct Adoption {
@@ -334,7 +341,7 @@ impl Tracker {
                 .entry(info.pid)
                 .or_insert_with(|| TrackedApp::new(info.clone()));
             tracked.info = info;
-            self.queue_app(pid, false);
+            self.queue_app(pid, EnumerationReason::Periodic);
         }
         self.closed_windows.retain(|key| {
             self.inventory.live.contains(key)
@@ -399,25 +406,26 @@ impl Tracker {
     }
 
     pub fn queue_refresh(&mut self, pid: i32) {
-        self.queue_app(pid, true);
+        self.queue_app(pid, EnumerationReason::Notification);
     }
 
-    fn queue_app(&mut self, pid: i32, refresh: bool) {
+    fn queue_app(&mut self, pid: i32, reason: EnumerationReason) {
         let Some(app) = self.apps.get_mut(&pid) else {
             return;
         };
         if let Some(task) = &mut app.task {
-            task.part_of_sweep |= !refresh;
-            if matches!(task.stage, AppStage::Enumerate) {
-                task.repeat |= refresh;
+            if reason == EnumerationReason::Periodic {
+                task.part_of_sweep = true;
+            } else if matches!(task.stage, AppStage::Enumerate) {
+                task.repeat = Some(reason);
             } else {
-                task.refresh |= refresh;
+                task.reason = reason;
             }
             return;
         }
         app.task = Some(AppTask {
-            part_of_sweep: !refresh,
-            refresh,
+            part_of_sweep: reason == EnumerationReason::Periodic,
+            reason,
             ..AppTask::default()
         });
         self.applications.push_back(pid);
@@ -450,8 +458,8 @@ impl Tracker {
             }
         }
         self.revision += u64::from(closed != self.app_windows_closed(pid));
-        if task.repeat {
-            self.queue_refresh(pid);
+        if let Some(reason) = task.repeat {
+            self.queue_app(pid, reason);
         }
     }
 
@@ -990,7 +998,7 @@ impl AppTask {
         match self.stage {
             AppStage::Start => {
                 if tracked.retry_at.is_some_and(|due| now < due) {
-                    if !self.refresh || tracked.app.is_none() {
+                    if self.reason == EnumerationReason::Periodic || tracked.app.is_none() {
                         return Ok(Break(()));
                     }
                     self.stage = AppStage::Enumerate;
@@ -1035,7 +1043,7 @@ impl AppTask {
                     self.stage = AppStage::FocusId(window);
                     return Ok(Continue(None));
                 }
-                if !self.refresh && tracked.windows_readable {
+                if self.reason == EnumerationReason::Periodic && tracked.windows_readable {
                     return Ok(Break(()));
                 }
                 self.stage = AppStage::Enumerate;

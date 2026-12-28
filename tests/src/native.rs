@@ -302,7 +302,7 @@ fn individual_refreshes_do_not_restart_the_periodic_sweep_clock() {
     tracker.apps.insert(pid, app);
     tracker.queue_refresh(pid);
     assert!(!tracker.is_reconciling());
-    tracker.queue_app(pid, false);
+    tracker.queue_app(pid, EnumerationReason::Periodic);
     tracker.queue_refresh(pid);
     assert!(tracker.is_reconciling());
     tracker.remove_app(pid);
@@ -317,7 +317,7 @@ fn queued_refresh_coalesces_and_yields_between_apps_and_resume_drops_partial_rea
         app.info.pid = pid;
         app.app = Some(Element::application(std::process::id() as i32).unwrap());
         tracker.apps.insert(pid, app);
-        tracker.queue_app(pid, false);
+        tracker.queue_app(pid, EnumerationReason::Periodic);
         tracker.queue_refresh(pid);
         tracker.queue_refresh(pid);
     }
@@ -330,7 +330,7 @@ fn queued_refresh_coalesces_and_yields_between_apps_and_resume_drops_partial_rea
         tracker.step_app(pid, now);
         let task = tracker.apps[&pid].task.as_ref().unwrap();
         assert!(matches!(task.stage, AppStage::Observer));
-        assert!(task.refresh);
+        assert_eq!(task.reason, EnumerationReason::Notification);
     }
     assert_eq!(tracker.applications.len(), 2);
     tracker.reading = Some((
