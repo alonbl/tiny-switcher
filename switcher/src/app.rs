@@ -278,6 +278,7 @@ pub fn run() -> Result<()> {
                     return Ok(());
                 }
                 let mut refresh = HashSet::new();
+                let mut synchronized = false;
                 let mut resume_workspace = false;
                 let Some(batch) = running_batch(receiver.try_iter()) else {
                     STOP.store(true, Ordering::Relaxed);
@@ -322,7 +323,9 @@ pub fn run() -> Result<()> {
                                 #[cfg(debug_assertions)]
                                 eprintln!("tiny-switcher: observed focus PID {pid} window {id:?}");
                             }
-                            refresh.insert(pid);
+                            if !app.tracker.queue_focused(pid, id) {
+                                refresh.insert(pid);
+                            }
                         }
                         Event::Activated {
                             pid,
@@ -348,7 +351,9 @@ pub fn run() -> Result<()> {
                                     "tiny-switcher: observed activation PID {pid} window {id:?}"
                                 );
                             }
-                            refresh.insert(pid);
+                            if !app.tracker.queue_focused(pid, id) {
+                                refresh.insert(pid);
+                            }
                         }
                         Event::WorkspaceSuspended => {
                             app.browser_icons.invalidate();
@@ -365,8 +370,9 @@ pub fn run() -> Result<()> {
                             refresh.insert(pid);
                         }
                         Event::ApplicationsChanged => {
-                            if !resume_workspace {
+                            if !resume_workspace && !synchronized {
                                 app.synchronize()?;
+                                synchronized = true;
                             }
                         }
                         Event::Terminated(pid) => {

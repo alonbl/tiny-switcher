@@ -56,6 +56,10 @@ fn mark_changed(context: *mut c_void) {
         pid: (context.addr() >> 32) as i32,
         id: context.addr() as u32,
     };
+    queue_changed(key);
+}
+
+pub(super) fn queue_changed(key: WindowKey) {
     CHANGED.with_borrow_mut(|changes| {
         if changes.pending.contains(&key) {
             return;

@@ -150,6 +150,21 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    pub fn queue_focused(&self, pid: i32, id: Option<u32>) -> bool {
+        let Some(id) = id else { return false };
+        let key = WindowKey { pid, id };
+        if self
+            .apps
+            .get(&pid)
+            .and_then(|app| app.windows.by_key(key))
+            .is_none()
+        {
+            return false;
+        }
+        observers::queue_changed(key);
+        true
+    }
+
     pub fn queue_browser_documents(&mut self, scope: Option<i32>) {
         let now = Instant::now();
         for app in self

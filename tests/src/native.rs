@@ -345,6 +345,22 @@ fn refreshed_or_reused_browser_windows_reject_stale_url_results() {
 }
 
 #[test]
+fn known_focus_coalesces_but_new_windows_require_enumeration() {
+    let mut tracker = Tracker::default();
+    let mut app = tracked_app();
+    let window = cached_window(1, "Focused");
+    let key = window.key;
+    app.adopt(vec![window]);
+    tracker.apps.insert(key.pid, app);
+    assert!(!tracker.queue_focused(key.pid, None));
+    assert!(!tracker.queue_focused(key.pid, Some(2)));
+    assert!(tracker.queue_focused(key.pid, Some(1)));
+    assert!(tracker.queue_focused(key.pid, Some(1)));
+    assert_eq!(observers::next_changed(), Some(key));
+    assert_eq!(observers::next_changed(), None);
+}
+
+#[test]
 fn history_excludes_closed_surfaces_still_in_inventory() {
     let mut tracker = Tracker::default();
     let key = WindowKey { pid: 1, id: 2 };
