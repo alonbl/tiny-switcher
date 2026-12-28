@@ -234,7 +234,7 @@ fn diagnostics_report_transitions_and_prune_retired_windows() {
 }
 
 #[test]
-fn safari_retries_read_errors_but_not_cache_misses() {
+fn safari_distinguishes_access_errors_misses_and_transient_reads() {
     let root =
         tempfile::tempdir_in(std::env::var_os("TINY_SWITCHER_TEST_DIRECTORY").unwrap()).unwrap();
     let mut firefox = firefox::Cache::new(root.path().to_owned());
@@ -261,20 +261,29 @@ fn safari_retries_read_errors_but_not_cache_misses() {
         .unwrap()
     };
     let unavailable = read();
-    assert!(unavailable.retry.contains(&request.windows[0].key));
+    assert_eq!(
+        unavailable.retry[&request.windows[0].key],
+        RetryReason::Access
+    );
     let db = Connection::open(root.path().join("favicons.db")).unwrap();
     let incompatible = read();
-    assert!(incompatible.retry.contains(&request.windows[0].key));
+    assert_eq!(
+        incompatible.retry[&request.windows[0].key],
+        RetryReason::Read
+    );
     assert!(incompatible.icons[0].status.contains("unavailable"));
     db.execute_batch("CREATE TABLE page_url (url TEXT, uuid TEXT);")
         .unwrap();
     let missing = read();
-    assert!(missing.retry.is_empty());
+    assert_eq!(missing.retry[&request.windows[0].key], RetryReason::Missing);
     assert!(missing.icons[0].status.contains("No cached favicon"));
     db.execute_batch("INSERT INTO page_url VALUES ('https://example.test/page', 'abc');")
         .unwrap();
     let missing_file = read();
-    assert!(missing_file.retry.contains(&request.windows[0].key));
+    assert_eq!(
+        missing_file.retry[&request.windows[0].key],
+        RetryReason::Read
+    );
     assert!(
         missing_file.icons[0]
             .status
@@ -292,7 +301,7 @@ fn safari_retries_read_errors_but_not_cache_misses() {
     let encoded = serde_json::to_value(&recovered.icons[0]).unwrap();
     assert_eq!(encoded["data"], "AQID");
     assert!(encoded.get("path").is_none());
-    assert!(read().retry.contains(&request.windows[0].key));
+    assert!(read().retry.contains_key(&request.windows[0].key));
     std::fs::write(&path, [4, 5, 6]).unwrap();
     assert_eq!(read().icons[0].data.as_deref(), Some("BAUG"));
     for result in [incompatible, missing, missing_file, recovered] {

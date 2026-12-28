@@ -141,7 +141,10 @@ fn overflowing_batches_serve_the_tail_before_retries_even_when_metadata_changes(
     let loaded = favicons::Batch {
         request: first,
         icons,
-        retry: HashSet::from([windows[0].key, windows[1].key]),
+        retry: HashMap::from([
+            (windows[0].key, favicons::RetryReason::Read),
+            (windows[1].key, favicons::RetryReason::Read),
+        ]),
     };
     assert_eq!(batches.accept(loaded, now).len(), 63);
     assert!(!batches.retries.contains_key(&windows[1].key));

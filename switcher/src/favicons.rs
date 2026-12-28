@@ -142,7 +142,14 @@ pub enum Loaded {
 pub struct Batch {
     pub request: Request,
     pub icons: Vec<Icon>,
-    pub retry: HashSet<WindowKey>,
+    pub retry: HashMap<WindowKey, RetryReason>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryReason {
+    Read,
+    Missing,
+    Access,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -262,7 +269,7 @@ fn safari_database(
     root: &Path,
     cancelled: &Arc<AtomicBool>,
     diagnostics: &mut Diagnostics,
-) -> Option<Connection> {
+) -> Result<Connection> {
     let database = (|| -> Result<Connection> {
         let db =
             Connection::open_with_flags(root.join("favicons.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -280,7 +287,7 @@ fn safari_database(
     if diagnostics.changed(None, &cache_status) {
         eprintln!("tiny-switcher: Safari favicons: {cache_status}");
     }
-    database.ok()
+    database
 }
 
 fn load(
@@ -297,8 +304,7 @@ fn load(
         .windows
         .iter()
         .any(|window| window.browser == Browser::Safari && window.cache_url().is_some())
-        .then(|| safari_database(root, cancelled, diagnostics))
-        .flatten();
+        .then(|| safari_database(root, cancelled, diagnostics));
     let firefox_ready = if request
         .windows
         .iter()
@@ -313,7 +319,7 @@ fn load(
     }
     diagnostics.retain_windows(&request);
     let mut icons = Vec::with_capacity(request.windows.len());
-    let mut retry = HashSet::new();
+    let mut retry = HashMap::new();
     let mut image_bytes = 0;
     for window in &request.windows {
         let WindowRequest {
@@ -329,7 +335,7 @@ fn load(
         let found = match (window.cache_url(), browser) {
             (None, _) => Ok(None),
             (Some(url), Browser::Safari) => match database.as_ref() {
-                Some(db) => query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, root, url))
+                Some(Ok(db)) => query(db, cancelled, QUERY_TIMEOUT, |db| lookup(db, root, url))
                     .and_then(|icon| {
                         icon.map(|icon| {
                             Ok(IconData {
@@ -376,12 +382,28 @@ fn load(
                         format!("{name} page favicon")
                     },
                 ),
-                Ok(None) => (
-                    None,
-                    format!("No cached favicon for this {name} page or site"),
-                ),
+                Ok(None) => {
+                    if window.cache_url().is_some() {
+                        retry.insert(*key, RetryReason::Missing);
+                    }
+                    (
+                        None,
+                        format!("No cached favicon for this {name} page or site"),
+                    )
+                }
                 Err(error) => {
-                    retry.insert(*key);
+                    let unavailable = *browser == Browser::Safari
+                        && matches!(&database,
+                        Some(Err(error)) if matches!(error.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()),
+                            Some(rusqlite::ErrorCode::CannotOpen | rusqlite::ErrorCode::PermissionDenied)));
+                    retry.insert(
+                        *key,
+                        if unavailable {
+                            RetryReason::Access
+                        } else {
+                            RetryReason::Read
+                        },
+                    );
                     (None, format!("{name} favicon unavailable: {error:#}"))
                 }
             }
@@ -431,7 +453,7 @@ impl Worker {
         let mut diagnostics = Diagnostics::default();
         Self::start_with_load(events, firefox, move |job, firefox, cancelled| match job {
             Job::Access => Some(Loaded::Access(
-                safari_database(&root, cancelled, &mut diagnostics).is_some(),
+                safari_database(&root, cancelled, &mut diagnostics).is_ok(),
             )),
             Job::Icons(request) => {
                 load(request, &root, firefox, cancelled, &mut diagnostics).map(Loaded::Icons)

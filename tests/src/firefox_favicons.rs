@@ -251,7 +251,8 @@ fn safari_fixture(root: &Path, data: &[u8]) {
 }
 
 #[test]
-fn mixed_browser_batches_retry_only_firefox_read_errors_not_misses() {
+fn mixed_browser_batches_distinguish_firefox_read_errors_from_misses() {
+    use super::super::RetryReason;
     use super::super::{Browser, Diagnostics, Request, WindowRequest, load};
     use crate::model::WindowKey;
     let (root, db) = fixture();
@@ -306,7 +307,7 @@ fn mixed_browser_batches_retry_only_firefox_read_errors_not_misses() {
         &mut diagnostics,
     )
     .unwrap();
-    assert!(missing.retry.is_empty());
+    assert_eq!(missing.retry[&request.windows[1].key], RetryReason::Missing);
     assert!(missing.icons[1].data.is_none());
     assert_eq!(missing.icons[0].data.as_deref(), Some("BwgJ"));
     let registry = root.path().join("profiles.ini");
@@ -322,7 +323,7 @@ fn mixed_browser_batches_retry_only_firefox_read_errors_not_misses() {
     .unwrap();
     assert_eq!(
         unavailable.retry,
-        std::collections::HashSet::from([request.windows[1].key])
+        std::collections::HashMap::from([(request.windows[1].key, RetryReason::Read)])
     );
     fs::write(registry, profiles).unwrap();
     db.execute(
@@ -374,7 +375,7 @@ fn mixed_browser_image_batches_share_one_memory_budget() {
     assert!(result.icons[..64].iter().all(|icon| icon.data.is_some()));
     assert!(result.icons[64].data.is_none());
     assert!(result.icons[64].status.contains("image memory limit"));
-    assert!(result.retry.contains(&WindowKey { pid: 1, id: 65 }));
+    assert!(result.retry.contains_key(&WindowKey { pid: 1, id: 65 }));
 }
 
 #[test]

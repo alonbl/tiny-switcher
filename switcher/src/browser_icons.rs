@@ -165,8 +165,12 @@ impl Batches {
             if self.latest.get(&request.key) != Some(&request) {
                 continue;
             }
-            if loaded.retry.contains(&request.key) {
-                let at = self.retries.entry(request.key).or_default().schedule(now);
+            if let Some(reason) = loaded.retry.get(&request.key) {
+                let at = self
+                    .retries
+                    .entry(request.key)
+                    .or_default()
+                    .schedule_lookup(now, *reason);
                 self.next_retry = Some(self.next_retry.map_or(at, |next| next.min(at)));
             } else {
                 self.retries.remove(&request.key);
@@ -201,8 +205,20 @@ struct Retry {
 
 impl Retry {
     fn schedule(&mut self, now: Instant) -> Instant {
+        self.schedule_lookup(now, favicons::RetryReason::Read)
+    }
+
+    fn schedule_lookup(&mut self, now: Instant, reason: favicons::RetryReason) -> Instant {
         *self.at.get_or_insert_with(|| {
-            self.delay = (self.delay * 2).clamp(Duration::from_millis(500), Duration::from_secs(8));
+            self.delay = match reason {
+                favicons::RetryReason::Read => {
+                    (self.delay * 2).clamp(Duration::from_millis(500), Duration::from_secs(8))
+                }
+                favicons::RetryReason::Missing => {
+                    (self.delay * 2).clamp(Duration::from_secs(2), Duration::from_secs(30))
+                }
+                favicons::RetryReason::Access => Duration::from_secs(60),
+            };
             now + self.delay
         })
     }
