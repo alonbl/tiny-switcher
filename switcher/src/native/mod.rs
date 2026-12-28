@@ -31,7 +31,7 @@ use anyhow::{Context, Result, ensure};
 use core_foundation::base::TCFType;
 use core_foundation::string::CFString;
 use core_foundation_sys::array::{CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex};
-use core_foundation_sys::base::{CFGetTypeID, CFRetain};
+use core_foundation_sys::base::{CFEqual, CFGetTypeID, CFRetain};
 use core_foundation_sys::data::CFDataRef;
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -92,6 +92,17 @@ enum WindowRead {
 }
 
 impl WindowRead {
+    fn is_reading(&self, other: &Element) -> bool {
+        let element = match self {
+            Self::Role(element)
+            | Self::Identity(element)
+            | Self::Title(element, _)
+            | Self::Minimized(element, ..) => element,
+            Self::Fullscreen(window) => &window.element,
+        };
+        unsafe { CFEqual(element.raw().cast(), other.raw().cast()) != 0 }
+    }
+
     // One potentially blocking AX operation per step. Only publish complete reads.
     fn step(self, info: &AppInfo) -> Result<std::ops::ControlFlow<Window, Self>> {
         use std::ops::ControlFlow::{Break, Continue};

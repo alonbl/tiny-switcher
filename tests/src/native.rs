@@ -125,15 +125,61 @@ fn one_operation_slices_share_time_between_sweep_fresh_retry_and_discovery() {
             matches!(tracker.next_work(now), Some(Work::Sweep(key, Check::Live)) if key.id == id)
         );
         assert!(
-            matches!(tracker.next_work(now), Some(Work::Metadata(key, Change::State)) if key == fresh)
+            matches!(tracker.next_work(now), Some(Work::Metadata(key, Change::State, ReadLane::Notification)) if key == fresh)
         );
         observers::queue_changed(fresh, Change::State);
         assert!(
-            matches!(tracker.next_work(now), Some(Work::Metadata(key, Change::Document)) if key == retry)
+            matches!(tracker.next_work(now), Some(Work::Metadata(key, Change::Document, ReadLane::Retry)) if key == retry)
         );
         assert!(matches!(tracker.next_work(now), Some(Work::Adopt(key)) if key == remote));
     }
     observers::reset_changes();
+}
+
+#[test]
+fn suspended_reads_rotate_with_sweeps_and_applications_and_retire_with_their_pid() {
+    let mut tracker = Tracker::default();
+    tracker.fixture_initializing();
+    let now = Instant::now();
+    let pid = std::process::id() as i32;
+    let key = WindowKey { pid, id: 1 };
+    for (lane, source) in [
+        (
+            ReadLane::Notification,
+            Source::Metadata(key, Change::Document),
+        ),
+        (
+            ReadLane::Retry,
+            Source::Metadata(WindowKey { id: 2, ..key }, Change::State),
+        ),
+        (
+            ReadLane::Discovery,
+            Source::Discovery(WindowKey { id: 3, ..key }),
+        ),
+    ] {
+        tracker.reads[lane as usize] =
+            Some((source, WindowRead::Fullscreen(cached_window(1, "Paused"))));
+    }
+    for _ in 0..2 {
+        tracker.reconciliation.push_back((key, Check::Live));
+        assert!(matches!(tracker.next_work(now), Some(Work::Sweep(..))));
+        assert!(matches!(
+            tracker.next_work(now),
+            Some(Work::Resume(ReadLane::Notification))
+        ));
+        assert!(matches!(
+            tracker.next_work(now),
+            Some(Work::Resume(ReadLane::Retry))
+        ));
+        assert!(matches!(
+            tracker.next_work(now),
+            Some(Work::Resume(ReadLane::Discovery))
+        ));
+        assert!(matches!(tracker.next_work(now), Some(Work::Application(_))));
+        tracker.requeue_app(pid);
+    }
+    tracker.remove_app(pid);
+    assert!(tracker.next_work(now).is_none());
 }
 
 #[test]
@@ -394,13 +440,22 @@ fn queued_refresh_coalesces_and_yields_between_apps_and_resume_drops_partial_rea
         assert_eq!(task.reason, EnumerationReason::Notification);
     }
     assert_eq!(tracker.applications.len(), 2);
-    tracker.reading = Some((
-        Source::Enumeration(1),
-        WindowRead::Fullscreen(cached_window(10, "Stale")),
+    tracker
+        .apps
+        .get_mut(&1)
+        .unwrap()
+        .task
+        .as_mut()
+        .unwrap()
+        .reading = Some(WindowRead::Fullscreen(cached_window(10, "Stale")));
+    let key = WindowKey { pid: 1, id: 2 };
+    tracker.reads[ReadLane::Discovery as usize] = Some((
+        Source::Discovery(key),
+        WindowRead::Fullscreen(cached_window(2, "Stale")),
     ));
     tracker.resume();
     assert!(!tracker.is_reconciling());
-    assert!(tracker.reading.is_none());
+    assert!(tracker.reads.iter().all(Option::is_none));
     assert!(tracker.apps.values().all(|app| app.task.is_none()));
 }
 
@@ -719,7 +774,7 @@ fn failed_title_update_retries_without_another_notification() {
     assert!(tracker.next_work(now + Duration::from_secs(1)).is_none());
     assert_eq!(tracker.apps[&key.pid].windows[0].title, "Before");
     let due = now + Duration::from_secs(2);
-    let Some(Work::Metadata(key, change)) = tracker.next_work(due) else {
+    let Some(Work::Metadata(key, change, ReadLane::Retry)) = tracker.next_work(due) else {
         panic!("missing retry")
     };
     tracker.refresh_changed_window(key, change, due, Ok(Some(cached_window(1, "After"))));

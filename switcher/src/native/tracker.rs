@@ -155,22 +155,28 @@ enum Check {
 
 enum Work {
     Sweep(WindowKey, Check),
-    Metadata(WindowKey, Change),
+    Metadata(WindowKey, Change, ReadLane),
     Adopt(WindowKey),
     Application(i32),
+    Resume(ReadLane),
+}
+
+#[derive(Clone, Copy)]
+enum ReadLane {
+    Notification,
+    Retry,
+    Discovery,
 }
 
 enum Source {
     Metadata(WindowKey, Change),
     Discovery(WindowKey),
-    Enumeration(i32),
 }
 
 impl Source {
     fn pid(&self) -> i32 {
         match self {
             Self::Metadata(key, _) | Self::Discovery(key) => key.pid,
-            Self::Enumeration(pid) => *pid,
         }
     }
 }
@@ -205,6 +211,7 @@ struct AppTask {
     repeat: Option<EnumerationReason>,
     retrying: bool,
     cursor: WindowElements,
+    reading: Option<WindowRead>,
     seen: HashSet<WindowKey>,
     failed: bool,
 }
@@ -236,7 +243,7 @@ pub struct Tracker {
     // One delayed rescan per unresolved surface; None means its retries also failed.
     rescans: HashMap<WindowKey, Option<Instant>>,
     next_lane: usize,
-    reading: Option<(Source, WindowRead)>,
+    reads: [Option<(Source, WindowRead)>; 3],
     applications: VecDeque<i32>,
     startup_priority: Option<i32>,
     revision: u64,
@@ -405,12 +412,10 @@ impl Tracker {
         if let Some(app) = self.apps.get_mut(&pid) {
             app.task = None;
         }
-        if self
-            .reading
-            .as_ref()
-            .is_some_and(|(source, _)| source.pid() == pid)
-        {
-            self.reading = None;
+        for read in &mut self.reads {
+            if read.as_ref().is_some_and(|(source, _)| source.pid() == pid) {
+                *read = None;
+            }
         }
     }
 
@@ -458,28 +463,46 @@ impl Tracker {
         self.applications.push_back(pid);
     }
 
-    fn step_app(&mut self, pid: i32, now: Instant) {
+    fn step_app(&mut self, pid: i32, now: Instant) -> bool {
         let closed = self.app_windows_closed(pid);
         let Some(app) = self.apps.get_mut(&pid) else {
-            return;
+            return false;
         };
         let Some(mut task) = app.task.take() else {
-            return;
+            return false;
         };
+        if let Some(read) = task.reading.take() {
+            let mut changed = false;
+            let mut subscribe = None;
+            match read.step(&app.info) {
+                Ok(std::ops::ControlFlow::Continue(next)) => task.reading = Some(next),
+                Ok(std::ops::ControlFlow::Break(window)) => {
+                    let key = window.key;
+                    if task.seen.insert(key) && !self.closed_windows.contains(&key) {
+                        let delta = app.windows.adopt_window(window);
+                        self.revision += u64::from(delta.visible);
+                        changed = delta.document && app.info.browser.is_some();
+                        subscribe = Some(key);
+                    }
+                }
+                Err(error) => {
+                    task.failed = true;
+                    eprintln!("tiny-switcher: window in {}: {error:#}", app.info.name);
+                }
+            }
+            app.task = Some(task);
+            if let Some(key) = subscribe {
+                self.subscribe_new(key);
+            }
+            self.requeue_app(pid);
+            return changed;
+        }
         match task.step(app, now, Element::application, observer) {
             Ok(std::ops::ControlFlow::Continue(next)) => {
-                if let Some(element) = next {
-                    self.reading = Some((Source::Enumeration(pid), WindowRead::Identity(element)));
-                }
+                task.reading = next.map(WindowRead::Identity);
                 app.task = Some(task);
-                self.applications.push_back(pid);
-                // Give the initial foreground pass every other application turn.
-                if let Some(priority) = self.startup_priority
-                    && priority != pid
-                {
-                    self.prioritize_app(priority);
-                }
-                return;
+                self.requeue_app(pid);
+                return false;
             }
             Ok(std::ops::ControlFlow::Break(())) => {}
             Err(error) => {
@@ -498,6 +521,17 @@ impl Tracker {
         if let Some(reason) = task.repeat {
             self.queue_app(pid, reason);
         }
+        false
+    }
+
+    fn requeue_app(&mut self, pid: i32) {
+        self.applications.push_back(pid);
+        // Give the initial foreground pass every other application turn.
+        if let Some(priority) = self.startup_priority
+            && priority != pid
+        {
+            self.prioritize_app(priority);
+        }
     }
 
     pub fn reconcile(&mut self) -> bool {
@@ -505,26 +539,23 @@ impl Tracker {
         let mut changed = false;
         while Instant::now() < deadline {
             let now = Instant::now();
-            if let Some((source, read)) = self.reading.take() {
-                changed |= self.continue_read(source, read, now);
-                continue;
-            }
             let Some(work) = self.next_work(now) else {
                 break;
             };
             match work {
-                Work::Application(pid) => self.step_app(pid, now),
+                Work::Application(pid) => changed |= self.step_app(pid, now),
+                Work::Resume(lane) => changed |= self.continue_read(lane, now),
                 Work::Sweep(key, stage) => {
                     changed |= self.check_window(key, stage);
                 }
-                Work::Metadata(key, change) => {
+                Work::Metadata(key, change, lane) => {
                     let Ok(cached) = self.window(key) else {
                         self.metadata_retries.remove(&key);
                         continue;
                     };
                     match cached.is_live() {
                         Ok(true) => {
-                            self.reading = Some((
+                            self.reads[lane as usize] = Some((
                                 Source::Metadata(key, change),
                                 WindowRead::Identity(cached.element.clone()),
                             ))
@@ -545,7 +576,8 @@ impl Tracker {
                         .and_then(|e| e.context("Discovered AX element disappeared"))
                     {
                         Ok(element) => {
-                            self.reading = Some((Source::Discovery(key), WindowRead::Role(element)))
+                            self.reads[ReadLane::Discovery as usize] =
+                                Some((Source::Discovery(key), WindowRead::Role(element)))
                         }
                         Err(error) => changed |= self.adopt_discovered(key, now, Err(error)),
                     }
@@ -558,45 +590,22 @@ impl Tracker {
         changed
     }
 
-    fn continue_read(&mut self, source: Source, read: WindowRead, now: Instant) -> bool {
+    fn continue_read(&mut self, lane: ReadLane, now: Instant) -> bool {
+        let Some((source, read)) = self.reads[lane as usize].take() else {
+            return false;
+        };
         let Some(app) = self.apps.get(&source.pid()) else {
             return false;
         };
         let result = match read.step(&app.info) {
             Ok(std::ops::ControlFlow::Continue(next)) => {
-                self.reading = Some((source, next));
+                self.reads[lane as usize] = Some((source, next));
                 return false;
             }
             Ok(std::ops::ControlFlow::Break(window)) => Ok(window),
             Err(error) => Err(error),
         };
         match source {
-            Source::Enumeration(pid) => {
-                let Some(app) = self.apps.get_mut(&pid) else {
-                    return false;
-                };
-                let Some(task) = &mut app.task else {
-                    return false;
-                };
-                match result {
-                    Ok(window) if task.seen.insert(window.key) => {
-                        let key = window.key;
-                        if self.closed_windows.contains(&key) {
-                            return false;
-                        }
-                        let delta = app.windows.adopt_window(window);
-                        self.revision += u64::from(delta.visible);
-                        self.subscribe_new(key);
-                        delta.document && self.apps[&pid].info.browser.is_some()
-                    }
-                    Ok(_) => false,
-                    Err(error) => {
-                        task.failed = true;
-                        eprintln!("tiny-switcher: window in {}: {error:#}", app.info.name);
-                        false
-                    }
-                }
-            }
             Source::Discovery(key) => self.adopt_discovered(key, now, result),
             Source::Metadata(key, change) => {
                 self.refresh_changed_window(key, change, now, result.map(Some))
@@ -615,11 +624,9 @@ impl Tracker {
                     .reconciliation
                     .pop_front()
                     .map(|(key, stage)| Work::Sweep(key, stage)),
-                1 => observers::next_changed().map(|(key, change)| Work::Metadata(key, change)),
-                2 => self
-                    .due_metadata(now)
-                    .map(|(key, change)| Work::Metadata(key, change)),
-                3 => self.next_adoption(now).map(Work::Adopt),
+                1 => self.next_read(ReadLane::Notification, now),
+                2 => self.next_read(ReadLane::Retry, now),
+                3 => self.next_read(ReadLane::Discovery, now),
                 _ => self.applications.pop_front().map(Work::Application),
             };
             if work.is_some() {
@@ -627,6 +634,29 @@ impl Tracker {
             }
         }
         None
+    }
+
+    fn next_read(&self, lane: ReadLane, now: Instant) -> Option<Work> {
+        if self.reads[lane as usize].is_some() {
+            return Some(Work::Resume(lane));
+        }
+        let (key, change) = match lane {
+            ReadLane::Notification => observers::next_changed()?,
+            ReadLane::Retry => self.due_metadata(now)?,
+            ReadLane::Discovery => return self.next_adoption(now).map(Work::Adopt),
+        };
+        if self
+            .reads
+            .iter()
+            .flatten()
+            .any(|(source, _)| matches!(source, Source::Metadata(active, _) if *active == key))
+        {
+            if matches!(lane, ReadLane::Notification) {
+                observers::queue_changed(key, change);
+            }
+            return None;
+        }
+        Some(Work::Metadata(key, change, lane))
     }
 
     fn check_window(&mut self, key: WindowKey, stage: Check) -> bool {
@@ -714,6 +744,20 @@ impl Tracker {
                 let Some(cached) = app.windows.by_key_mut(key) else {
                     return false;
                 };
+                // A concurrent enumeration can replace a retained handle between
+                // read steps. Re-read the replacement rather than restoring the old one.
+                if unsafe { CFEqual(cached.element.raw().cast(), update.element.raw().cast()) } == 0
+                {
+                    observers::queue_changed(key, change);
+                    return false;
+                }
+                if let Some(task) = &mut app.task
+                    && let Some(read) = &task.reading
+                    && read.is_reading(&cached.element)
+                {
+                    task.reading = None;
+                    task.seen.insert(key);
+                }
                 let delta = replace_window(cached, update, change);
                 self.revision += u64::from(delta.visible);
                 return app.info.browser.is_some() && delta.document;
@@ -791,7 +835,7 @@ impl Tracker {
         self.metadata_retries.clear();
         self.adoptions.clear();
         self.rescans.clear();
-        self.reading = None;
+        self.reads = Default::default();
         self.applications.clear();
         self.startup_priority = None;
         for app in self.apps.values_mut() {
