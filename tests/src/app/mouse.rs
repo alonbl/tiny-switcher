@@ -47,7 +47,7 @@ fn unresolved_window_server_candidate_blocks_a_stale_quit() {
     let (_directory, _events, mut app) = fixture();
     let pid = i32::MAX;
     app.tracker.fixture_windowless(pid, None);
-    let entries = app.entries(Mode::AllWindows, None);
+    let entries = candidates::collect(&app.tracker, Mode::AllWindows, None);
     assert!(entries[0].closed);
     app.switching.set_session(Session::new(
         Mode::AllWindows,
@@ -78,7 +78,7 @@ fn stale_app_close_is_ignored_after_windows_are_discovered() {
     let (_directory, _events, mut app) = fixture();
     let pid = std::process::id() as i32;
     app.tracker.fixture_initializing();
-    let entries = app.entries(Mode::AllWindows, None);
+    let entries = candidates::collect(&app.tracker, Mode::AllWindows, None);
     assert_eq!(entries[0].window_id, None);
     app.switching.set_session(Session::new(
         Mode::AllWindows,
@@ -118,7 +118,7 @@ fn stale_click_does_not_commit_a_surviving_window_or_discard_input() {
     let (_directory, _events, mut app) = fixture();
     app.tracker.fixture_windows();
     let pid = std::process::id() as i32;
-    let mut entries = app.entries(Mode::AllWindows, None);
+    let mut entries = candidates::collect(&app.tracker, Mode::AllWindows, None);
     entries.push(Entry { pid, ..entry(99) });
     app.switching.set_session(Session::new(
         Mode::AllWindows,

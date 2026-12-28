@@ -1,14 +1,7 @@
-use super::App;
 use crate::{
     model::{Entry, Mode},
     native::Tracker,
 };
-
-impl App {
-    pub(super) fn entries(&self, mode: Mode, front: Option<i32>) -> Vec<Entry> {
-        collect(&self.tracker, mode, front)
-    }
-}
 
 pub(super) fn collect(tracker: &Tracker, mode: Mode, front: Option<i32>) -> Vec<Entry> {
     let mut entries = Vec::new();

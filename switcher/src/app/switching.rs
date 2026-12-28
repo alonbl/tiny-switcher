@@ -275,7 +275,7 @@ impl App {
         front: Option<i32>,
     ) -> Result<()> {
         let focused = front.and_then(|pid| self.history.current_window(pid));
-        let mut entries = self.entries(mode, front);
+        let mut entries = candidates::collect(&self.tracker, mode, front);
         self.history
             .order(&mut entries, front.map(|pid| (pid, focused)));
         let current_present = entries

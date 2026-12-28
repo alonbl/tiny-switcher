@@ -78,7 +78,7 @@ fn commit_reconciles_a_departed_app_before_the_overlay_refresh_deadline() {
     for action in [Action::Commit, Action::Confirm] {
         let (_directory, _events, mut app) = fixture();
         app.tracker.fixture_windows();
-        let entries = app.entries(Mode::AllWindows, None);
+        let entries = candidates::collect(&app.tracker, Mode::AllWindows, None);
         app.switching.set_session(Session::new(
             Mode::AllWindows,
             entries,

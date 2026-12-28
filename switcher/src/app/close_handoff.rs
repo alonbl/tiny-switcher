@@ -135,7 +135,7 @@ impl App {
                 if self.stopping() || Instant::now() >= pending.deadline {
                     return Ok(None);
                 }
-                let entries = self.entries(Mode::AllWindows, None);
+                let entries = super::candidates::collect(&self.tracker, Mode::AllWindows, None);
                 return Ok(self
                     .history
                     .next_window_after_close(pid, entries)
