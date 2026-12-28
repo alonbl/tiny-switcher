@@ -105,13 +105,14 @@ jobs:
           exit "${result}"
 
       - name: Verify extracted signed package
+        id: verified
         run: bash .github/scripts/check-package.sh
 
       - name: Upload signed application
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: tiny-switcher-macos-${{ matrix.arch }}-${{ github.sha }}-${{ github.run_attempt }}
-          path: build/out/tiny-switcher-*.zip
+          path: ${{ steps.verified.outputs.archive }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 14

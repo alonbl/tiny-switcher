@@ -18,6 +18,21 @@ add_subdirectory(tools)
 add_subdirectory(switcher)
 add_subdirectory(tests)
 
+file(
+	GENERATE
+	OUTPUT "${CMAKE_BINARY_DIR}/package.config"
+	CONTENT "${OUTPUT_ROOT}\n${TINY_SWITCHER_VERSION}\n${TINY_SWITCHER_BUILD}\n${CMAKE_HOST_SYSTEM_PROCESSOR}\n${TINY_SWITCHER_MACOS_MINIMUM}\n"
+)
+add_custom_target(
+	package-check
+	COMMAND
+		/bin/bash
+			"${CMAKE_SOURCE_DIR}/.github/scripts/check-package.sh" "${CMAKE_BINARY_DIR}"
+	DEPENDS
+		package
+	VERBATIM
+)
+
 add_custom_target(
 	style
 	COMMAND

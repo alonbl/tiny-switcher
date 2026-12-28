@@ -75,10 +75,10 @@ jobs:
           cmake --build build --target app
           snapshot | diff -u build/before.txt -
 
-      - name: Verify extracted package
+      - name: Verify extracted package twice in the same build
         if: matrix.profile == 'Release'
         run: |
-          cmake --build build --target package
+          cmake --build build --target package-check
           bash .github/scripts/check-package.sh
 
   compatibility:
