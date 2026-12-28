@@ -44,6 +44,8 @@ architecture, signing, and release maintenance are documented in
   on an app-only tile it requests a normal app quit. Closing preserves the
   scroll position while Command is held. Release Command to dismiss the
   switcher and activate the selected remaining window; Escape cancels.
+  If the selected window disappears and only app tiles remain, release
+  dismisses the switcher without reopening an app unless you select one.
   Tiles update only when macOS confirms the change.
   Save prompts and refused closes do not remove tiles or force-quit apps.
 

@@ -314,7 +314,7 @@ impl App {
                 let session = self.switching.session.take();
                 self.ui.hide()?;
                 if let Some(session) = session
-                    && let Some(selected) = session.entries.get(session.selected)
+                    && let Some(selected) = session.commit_target()
                 {
                     #[cfg(debug_assertions)]
                     eprintln!(

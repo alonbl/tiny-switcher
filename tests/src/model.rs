@@ -125,6 +125,36 @@ fn closing_tiles_preserves_order_selection_and_handles_an_empty_session() {
 }
 
 #[test]
+fn losing_the_selected_window_prefers_survivors_over_app_tiles_and_additions() {
+    let mut placeholder = entry(2, 20);
+    placeholder.window_id = None;
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10), entry(2, 20)],
+        false,
+        true,
+    )
+    .unwrap();
+    session.refresh(vec![entry(1, 10), placeholder.clone(), entry(3, 30)]);
+    assert_eq!(session.commit_target().unwrap().window_id, Some(10));
+    session.step(false);
+    session.refresh(vec![placeholder, entry(3, 30)]);
+    assert_eq!(session.commit_target().unwrap().pid, 2);
+}
+
+#[test]
+fn last_window_close_does_not_reopen_an_app_without_explicit_selection() {
+    let mut session = Session::new(Mode::AllWindows, vec![entry(1, 10)], false, false).unwrap();
+    let mut placeholder = entry(1, 10);
+    placeholder.window_id = None;
+    session.refresh(vec![placeholder.clone()]);
+    session.refresh(vec![placeholder]);
+    assert!(session.commit_target().is_none());
+    session.select(0);
+    assert_eq!(session.commit_target().unwrap().window_id, None);
+}
+
+#[test]
 fn arrows_follow_grid_rows_and_wrap_across_partial_edges() {
     let mut session = Session::new(
         Mode::AllWindows,

@@ -252,6 +252,7 @@ pub struct Session {
     pub mode: Mode,
     pub entries: Vec<Entry>,
     pub selected: usize,
+    implicit_placeholder: bool,
     close_request: Option<CloseRequest>,
     pub scope_pid: Option<i32>,
     commit_pending: bool,
@@ -275,6 +276,7 @@ impl Session {
             scope_pid: (mode == Mode::AppWindows).then(|| entries[0].pid),
             entries,
             selected: 0,
+            implicit_placeholder: false,
             close_request: None,
             commit_pending: false,
             layout_deadline: Some(Instant::now() + LAYOUT_TIMEOUT),
@@ -292,6 +294,7 @@ impl Session {
         if count == 0 {
             return;
         }
+        self.implicit_placeholder = false;
         self.selected = if reverse {
             (self.selected + count - 1) % count
         } else {
@@ -332,9 +335,16 @@ impl Session {
     }
 
     pub fn select(&mut self, index: usize) {
+        self.implicit_placeholder = false;
         self.selected = index;
         self.pending_navigation.clear();
         self.commit_pending = false;
+    }
+
+    pub fn commit_target(&self) -> Option<&Entry> {
+        self.entries
+            .get(self.selected)
+            .filter(|_| !self.implicit_placeholder)
     }
 
     pub fn is_committing(&self) -> bool {
@@ -369,6 +379,7 @@ impl Session {
             Direction::Left => self.step(true),
             Direction::Right => self.step(false),
             Direction::Up | Direction::Down => {
+                self.implicit_placeholder = false;
                 let columns = columns.get();
                 let rows = self.entries.len().div_ceil(columns);
                 let row = self.selected / columns;
@@ -424,16 +435,30 @@ impl Session {
             }
         }
         let old_selected = self.selected;
+        let mut retained = false;
         let mut next = Vec::with_capacity(slots.len() + additions.len());
         for (index, entry) in slots.into_iter().enumerate() {
+            if index == old_selected {
+                self.selected = next.len();
+                retained = entry.is_some();
+            }
             if let Some(entry) = entry {
-                if index == old_selected {
-                    self.selected = next.len();
-                }
                 next.push(entry);
             }
         }
+        let survivors = next.len();
         next.extend(additions);
+        if !retained || self.implicit_placeholder {
+            // A fallback highlight is not a request to reopen a windowless app.
+            let window = (self.selected..survivors)
+                .chain((0..self.selected).rev())
+                .chain(survivors..next.len())
+                .find(|&index| next[index].window_id.is_some());
+            self.implicit_placeholder = window.is_none();
+            if let Some(index) = window {
+                self.selected = index;
+            }
+        }
         self.selected = self.selected.min(next.len().saturating_sub(1));
         let changed = next != self.entries || self.selected != old_selected;
         self.entries = next;
