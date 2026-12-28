@@ -625,6 +625,21 @@ fn cancellation_retires_arrows_waiting_for_layout() {
 }
 
 #[test]
+fn mode_change_cannot_replace_an_expired_layout_before_maintenance() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    let generation = app.ui.generation();
+    app.apply_input_at(
+        Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap(),
+        Instant::now() + Duration::from_secs(3),
+    )
+    .unwrap();
+    assert!(!app.switching.active());
+    assert_eq!(app.ui.generation(), generation);
+    assert!(!app.ui.accepts(generation));
+}
+
+#[test]
 fn expired_layout_rejects_release_and_confirmation_without_queued_navigation() {
     for action in [Action::Commit, Action::Confirm] {
         let (_directory, _events, mut app) = fixture();
