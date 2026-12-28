@@ -61,7 +61,7 @@ fn make_fixture(overlay: bool) -> (tempfile::TempDir, std::sync::mpsc::Receiver<
         let pid = std::process::id() as i32;
         app.history.observe(pid, Some(10));
         // Use observed focus rather than querying the user's foreground application.
-        app.history.expect_focus(
+        app.history.transition.begin(
             crate::model::WindowKey { pid, id: 10 },
             SessionGeneration::INITIAL,
             Instant::now(),
@@ -258,8 +258,8 @@ impl hotkeys::GestureControl for Controls {
 #[test]
 fn confirmed_closure_requires_fresh_focus_before_the_next_shortcut() {
     let (_directory, _events, mut app) = make_fixture(true);
-    let key = app.history.pending_focus().unwrap();
-    app.history.cancel_focus();
+    let key = app.history.transition.target().unwrap();
+    app.history.transition.cancel();
     app.tracker.fixture_close_window(key);
     let now = Instant::now();
     let mut maintenance = Maintenance {
@@ -270,7 +270,7 @@ fn confirmed_closure_requires_fresh_focus_before_the_next_shortcut() {
         .unwrap();
     assert_eq!(app.history.current_focus(), Some((key.pid, None)));
     assert_eq!(app.history.window_rank(key.pid, key.id), 0);
-    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.history.transition.target(), None);
     assert_eq!(app.activation_read.as_ref().unwrap().pid, key.pid);
     let input = Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
     app.cycle_for_frontmost(
@@ -288,14 +288,14 @@ fn confirmed_closure_requires_fresh_focus_before_the_next_shortcut() {
 fn departing_switch_target_recovers_foreground_once_without_reviving_the_pid() {
     for stale_front in [false, true] {
         let (_directory, _events, mut app) = make_fixture(true);
-        let pid = app.history.pending_focus().unwrap().pid;
+        let pid = app.history.transition.target().unwrap().pid;
         let other = pid + 1;
         assert!(!app.history.observe(other, Some(30)));
         app.activation_read = Some(native::ActivationRead::new(pid));
         app.forget_app(pid, || Ok(Some(if stale_front { pid } else { other })))
             .unwrap();
         let expected = (!stale_front).then_some(other);
-        assert_eq!(app.history.pending_focus(), None);
+        assert_eq!(app.history.transition.target(), None);
         assert_eq!(app.history.current_focus(), expected.map(|id| (id, None)));
         assert_eq!(app.activation_read.as_ref().map(|read| read.pid), expected);
         assert_eq!(app.history.window_rank(pid, 10), 0);
@@ -307,10 +307,11 @@ fn departing_switch_target_recovers_foreground_once_without_reviving_the_pid() {
 #[test]
 fn closing_a_pending_target_rechecks_the_actual_foreground_before_the_deadline() {
     let (_directory, _events, mut app) = make_fixture(true);
-    let mut target = app.history.pending_focus().unwrap();
+    let mut target = app.history.transition.target().unwrap();
     target.id = 20;
     app.history
-        .expect_focus(target, SessionGeneration::INITIAL, Instant::now());
+        .transition
+        .begin(target, SessionGeneration::INITIAL, Instant::now());
     let front = target.pid + 1;
     assert!(!app.history.observe(front, Some(30)));
     app.tracker.fixture_close_window(target);
@@ -318,7 +319,7 @@ fn closing_a_pending_target_rechecks_the_actual_foreground_before_the_deadline()
     assert_eq!(closed, [target]);
     app.reconcile_closed_windows(closed, || Ok(Some(front)))
         .unwrap();
-    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.history.transition.target(), None);
     assert_eq!(app.history.current_focus(), Some((front, None)));
     assert_eq!(app.activation_read.as_ref().unwrap().pid, front);
     assert!(app.history.observe_activation(front, Some(40)));
@@ -380,7 +381,7 @@ fn shortcut_waits_for_missing_focus_and_replays_after_an_ax_observation() {
     assert!(app.switching.session.is_none());
     app.observe_focus(&mut EventBatch::default(), pid, Some(10));
     // Pin the fixture frontmost without consulting the desktop.
-    app.history.expect_focus(
+    app.history.transition.begin(
         crate::model::WindowKey { pid, id: 10 },
         SessionGeneration::INITIAL,
         Instant::now(),
@@ -412,7 +413,7 @@ fn uncached_foreground_window_waits_for_enumeration_before_replaying_release() {
             for target in batch.refresh {
                 app.tracker.queue_refresh(target);
             }
-            app.history.expect_focus(
+            app.history.transition.begin(
                 crate::model::WindowKey { pid, id: 10 },
                 SessionGeneration::INITIAL,
                 Instant::now(),
@@ -513,7 +514,7 @@ fn mode_change_waits_for_focus_without_restarting_the_reveal_delay() {
         assert!(app.switching.session.is_none());
         assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
         app.observe_focus(&mut EventBatch::default(), pid, Some(20));
-        app.history.expect_focus(
+        app.history.transition.begin(
             crate::model::WindowKey { pid, id: 20 },
             SessionGeneration::INITIAL,
             Instant::now(),
@@ -637,13 +638,13 @@ fn sleep_retires_inflight_discovery_even_if_results_arrive_after_unlock() {
 #[test]
 fn interaction_rechecks_guarded_focus_before_selecting_the_previous_window() {
     let (_directory, _events, mut app) = make_fixture(true);
-    let pid = app.history.pending_focus().unwrap().pid;
+    let pid = app.history.transition.target().unwrap().pid;
     let mut batch = EventBatch::default();
     app.observe_focus(&mut batch, pid, Some(20));
     assert_eq!(app.history.current_window(pid), Some(10));
 
     app.user_interaction(|| Ok(Some(pid))).unwrap();
-    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.history.transition.target(), None);
     assert_eq!(app.history.current_window(pid), None);
     assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
     app.user_interaction(|| panic!("no transition to interrupt"))
@@ -659,10 +660,11 @@ fn interaction_rechecks_guarded_focus_before_selecting_the_previous_window() {
 #[test]
 fn verification_timeout_requires_fresh_focus_before_cycling_in_the_same_app() {
     let (_directory, _events, mut app) = make_fixture(true);
-    let target = app.history.pending_focus().unwrap();
+    let target = app.history.transition.target().unwrap();
     let now = Instant::now();
     app.history
-        .expect_focus(target, SessionGeneration::INITIAL, now);
+        .transition
+        .begin(target, SessionGeneration::INITIAL, now);
     assert!(!app.history.observe(target.pid, Some(20)));
     app.check_focus_transition(
         now + Duration::from_secs(3),
@@ -670,7 +672,7 @@ fn verification_timeout_requires_fresh_focus_before_cycling_in_the_same_app() {
         |_| Err(anyhow::anyhow!("AX timeout")),
     )
     .unwrap();
-    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.history.transition.target(), None);
     assert_eq!(app.history.current_focus(), Some((target.pid, None)));
     assert_eq!(app.activation_read.as_ref().unwrap().pid, target.pid);
     let input = Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
@@ -691,10 +693,11 @@ fn verification_timeout_requires_fresh_focus_before_cycling_in_the_same_app() {
 #[test]
 fn verification_without_a_focused_window_retires_the_older_activation_read() {
     let (_directory, _events, mut app) = make_fixture(true);
-    let target = app.history.pending_focus().unwrap();
+    let target = app.history.transition.target().unwrap();
     let now = Instant::now();
     app.history
-        .expect_focus(target, SessionGeneration::INITIAL, now);
+        .transition
+        .begin(target, SessionGeneration::INITIAL, now);
     app.activation_read = Some(native::ActivationRead::new(target.pid));
     app.check_focus_transition(now, || panic!("not due"), |_| panic!("not due"))
         .unwrap();
@@ -712,12 +715,13 @@ fn verification_without_a_focused_window_retires_the_older_activation_read() {
 #[test]
 fn focus_verification_discards_a_window_from_an_app_that_lost_foreground() {
     let (_directory, _events, mut app) = make_fixture(true);
-    let target = app.history.pending_focus().unwrap();
+    let target = app.history.transition.target().unwrap();
     let now = Instant::now();
     let next = target.pid + 1;
     app.history = History::default();
     app.history
-        .expect_focus(target, SessionGeneration::INITIAL, now);
+        .transition
+        .begin(target, SessionGeneration::INITIAL, now);
     let front = std::cell::Cell::new(target.pid);
     app.check_focus_transition(
         now + Duration::from_secs(3),
@@ -729,7 +733,7 @@ fn focus_verification_discards_a_window_from_an_app_that_lost_foreground() {
         },
     )
     .unwrap();
-    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.history.transition.target(), None);
     assert_eq!(app.history.current_focus(), Some((next, None)));
     assert_eq!(app.history.window_rank(target.pid, target.id), 0);
     assert_eq!(app.activation_read.as_ref().unwrap().pid, next);
@@ -960,7 +964,7 @@ fn expired_layout_rejects_release_and_confirmation_without_queued_navigation() {
         .unwrap();
         assert!(!app.switching.active());
         assert!(!app.ui.accepts(generation));
-        assert!(app.history.pending_focus().is_none());
+        assert!(app.history.transition.target().is_none());
     }
 }
 

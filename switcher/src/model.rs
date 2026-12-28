@@ -85,6 +85,11 @@ pub struct History {
     apps: HashMap<i32, u64>,
     windows: HashMap<WindowKey, u64>,
     current: Option<(i32, Option<u32>)>,
+    pub transition: FocusTransition,
+}
+
+#[derive(Default)]
+pub struct FocusTransition {
     pending: Option<PendingFocus>,
 }
 
@@ -95,21 +100,59 @@ struct PendingFocus {
     generation: SessionGeneration,
 }
 
+impl FocusTransition {
+    fn accepts(&mut self, pid: i32, window: Option<u32>) -> bool {
+        let Some(pending) = &mut self.pending else {
+            return true;
+        };
+        // Space transitions can briefly activate an unrelated app or sibling window.
+        if pending.target.pid != pid || window != Some(pending.target.id) {
+            return false;
+        }
+        pending.confirmed = true;
+        true
+    }
+
+    pub fn begin(&mut self, target: WindowKey, generation: SessionGeneration, now: Instant) {
+        self.pending = Some(PendingFocus {
+            target,
+            confirmed: false,
+            deadline: now + FOCUS_TIMEOUT,
+            generation,
+        });
+    }
+
+    pub fn due(&self, now: Instant) -> Option<(WindowKey, SessionGeneration)> {
+        self.pending
+            .as_ref()
+            .filter(|pending| now >= pending.deadline)
+            .map(|pending| (pending.target, pending.generation))
+    }
+
+    pub fn target(&self) -> Option<WindowKey> {
+        self.pending.as_ref().map(|pending| pending.target)
+    }
+
+    fn confirmed(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.confirmed)
+    }
+
+    pub fn cancel(&mut self) {
+        self.pending = None;
+    }
+
+    fn retire(&mut self, matches: impl FnOnce(WindowKey) -> bool) -> Option<SessionGeneration> {
+        self.pending
+            .take_if(|pending| matches(pending.target))
+            .map(|pending| pending.generation)
+    }
+}
+
 impl History {
     pub fn observe(&mut self, pid: i32, window: Option<u32>) -> bool {
-        if let Some(pending) = self.pending.as_mut() {
-            if pending.target.pid == pid {
-                if window != Some(pending.target.id) {
-                    return false;
-                }
-                pending.confirmed = true;
-            } else {
-                // Space transitions can briefly activate an unrelated app.
-                // Explicit user interaction or the focus deadline ends this guard.
-                return false;
-            }
-        }
-        if self.current == Some((pid, window)) {
+        if !self.transition.accepts(pid, window) || self.current == Some((pid, window)) {
             return false;
         }
         self.current = Some((pid, window));
@@ -123,7 +166,8 @@ impl History {
 
     pub fn observe_activation(&mut self, pid: i32, window: Option<u32>) -> bool {
         // A later app-property read must not replace a window already named by AX.
-        if (self.pending.is_none() || self.focus_confirmed()) && self.current_window(pid).is_some()
+        if (self.transition.target().is_none() || self.transition.confirmed())
+            && self.current_window(pid).is_some()
         {
             return false;
         }
@@ -140,45 +184,15 @@ impl History {
         self.current
     }
 
-    pub fn expect_focus(&mut self, target: WindowKey, generation: SessionGeneration, now: Instant) {
-        self.pending = Some(PendingFocus {
-            target,
-            confirmed: false,
-            deadline: now + FOCUS_TIMEOUT,
-            generation,
-        });
-    }
-
-    pub fn focus_due(&self, now: Instant) -> Option<(WindowKey, SessionGeneration)> {
-        self.pending
-            .as_ref()
-            .filter(|pending| now >= pending.deadline)
-            .map(|pending| (pending.target, pending.generation))
-    }
-
-    pub fn pending_focus(&self) -> Option<WindowKey> {
-        self.pending.as_ref().map(|pending| pending.target)
-    }
-
-    fn focus_confirmed(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|pending| pending.confirmed)
-    }
-
     pub fn settle_focus(&mut self, observed: Option<(i32, Option<u32>)>) -> bool {
-        let pending = self.pending.take();
+        let target = self.transition.target();
+        self.transition.cancel();
         if let Some((pid, window)) = observed {
             self.observe(pid, window);
         } else {
             self.current = None;
         }
-        pending
-            .is_some_and(|pending| observed == Some((pending.target.pid, Some(pending.target.id))))
-    }
-
-    pub fn cancel_focus(&mut self) {
-        self.pending = None;
+        target.is_some_and(|target| observed == Some((target.pid, Some(target.id))))
     }
 
     pub fn forget(&mut self, pid: i32) -> Option<SessionGeneration> {
@@ -187,9 +201,7 @@ impl History {
         if self.current.is_some_and(|(front, _)| front == pid) {
             self.current = None;
         }
-        self.pending
-            .take_if(|pending| pending.target.pid == pid)
-            .map(|pending| pending.generation)
+        self.transition.retire(|target| target.pid == pid)
     }
 
     pub fn forget_window(&mut self, key: WindowKey) -> Option<SessionGeneration> {
@@ -197,9 +209,7 @@ impl History {
         if self.current_window(key.pid) == Some(key.id) {
             self.current = Some((key.pid, None));
         }
-        self.pending
-            .take_if(|pending| pending.target == key)
-            .map(|pending| pending.generation)
+        self.transition.retire(|target| target == key)
     }
 
     pub fn prune_windows(&mut self, live: &HashSet<WindowKey>) {

@@ -147,7 +147,7 @@ impl App {
             self.awaiting_workspace_activation = false;
             self.resume_workspace()?;
         }
-        let front = if self.history.pending_focus().is_some() {
+        let front = if self.history.transition.target().is_some() {
             self.history.current_focus().map(|(pid, _)| pid)
         } else {
             native::frontmost()?
@@ -166,7 +166,7 @@ impl App {
             self.ui.start_replacement()?;
         }
         if let Some(pid) = front {
-            let needs_focus = self.history.pending_focus().is_none()
+            let needs_focus = self.history.transition.target().is_none()
                 && self.history.current_window(pid).is_none()
                 && self.tracker.apps.contains_key(&pid);
             if needs_focus
@@ -355,7 +355,7 @@ impl App {
                             self.focus_window(target, |_| Ok(true))?;
                         }
                         None => {
-                            self.history.cancel_focus();
+                            self.history.transition.cancel();
                             native::reopen(selected.pid, self.ui.generation())?;
                         }
                     }
@@ -493,7 +493,7 @@ impl App {
                 return Ok(());
             }
             if !self.tracker.apps.contains_key(&pid)
-                || (self.history.pending_focus().is_none() && native::frontmost()? != Some(pid))
+                || (self.history.transition.target().is_none() && native::frontmost()? != Some(pid))
             {
                 return self.cancel_session(None);
             }

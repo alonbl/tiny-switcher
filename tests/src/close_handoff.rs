@@ -9,7 +9,7 @@ fn command_w_does_not_watch_a_stale_window_after_interrupting_a_switch() {
     let pid = std::process::id() as i32;
     let now = Instant::now();
     app.history.observe(pid, Some(10));
-    app.history.expect_focus(
+    app.history.transition.begin(
         crate::model::WindowKey { pid, id: 20 },
         app.ui.generation(),
         now,
@@ -17,7 +17,7 @@ fn command_w_does_not_watch_a_stale_window_after_interrupting_a_switch() {
     app.watch_close(Some(pid), now, now, || Ok(Some(pid)))
         .unwrap();
     assert!(app.pending_close.is_none());
-    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.history.transition.target(), None);
     assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
 }
 
@@ -174,6 +174,6 @@ fn late_enumeration_cannot_resume_an_expired_or_cancelled_handoff() {
         assert!(app.tracker.enumerating(pid));
         app.tracker.fixture_finish_enumeration(pid, true);
         app.check_closed_window(deadline, || false).unwrap();
-        assert!(app.history.pending_focus().is_none());
+        assert!(app.history.transition.target().is_none());
     }
 }

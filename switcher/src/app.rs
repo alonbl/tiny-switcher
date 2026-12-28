@@ -151,7 +151,7 @@ impl App {
         self.activation_read = None;
         self.awaiting_workspace_activation = true;
         self.scan.restart();
-        self.history.cancel_focus();
+        self.history.transition.cancel();
         self.action(Action::Cancel)
     }
 

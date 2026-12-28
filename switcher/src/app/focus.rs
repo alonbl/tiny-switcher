@@ -19,10 +19,11 @@ impl App {
         mut allowed: impl FnMut(&Self) -> Result<bool>,
     ) -> Result<()> {
         self.history
-            .expect_focus(target, self.ui.generation(), Instant::now());
+            .transition
+            .begin(target, self.ui.generation(), Instant::now());
         let result = self.tracker.focus(target, || allowed(self));
         if !matches!(result, Ok(true)) {
-            self.history.cancel_focus();
+            self.history.transition.cancel();
         }
         result.map(|_| ())
     }
@@ -39,7 +40,7 @@ impl App {
     ) -> Result<()> {
         self.interrupt_startup(None)?;
         self.pending_close = None;
-        if self.history.pending_focus().is_some() {
+        if self.history.transition.target().is_some() {
             self.refresh_foreground(frontmost()?);
         }
         Ok(())
@@ -94,7 +95,7 @@ impl App {
         mut frontmost: impl FnMut() -> Result<Option<i32>>,
         focused_window: impl FnOnce(i32) -> Result<Option<u32>>,
     ) -> Result<()> {
-        let Some((target, generation)) = self.history.focus_due(now) else {
+        let Some((target, generation)) = self.history.transition.due(now) else {
             return Ok(());
         };
         // A staged read may still hold the window from before this verification.
