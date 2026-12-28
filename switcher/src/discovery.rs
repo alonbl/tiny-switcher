@@ -11,6 +11,7 @@ use crate::{Event, STOP, native};
 pub struct Target {
     pub pid: i32,
     pub ids: HashSet<u32>,
+    pub rescan: Option<u32>,
 }
 
 pub struct RemoteWindow {
@@ -61,8 +62,8 @@ impl Discovery {
     ) -> Self {
         let (requests, receiver) = sync_channel::<Request>(1);
         let worker = std::thread::spawn(move || {
-            let mut progress = HashMap::<i32, Progress>::new();
-            let mut last_pid = 0;
+            let mut progress = HashMap::<_, Progress>::new();
+            let mut last = (0, None);
             for Request {
                 mut targets,
                 restart,
@@ -73,10 +74,16 @@ impl Discovery {
                 }
                 if restart {
                     progress.clear();
-                    last_pid = 0;
+                    last = (0, None);
                 }
-                progress.retain(|pid, _| targets.iter().any(|target| target.pid == *pid));
-                targets.sort_by_key(|target| (target.pid <= last_pid, target.pid));
+                // A failed adoption gets its own budget and cursor, not a restart
+                // of every outstanding surface for the same application.
+                let active: HashSet<_> = targets.iter().map(|t| (t.pid, t.rescan)).collect();
+                progress.retain(|key, _| active.contains(key));
+                targets.sort_by_key(|t| {
+                    let key = (t.pid, t.rescan);
+                    (key <= last, key)
+                });
                 let job_start = Instant::now();
                 let mut more = false;
                 for target in targets {
@@ -87,8 +94,8 @@ impl Discovery {
                         more = true;
                         break;
                     }
-                    last_pid = target.pid;
-                    let state = progress.entry(target.pid).or_default();
+                    last = (target.pid, target.rescan);
+                    let state = progress.entry(last).or_default();
                     state.update(&target.ids);
                     if state.spent >= Duration::from_secs(5)
                         || state.retry_at.is_some_and(|due| Instant::now() < due)

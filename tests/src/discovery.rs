@@ -33,6 +33,7 @@ fn unfinished_scan_requests_follow_up_and_preserves_its_cursor() {
     discovery
         .submit(
             vec![Target {
+                rescan: None,
                 pid: 1,
                 ids: HashSet::from([10, 11]),
             }],
@@ -48,6 +49,7 @@ fn unfinished_scan_requests_follow_up_and_preserves_its_cursor() {
     discovery
         .submit(
             vec![Target {
+                rescan: None,
                 pid: 1,
                 ids: HashSet::from([11]),
             }],
@@ -77,6 +79,7 @@ fn failed_scan_backs_off_until_new_surfaces_arrive() {
         discovery
             .submit(
                 vec![Target {
+                    rescan: None,
                     pid: 1,
                     ids: HashSet::from([10]),
                 }],
@@ -91,6 +94,7 @@ fn failed_scan_backs_off_until_new_surfaces_arrive() {
     discovery
         .submit(
             vec![Target {
+                rescan: None,
                 pid: 1,
                 ids: HashSet::from([10, 11]),
             }],
@@ -141,6 +145,7 @@ fn workspace_recovery_restarts_the_same_surfaces_after_partial_and_failed_scans(
         discovery
             .submit(
                 vec![Target {
+                    rescan: None,
                     pid: 1,
                     ids: HashSet::from([10]),
                 }],
@@ -160,4 +165,46 @@ fn workspace_recovery_restarts_the_same_surfaces_after_partial_and_failed_scans(
         }
     }
     panic!("Workspace recovery did not retry the backed-off scan");
+}
+
+#[test]
+fn exhausted_adoption_rescans_from_zero_without_rewinding_other_windows() {
+    let (events, receiver) = sync_channel(8);
+    let discovery = Discovery::start_with_scan(events, |pid, ids, cursor, _| {
+        if ids.contains(&10) {
+            assert_eq!(cursor, 0);
+            Ok((
+                8000,
+                vec![RemoteWindow {
+                    pid,
+                    id: 10,
+                    element_id: 42,
+                }],
+            ))
+        } else {
+            assert_eq!(cursor, 8000);
+            Ok((9000, Vec::new()))
+        }
+    });
+    let target = |ids, rescan| Target {
+        pid: 1,
+        ids,
+        rescan,
+    };
+    discovery
+        .submit(vec![target(HashSet::from([10, 11]), None)], false)
+        .unwrap();
+    assert_eq!(batch(&receiver).0.len(), 1);
+    discovery
+        .submit(
+            vec![
+                target(HashSet::from([11]), None),
+                target(HashSet::from([10]), Some(10)),
+            ],
+            false,
+        )
+        .unwrap();
+    let (windows, more) = batch(&receiver);
+    assert_eq!(windows[0].element_id, 42);
+    assert!(more);
 }

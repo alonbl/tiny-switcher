@@ -542,9 +542,31 @@ fn discovered_tokens_retry_without_rescanning_and_retire_on_failure_or_resume() 
     }
     assert!(tracker.adoptions.is_empty());
     assert!(!tracker.app_windows_closed(pid));
+    let exhausted = retry + Duration::from_secs(6);
+    assert!(tracker.discovery_targets_at(exhausted).is_empty());
+    let due = exhausted + Duration::from_secs(2);
+    let targets = tracker.discovery_targets_at(due);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].rescan, Some(key.id));
+    tracker.rescans.insert(key, Some(now));
     tracker.discovered(remote()).unwrap();
+    for i in 0..3 {
+        tracker.adopt_discovered(
+            key,
+            due + Duration::from_secs(i * 2),
+            Err(anyhow::anyhow!("timeout")),
+        );
+    }
+    assert!(
+        tracker
+            .discovery_targets_at(due + Duration::from_secs(60))
+            .is_empty()
+    );
+    tracker.discovered(remote()).unwrap();
+    assert!(tracker.adoptions.is_empty());
     tracker.resume();
     assert!(tracker.adoptions.is_empty());
+    assert_eq!(tracker.discovery_targets()[0].rescan, None);
 }
 
 #[test]

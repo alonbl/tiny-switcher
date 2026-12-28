@@ -240,6 +240,8 @@ pub struct Tracker {
     reconciliation: VecDeque<(WindowKey, Check)>,
     metadata_retries: HashMap<WindowKey, (Instant, Change)>,
     adoptions: HashMap<WindowKey, Adoption>,
+    // One delayed rescan per unresolved surface; None means its retries also failed.
+    rescans: HashMap<WindowKey, Option<Instant>>,
     next_lane: usize,
     reading: Option<(Source, WindowRead)>,
     applications: VecDeque<i32>,
@@ -356,6 +358,14 @@ impl Tracker {
                 && self.inventory.live.contains(key)
                 && !self.closed_windows.contains(key)
         });
+        self.rescans.retain(|key, _| {
+            self.inventory.live.contains(key)
+                && !self.closed_windows.contains(key)
+                && self
+                    .apps
+                    .get(&key.pid)
+                    .is_some_and(|app| app.windows.by_key(*key).is_none())
+        });
         if self.reconciliation.is_empty() {
             self.reconciliation = self
                 .apps
@@ -389,6 +399,7 @@ impl Tracker {
         self.reconciliation.retain(|(key, _)| key.pid != pid);
         self.metadata_retries.retain(|key, _| key.pid != pid);
         self.adoptions.retain(|key, _| key.pid != pid);
+        self.rescans.retain(|key, _| key.pid != pid);
         self.closed_windows.retain(|key| key.pid != pid);
     }
 
@@ -744,6 +755,7 @@ impl Tracker {
         observers::reset_changes();
         self.metadata_retries.clear();
         self.adoptions.clear();
+        self.rescans.clear();
         self.reading = None;
         self.applications.clear();
         for app in self.apps.values_mut() {
@@ -774,7 +786,12 @@ impl Tracker {
     }
 
     pub fn discovery_targets(&self) -> Vec<discovery::Target> {
-        self.apps
+        self.discovery_targets_at(Instant::now())
+    }
+
+    fn discovery_targets_at(&self, now: Instant) -> Vec<discovery::Target> {
+        let mut targets: Vec<_> = self
+            .apps
             .values()
             .filter_map(|app| {
                 let ids: HashSet<_> = self
@@ -788,7 +805,9 @@ impl Tracker {
                             pid: app.info.pid,
                             id: *id,
                         };
-                        !self.closed_windows.contains(&key) && !self.adoptions.contains_key(&key)
+                        !self.closed_windows.contains(&key)
+                            && !self.adoptions.contains_key(&key)
+                            && !self.rescans.contains_key(&key)
                     })
                     .filter(|id| {
                         app.windows
@@ -802,9 +821,28 @@ impl Tracker {
                 (!ids.is_empty()).then_some(discovery::Target {
                     pid: app.info.pid,
                     ids,
+                    rescan: None,
                 })
             })
-            .collect()
+            .collect();
+        for (&key, &due) in &self.rescans {
+            if due.is_some_and(|at| at <= now)
+                && !self.adoptions.contains_key(&key)
+                && self.can_adopt(key)
+                && self
+                    .inventory
+                    .candidates
+                    .get(&key.pid)
+                    .is_some_and(|ids| ids.contains(&key.id))
+            {
+                targets.push(discovery::Target {
+                    pid: key.pid,
+                    ids: HashSet::from([key.id]),
+                    rescan: Some(key.id),
+                });
+            }
+        }
+        targets
     }
 
     pub fn live_windows(&self) -> HashSet<WindowKey> {
@@ -825,7 +863,13 @@ impl Tracker {
             pid: remote.pid,
             id: remote.id,
         };
-        if !self.can_adopt(key) || self.adoptions.contains_key(&key) {
+        if !self.can_adopt(key)
+            || self.adoptions.contains_key(&key)
+            || self
+                .rescans
+                .get(&key)
+                .is_some_and(|due| due.is_none_or(|at| Instant::now() < at))
+        {
             return Ok(());
         }
         ensure!(self.adoptions.len() < 1024, "AX adoption queue full");
@@ -872,6 +916,7 @@ impl Tracker {
             Ok(update)
         }) {
             Ok(mut window) => {
+                self.rescans.remove(&key);
                 window.remote_id = Some(item.element_id);
                 let delta = app.windows.adopt_window(window);
                 self.revision += u64::from(delta.visible);
@@ -888,6 +933,13 @@ impl Tracker {
                 if item.attempts_left > 0 {
                     item.due = now + Duration::from_secs(2);
                     self.adoptions.insert(key, item);
+                } else if let Some(due) = self.rescans.get_mut(&key) {
+                    *due = None;
+                    eprintln!("tiny-switcher: rescan exhausted for {key:?}; window unresolved");
+                } else if self.rescans.len() < 1024 {
+                    self.rescans.insert(key, Some(now + Duration::from_secs(2)));
+                } else {
+                    eprintln!("tiny-switcher: rescan queue full for {key:?}; window unresolved");
                 }
                 false
             }
