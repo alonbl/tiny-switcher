@@ -1,5 +1,34 @@
 use super::*;
 
+#[test]
+fn candidates_keep_unresolved_apps_only_in_all_windows() {
+    let mut tracker = native::Tracker::default();
+    tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    let other = pid + 1;
+    tracker.fixture_windowless(other, Some(30));
+    tracker.apps.get_mut(&other).unwrap().info.hidden = true;
+    let all = candidates::collect(&tracker, Mode::AllWindows, Some(pid));
+    assert_eq!(all.len(), 3);
+    let placeholder = all.iter().find(|entry| entry.pid == other).unwrap();
+    assert_eq!(placeholder.title, "Fixture (hidden)");
+    assert!(placeholder.window_id.is_none() && !placeholder.closed);
+    assert!(candidates::collect(&tracker, Mode::AppWindows, Some(other)).is_empty());
+    let scoped = candidates::collect(&tracker, Mode::AppWindows, Some(pid));
+    assert_eq!(scoped.len(), 2);
+    assert!(
+        scoped
+            .iter()
+            .all(|entry| entry.pid == pid && entry.window_id.is_some())
+    );
+    tracker.fixture_inventory(other, None);
+    assert!(
+        candidates::collect(&tracker, Mode::AllWindows, None)
+            .iter()
+            .any(|entry| entry.pid == other && entry.closed)
+    );
+}
+
 fn cycle(mode: Mode) -> Input {
     Input::new(Action::Cycle(mode, CycleDirection::Forward)).unwrap()
 }

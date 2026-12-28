@@ -1,9 +1,9 @@
-use super::App;
+use super::{App, candidates};
 use crate::model::SessionGeneration;
 use crate::model::{CurrentEntry, CycleDirection};
 use crate::{
     input::{self, Action, Input},
-    model::{CommitIntent, Direction, Entry, LayoutUpdate, Mode, Session, WindowKey},
+    model::{CommitIntent, Direction, LayoutUpdate, Mode, Session, WindowKey},
     native, ui,
 };
 use anyhow::{Result, bail};
@@ -58,7 +58,7 @@ impl Switching {
         if revision == self.overlay_revision {
             return SessionRefresh::RevisionUnchanged;
         }
-        let mut entries = App::collect_entries(tracker, session.mode, session.scope_pid);
+        let mut entries = candidates::collect(tracker, session.mode, session.scope_pid);
         history.order(&mut entries, None);
         self.overlay_revision = revision;
         if session.refresh(entries) {
@@ -311,46 +311,6 @@ impl App {
             })?;
         }
         Ok(())
-    }
-
-    pub(super) fn entries(&self, mode: Mode, front: Option<i32>) -> Vec<Entry> {
-        Self::collect_entries(&self.tracker, mode, front)
-    }
-
-    fn collect_entries(tracker: &native::Tracker, mode: Mode, front: Option<i32>) -> Vec<Entry> {
-        let mut entries = Vec::new();
-        for app in tracker.apps.values() {
-            if mode == Mode::AppWindows && front != Some(app.info.pid) {
-                continue;
-            }
-            for window in &app.windows {
-                entries.push(Entry {
-                    pid: app.info.pid,
-                    window_id: Some(window.key.id),
-                    title: window.title.clone(),
-                    app_name: app.info.name.clone(),
-                    minimized: window.minimized,
-                    closed: false,
-                    fullscreen: window.fullscreen,
-                });
-            }
-            if mode == Mode::AllWindows && app.windows.is_empty() {
-                entries.push(Entry {
-                    pid: app.info.pid,
-                    window_id: None,
-                    title: if app.info.hidden {
-                        format!("{} (hidden)", app.info.name)
-                    } else {
-                        app.info.name.clone()
-                    },
-                    app_name: app.info.name.clone(),
-                    minimized: false,
-                    closed: tracker.app_windows_closed(app.info.pid),
-                    fullscreen: None,
-                });
-            }
-        }
-        entries
     }
 
     pub(super) fn action(&mut self, action: Action) -> Result<()> {
