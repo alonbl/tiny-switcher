@@ -460,7 +460,7 @@ impl TrackedApp {
         now: Instant,
         application: impl FnOnce(i32) -> Result<Element>,
         observe: impl FnOnce(i32, &Element, bool) -> Result<Observer>,
-        enumerate: impl FnOnce(&Element, &AppInfo) -> Result<Vec<Window>>,
+        enumerate: impl FnOnce(&Element, &AppInfo) -> Result<super::Enumeration>,
     ) -> Result<()> {
         let pid = self.info.pid;
         if let (Some(observer), Some(app)) = (&mut self.observer, &self.app) {
@@ -490,9 +490,8 @@ impl TrackedApp {
             }
         }
         let result = enumerate(app, &self.info);
-        self.windows_readable = result.is_ok();
-        self.adopt(result?);
-        if self.observer.is_some() {
+        self.apply_enumeration(result)?;
+        if self.observer.is_some() && self.windows_readable {
             self.retry_at = None;
         }
         Ok(())
@@ -501,9 +500,12 @@ impl TrackedApp {
     fn refresh(&mut self) -> Result<()> {
         let app = self.app.as_ref().context("AX application unavailable")?;
         let result = windows(app, &self.info);
-        self.windows_readable = result.is_ok();
-        let windows = result?;
-        self.adopt(windows);
+        self.apply_enumeration(result)
+    }
+
+    fn apply_enumeration(&mut self, result: Result<super::Enumeration>) -> Result<()> {
+        self.windows_readable = result.as_ref().is_ok_and(|list| list.complete);
+        self.adopt(result?.items);
         Ok(())
     }
 

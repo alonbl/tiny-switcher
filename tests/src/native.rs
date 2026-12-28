@@ -8,6 +8,36 @@ use accessibility_sys::*;
 use anyhow::bail;
 
 #[test]
+fn only_a_complete_empty_list_confirms_closure() {
+    let mut app = tracked_app();
+    for (present, reads, expected) in [
+        (false, vec![], false),
+        (true, vec![Err(anyhow::anyhow!("timeout"))], false),
+        (true, vec![], true),
+    ] {
+        app.apply_enumeration(Ok(crate::native::collect_windows(
+            reads.into_iter(),
+            present,
+            "fixture",
+        )))
+        .unwrap();
+        assert_eq!(app.windows_readable, expected);
+    }
+    app.apply_enumeration(Ok(crate::native::collect_windows(
+        [
+            Err(anyhow::anyhow!("timeout")),
+            Ok(cached_window(42, "Readable")),
+        ]
+        .into_iter(),
+        true,
+        "fixture",
+    )))
+    .unwrap();
+    assert!(!app.windows_readable);
+    assert_eq!(app.windows[0].key.id, 42);
+}
+
+#[test]
 fn adopting_an_ax_element_requires_a_successfully_configured_timeout() {
     let raw = unsafe { AXUIElementCreateApplication(std::process::id() as i32) };
     assert!(!raw.is_null());
@@ -198,7 +228,12 @@ fn failed_application_keeps_unknown_placeholder_and_retries_even_if_observer_fai
                 assert!(retry);
                 bail!("observer unavailable")
             },
-            |_, _| Ok(vec![cached_window(42, "Available")]),
+            |_, _| {
+                Ok(super::super::Enumeration {
+                    items: vec![cached_window(42, "Available")],
+                    complete: true,
+                })
+            },
         )
         .unwrap();
     assert_eq!(tracked.windows[0].key.id, 42);

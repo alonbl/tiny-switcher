@@ -106,9 +106,11 @@ fn window(element: Element, info: &AppInfo) -> Result<Window> {
     Ok(window)
 }
 
-fn window_elements(app: &Element, check: impl Fn() -> Result<()>) -> Result<Vec<Element>> {
+fn window_elements(app: &Element, check: impl Fn() -> Result<()>) -> Result<(Vec<Element>, bool)> {
     let mut elements = Vec::new();
-    if let Some(array) = app.attribute("AXWindows")? {
+    let array = app.attribute("AXWindows")?;
+    let complete = array.is_some();
+    if let Some(array) = array {
         ensure!(
             unsafe { CFGetTypeID(array.0) == CFArrayGetTypeID() },
             "AXWindows is not an array"
@@ -134,21 +136,44 @@ fn window_elements(app: &Element, check: impl Fn() -> Result<()>) -> Result<Vec<
             elements.push(Element::new(value)?);
         }
     }
-    Ok(elements)
+    Ok((elements, complete))
 }
 
-fn windows(app: &Element, info: &AppInfo) -> Result<Vec<Window>> {
-    let elements = window_elements(app, || Ok(()))?;
-    let mut result = Vec::new();
+struct Enumeration {
+    items: Vec<Window>,
+    complete: bool,
+}
+
+fn windows(app: &Element, info: &AppInfo) -> Result<Enumeration> {
+    let (elements, complete) = window_elements(app, || Ok(()))?;
+    Ok(collect_windows(
+        elements.into_iter().map(|element| window(element, info)),
+        complete,
+        &info.name,
+    ))
+}
+
+fn collect_windows(
+    reads: impl Iterator<Item = Result<Window>>,
+    complete: bool,
+    name: &str,
+) -> Enumeration {
+    let mut result = Enumeration {
+        items: Vec::new(),
+        complete,
+    };
     let mut seen = HashSet::new();
-    for element in elements {
-        match window(element, info) {
-            Ok(window) if seen.insert(window.key) => result.push(window),
+    for read in reads {
+        match read {
+            Ok(window) if seen.insert(window.key) => result.items.push(window),
             Ok(_) => {}
-            Err(error) => eprintln!("tiny-switcher: window in {}: {error:#}", info.name),
+            Err(error) => {
+                result.complete = false;
+                eprintln!("tiny-switcher: window in {name}: {error:#}");
+            }
         }
     }
-    Ok(result)
+    result
 }
 
 pub fn scan_windows(
@@ -238,7 +263,7 @@ impl DocumentTarget {
             return element.document_url(check);
         }
         check()?;
-        for element in window_elements(&app, check)? {
+        for element in window_elements(&app, check)?.0 {
             check()?;
             if element.window_id().ok() == Some(self.key.id) {
                 return element.document_url(check);
