@@ -598,8 +598,9 @@ grants or replace interactive acceptance.
 PR checks run ShellCheck and actionlint and exercise release ordering and signed
 artifact selection with Ruby fixtures. In both profiles, `incremental-check`
 applies staged and unstaged tracked changes to a disposable clone of HEAD
-(untracked files are excluded), injects markers into Rust and Swift entry
-points, verifies the affected
+(untracked files are excluded), injects markers at the unique
+`// tiny-switcher: incremental-check` comment inside each Rust core and Swift UI
+entry point, verifies the affected
 packaged executables and checks that an unchanged rebuild preserves binaries
 and signatures. `package-check` extracts the configured ZIP in a private
 directory, compares it with the built bundle and verifies signatures,

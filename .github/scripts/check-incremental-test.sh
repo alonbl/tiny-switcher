@@ -6,6 +6,20 @@ scratch="$PWD/build/incremental-test-$$-$RANDOM"
 mkdir -p build
 mkdir -m 700 "$scratch"
 trap 'rm -rf -- "$scratch"' EXIT
+inject() {
+  awk -v statement='print("marker")' -f .github/scripts/inject-incremental.awk
+}
+anchor='  // tiny-switcher: incremental-check'
+printf '%s\n' 'func main()' '{' "$anchor" '}' | inject > "$scratch/result"
+printf '%s\n' 'func main()' '{' "$anchor" 'print("marker")' '}' | diff -u - "$scratch/result"
+for invalid in "not $anchor" "$anchor"$'\n'"$anchor"; do
+  if inject <<< "$invalid" > "$scratch/result" 2> "$scratch/error"; then
+    echo "Accepted missing or duplicate anchor" >&2
+    exit 1
+  fi
+  grep -q 'Expected exactly one' "$scratch/error"
+done
+
 unset GIT_INDEX_FILE
 git -c advice.detachedHead=false clone --quiet --no-hardlinks . "$scratch/checkout"
 cd "$scratch/checkout"

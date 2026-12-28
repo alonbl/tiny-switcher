@@ -10,6 +10,7 @@ import VideoToolbox
 @main
 struct TinySwitcherUI {
   @MainActor static func main() {
+    // tiny-switcher: incremental-check
     signal(SIGPIPE, SIG_IGN)
     if CommandLine.arguments.dropFirst().first == "--unregister-login-item" {
       do {

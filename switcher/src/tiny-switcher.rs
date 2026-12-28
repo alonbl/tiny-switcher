@@ -1,4 +1,5 @@
 fn main() {
+    // tiny-switcher: incremental-check
     let result = if std::env::args_os().len() == 1 {
         tiny_switcher::run()
     } else {
