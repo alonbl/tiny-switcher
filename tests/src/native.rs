@@ -53,13 +53,24 @@ fn adopting_an_ax_element_requires_a_successfully_configured_timeout() {
 #[test]
 fn slow_reconciliation_yields_and_resumes_without_repeating_windows() {
     let keys: Vec<_> = (1..=3).map(|id| WindowKey { pid: 1, id }).collect();
-    let mut pending = keys.iter().copied().collect();
+    let mut pending = keys.iter().map(|key| (*key, Check::Live)).collect();
     let mut checked = Vec::new();
     for expected in 1..=3 {
-        reconcile_batch(&mut pending, Duration::from_millis(1), |key| {
-            checked.push(key);
-            std::thread::sleep(Duration::from_millis(5));
-        });
+        for stage in [Check::Live, Check::Minimized] {
+            let mut budget = [true, false].into_iter();
+            reconcile_batch(
+                &mut pending,
+                || budget.next().unwrap(),
+                |key, actual| {
+                    assert_eq!(actual, stage);
+                    if actual == Check::Live {
+                        return Some(Check::Minimized);
+                    }
+                    checked.push(key);
+                    None
+                },
+            );
+        }
         assert_eq!(checked.len(), expected);
         assert_eq!(pending.len(), 3 - expected);
     }
@@ -351,13 +362,16 @@ fn close_confirmation_does_not_wait_for_an_unrelated_application() {
     let key = window.key;
     app.adopt(vec![window]);
     tracker.apps.insert(key.pid, app);
-    tracker.reconciliation.push_back(WindowKey {
-        pid: key.pid + 1,
-        id: 2,
-    });
+    tracker.reconciliation.push_back((
+        WindowKey {
+            pid: key.pid + 1,
+            id: 2,
+        },
+        Check::Live,
+    ));
     tracker.prioritize_close(key.pid);
     assert!(tracker.reconciling_pid(key.pid));
-    assert_eq!(tracker.reconciliation.pop_front(), Some(key));
+    assert_eq!(tracker.reconciliation.pop_front(), Some((key, Check::Live)));
     assert!(!tracker.reconciling_pid(key.pid));
     assert!(tracker.is_reconciling());
 }
@@ -372,10 +386,13 @@ fn failed_title_update_retries_without_another_notification() {
     app.adopt(vec![old]);
     tracker.apps.insert(key.pid, app);
     tracker.metadata_retries.insert(key, now);
-    tracker.refresh_changed_windows(now, |_, _| bail!("timeout"));
-    tracker.refresh_changed_windows(now + Duration::from_secs(1), |_, _| panic!("early retry"));
+    let deadline = now + Duration::from_secs(10);
+    tracker.refresh_changed_windows(now, deadline, |_, _| bail!("timeout"));
+    tracker.refresh_changed_windows(now + Duration::from_secs(1), deadline, |_, _| {
+        panic!("early retry")
+    });
     assert_eq!(tracker.apps[&key.pid].windows[0].title, "Before");
-    tracker.refresh_changed_windows(now + Duration::from_secs(2), |_, _| {
+    tracker.refresh_changed_windows(now + Duration::from_secs(2), deadline, |_, _| {
         Ok(Some(cached_window(1, "After")))
     });
     assert_eq!(tracker.apps[&key.pid].windows[0].title, "After");

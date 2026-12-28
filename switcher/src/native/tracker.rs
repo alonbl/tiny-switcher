@@ -107,17 +107,26 @@ fn retain_live_window(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Check {
+    Live,
+    Subscriptions,
+    Minimized,
+    Fullscreen,
+}
+
 fn reconcile_batch(
-    pending: &mut VecDeque<WindowKey>,
-    budget: Duration,
-    mut check: impl FnMut(WindowKey),
+    pending: &mut VecDeque<(WindowKey, Check)>,
+    mut within_budget: impl FnMut() -> bool,
+    mut check: impl FnMut(WindowKey, Check) -> Option<Check>,
 ) {
-    let started = Instant::now();
-    while started.elapsed() < budget {
-        let Some(key) = pending.pop_front() else {
+    while within_budget() {
+        let Some((key, stage)) = pending.pop_front() else {
             break;
         };
-        check(key);
+        if let Some(next) = check(key, stage) {
+            pending.push_front((key, next));
+        }
     }
 }
 
@@ -136,7 +145,7 @@ pub struct Tracker {
     inventory: Inventory,
     recovering: bool,
     closed_windows: HashSet<WindowKey>,
-    reconciliation: VecDeque<WindowKey>,
+    reconciliation: VecDeque<(WindowKey, Check)>,
     metadata_retries: HashMap<WindowKey, Instant>,
 }
 
@@ -235,34 +244,59 @@ impl Tracker {
             self.reconciliation = self
                 .apps
                 .values()
-                .flat_map(|app| app.windows.iter().map(|window| window.key))
+                .flat_map(|app| app.windows.iter().map(|window| (window.key, Check::Live)))
                 .collect();
         }
         Ok(removed)
     }
 
     pub fn reconcile(&mut self) -> bool {
-        reconcile_batch(&mut self.reconciliation, Duration::from_millis(10), |key| {
-            if let Some(app) = self.apps.get_mut(&key.pid) {
-                self.closed_windows.extend(retain_live_window(
-                    &mut app.windows,
-                    key,
-                    self.recovering,
-                    |window| {
-                        if !window.element.is_live_window()? {
-                            return Ok(false);
-                        }
+        let deadline = Instant::now() + Duration::from_millis(10);
+        reconcile_batch(
+            &mut self.reconciliation,
+            || Instant::now() < deadline,
+            |key, stage| {
+                let app = self.apps.get_mut(&key.pid)?;
+                if stage == Check::Live {
+                    let mut next = None;
+                    self.closed_windows.extend(retain_live_window(
+                        &mut app.windows,
+                        key,
+                        self.recovering,
+                        |window| {
+                            let live = window.is_live()?;
+                            next = live.then_some(Check::Subscriptions);
+                            Ok(live)
+                        },
+                    ));
+                    return next;
+                }
+                let window = app.windows.by_key_mut(key)?;
+                match stage {
+                    Check::Subscriptions => {
                         if let Some(observer) = &app.observer {
                             observer.retry_window(window);
                         }
-                        window.minimized = window.element.flag("AXMinimized")?;
+                        Some(Check::Minimized)
+                    }
+                    Check::Minimized => {
+                        match window.element.flag("AXMinimized") {
+                            Ok(value) => window.minimized = value,
+                            Err(error) => {
+                                eprintln!("tiny-switcher: minimized state for {key:?}: {error:#}")
+                            }
+                        }
+                        Some(Check::Fullscreen)
+                    }
+                    Check::Fullscreen => {
                         window.refresh_fullscreen();
-                        Ok(true)
-                    },
-                ));
-            }
-        });
-        let changed = self.refresh_changed_windows(Instant::now(), |cached, info| {
+                        None
+                    }
+                    Check::Live => unreachable!(),
+                }
+            },
+        );
+        let changed = self.refresh_changed_windows(Instant::now(), deadline, |cached, info| {
             if !cached.is_live()? {
                 return Ok(None);
             }
@@ -277,11 +311,11 @@ impl Tracker {
     fn refresh_changed_windows(
         &mut self,
         now: Instant,
+        deadline: Instant,
         mut read: impl FnMut(&Window, &AppInfo) -> Result<Option<Window>>,
     ) -> bool {
         let mut changed = false;
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(10) {
+        while Instant::now() < deadline {
             let Some(key) = observers::next_changed().or_else(|| self.due_metadata(now)) else {
                 break;
             };
@@ -330,14 +364,14 @@ impl Tracker {
     }
 
     pub fn reconciling_pid(&self, pid: i32) -> bool {
-        self.reconciliation.iter().any(|key| key.pid == pid)
+        self.reconciliation.iter().any(|(key, _)| key.pid == pid)
     }
 
     pub fn prioritize_close(&mut self, pid: i32) {
-        self.reconciliation.retain(|key| key.pid != pid);
+        self.reconciliation.retain(|(key, _)| key.pid != pid);
         if let Some(app) = self.apps.get(&pid) {
             for window in &app.windows {
-                self.reconciliation.push_front(window.key);
+                self.reconciliation.push_front((window.key, Check::Live));
             }
         }
     }
