@@ -115,7 +115,6 @@ struct App {
     discovery: discovery::Discovery,
     scan: DiscoveryState,
     awaiting_workspace_activation: bool,
-    focus_deadline: Option<(Instant, u64)>,
     pending_close: Option<PendingClose>,
     overlay_refresh: Instant,
     browser_icons: BrowserIcons,
@@ -153,7 +152,7 @@ impl App {
     fn suspend_workspace(&mut self) -> Result<()> {
         self.awaiting_workspace_activation = true;
         self.scan.restart();
-        self.cancel_focus();
+        self.history.cancel_focus();
         self.action(Action::Cancel)
     }
 
@@ -226,7 +225,6 @@ pub fn run() -> Result<()> {
             retry_at: None,
         },
         awaiting_workspace_activation: false,
-        focus_deadline: None,
         pending_close: None,
         overlay_refresh: Instant::now(),
         browser_icons: BrowserIcons::start(sender.clone())?,
@@ -387,7 +385,7 @@ pub fn run() -> Result<()> {
                         Event::WorkspaceResumed => resume_workspace = true,
                         Event::UserInteraction => {
                             app.pending_close = None;
-                            app.cancel_focus();
+                            app.history.cancel_focus();
                         }
                         Event::Refresh(pid) => {
                             refresh.insert(pid);

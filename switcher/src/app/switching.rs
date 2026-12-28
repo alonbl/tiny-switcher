@@ -158,7 +158,7 @@ impl App {
                             self.focus_window(target)?;
                         }
                         None => {
-                            self.cancel_focus();
+                            self.history.cancel_focus();
                             native::reopen(selected.pid, self.ui.generation())?;
                         }
                     }

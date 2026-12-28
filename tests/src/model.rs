@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn replacement_and_termination_retire_focus_deadlines() {
+    let mut history = History::default();
+    let now = Instant::now();
+    let key = WindowKey { pid: 1, id: 2 };
+    history.expect_focus(key, 1, now);
+    history.expect_focus(key, 2, now + Duration::from_secs(1));
+    assert_eq!(history.focus_due(now + Duration::from_secs(2)), None);
+    assert_eq!(
+        history.focus_due(now + Duration::from_secs(3)),
+        Some((key, 2))
+    );
+    history.forget(1);
+    assert_eq!(history.focus_due(now + Duration::from_secs(4)), None);
+}
+
 fn entry(pid: i32, id: u32) -> Entry {
     Entry {
         pid,
@@ -330,7 +346,7 @@ fn round_trip_ignores_intermediate_safari_windows_and_stale_activation_reads() {
     history.observe(1, Some(10));
     history.observe(1, Some(11));
     history.observe(2, Some(20));
-    history.expect_focus(WindowKey { pid: 1, id: 11 });
+    history.expect_focus(WindowKey { pid: 1, id: 11 }, 1, Instant::now());
     assert!(!history.observe_activation(1, Some(10)));
     assert!(!history.observe(1, Some(10)));
     assert!(history.observe(1, Some(11)));
@@ -340,7 +356,7 @@ fn round_trip_ignores_intermediate_safari_windows_and_stale_activation_reads() {
     let session = Session::new(Mode::AllWindows, entries.clone(), false, true).unwrap();
     assert_eq!(session.entries[session.selected].window_id, Some(20));
 
-    history.expect_focus(WindowKey { pid: 2, id: 20 });
+    history.expect_focus(WindowKey { pid: 2, id: 20 }, 1, Instant::now());
     assert!(history.observe(2, Some(20)));
     history.order(&mut entries, Some((2, Some(20))));
     let session = Session::new(Mode::AllWindows, entries, false, true).unwrap();
@@ -353,13 +369,13 @@ fn round_trip_ignores_intermediate_safari_windows_and_stale_activation_reads() {
 fn failed_or_interrupted_switches_never_promote_the_requested_window() {
     let mut history = History::default();
     history.observe(2, Some(20));
-    history.expect_focus(WindowKey { pid: 1, id: 11 });
+    history.expect_focus(WindowKey { pid: 1, id: 11 }, 1, Instant::now());
     assert!(!history.observe(1, Some(10)));
     history.cancel_focus();
     assert!(history.observe(1, Some(10)));
     assert_eq!(history.window_rank(1, 11), 0);
 
-    history.expect_focus(WindowKey { pid: 1, id: 11 });
+    history.expect_focus(WindowKey { pid: 1, id: 11 }, 1, Instant::now());
     assert!(!history.observe(3, Some(30)));
     history.cancel_focus(); // User interaction or deadline reconciliation.
     assert!(history.observe(3, Some(30)));
@@ -383,7 +399,7 @@ fn cross_app_focus_bounces_do_not_enter_the_lru_round_trip() {
             (WindowKey { pid: 1, id: 10 }, WindowKey { pid: 2, id: 20 }),
             (WindowKey { pid: 2, id: 20 }, WindowKey { pid: 1, id: 10 }),
         ] {
-            history.expect_focus(target);
+            history.expect_focus(target, 1, Instant::now());
             assert!(!history.observe_activation(3, finder_window));
             assert!(!history.observe(3, finder_window));
             assert_eq!(history.pending_focus(), Some(target));
@@ -409,7 +425,7 @@ fn cross_app_focus_bounces_do_not_enter_the_lru_round_trip() {
                 assert_eq!(session.entries[session.selected].pid, previous.pid);
             }
         }
-        history.expect_focus(WindowKey { pid: 1, id: 10 });
+        history.expect_focus(WindowKey { pid: 1, id: 10 }, 1, Instant::now());
         history.cancel_focus();
         assert!(history.observe_activation(3, finder_window));
         history.order(&mut entries, history.current_focus());
@@ -436,7 +452,7 @@ fn closing_finder_then_round_tripping_keeps_its_placeholder_behind_both_windows(
         history.next_window_after_close(3, entries.clone()),
         Some(WindowKey { pid: 2, id: 20 }),
     );
-    history.expect_focus(WindowKey { pid: 2, id: 20 });
+    history.expect_focus(WindowKey { pid: 2, id: 20 }, 1, Instant::now());
     assert!(history.observe_activation(2, Some(20)));
     assert!(history.settle_focus(Some((2, Some(20)))));
     history.order(&mut entries, history.current_focus());
@@ -451,7 +467,7 @@ fn closing_finder_then_round_tripping_keeps_its_placeholder_behind_both_windows(
         WindowKey { pid: 1, id: 10 },
         WindowKey { pid: 2, id: 20 },
     ] {
-        history.expect_focus(target);
+        history.expect_focus(target, 1, Instant::now());
         assert!(history.observe_activation(target.pid, Some(target.id)));
         assert!(!history.observe_activation(3, None));
         assert!(history.settle_focus(Some((target.pid, Some(target.id)))));
@@ -473,7 +489,7 @@ fn final_focus_must_match_the_window_even_after_an_activation_callback() {
     for actual in [Some((3, None)), Some((2, Some(21))), None] {
         let mut history = History::default();
         history.observe(1, Some(10));
-        history.expect_focus(target);
+        history.expect_focus(target, 1, Instant::now());
         assert!(history.observe_activation(target.pid, Some(target.id)));
         assert!(history.focus_confirmed());
         assert!(!history.settle_focus(actual));
@@ -492,7 +508,7 @@ fn final_focus_must_match_the_window_even_after_an_activation_callback() {
 fn final_focus_can_confirm_a_switch_without_an_activation_callback() {
     let mut history = History::default();
     history.observe(1, Some(10));
-    history.expect_focus(WindowKey { pid: 2, id: 20 });
+    history.expect_focus(WindowKey { pid: 2, id: 20 }, 1, Instant::now());
     assert!(history.settle_focus(Some((2, Some(20)))));
     assert_eq!(history.current_focus(), Some((2, Some(20))));
     assert!(history.window_rank(2, 20) > history.window_rank(1, 10));
@@ -504,7 +520,7 @@ fn fullscreen_focus_bounce_after_confirmation_does_not_replace_previous_app() {
     history.observe(1, Some(11));
     history.observe(1, Some(10));
     history.observe(2, Some(20));
-    history.expect_focus(WindowKey { pid: 1, id: 10 });
+    history.expect_focus(WindowKey { pid: 1, id: 10 }, 1, Instant::now());
     assert!(!history.observe(2, Some(20)));
     assert_eq!(history.pending_focus(), Some(WindowKey { pid: 1, id: 10 }));
     assert!(history.observe_activation(1, Some(10)));
@@ -520,7 +536,7 @@ fn fullscreen_focus_bounce_after_confirmation_does_not_replace_previous_app() {
         let session = Session::new(Mode::AllWindows, entries.clone(), false, true).unwrap();
         assert_eq!(session.entries[session.selected].window_id, Some(20));
     }
-    history.expect_focus(WindowKey { pid: 1, id: 10 });
+    history.expect_focus(WindowKey { pid: 1, id: 10 }, 1, Instant::now());
     history.cancel_focus(); // An explicit mouse click ends the transition guard.
     assert!(history.observe(1, Some(11)));
 }

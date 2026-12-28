@@ -47,7 +47,6 @@ fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
             retry_at: None,
         },
         awaiting_workspace_activation: false,
-        focus_deadline: None,
         pending_close: None,
         overlay_refresh: Instant::now(),
         browser_icons: BrowserIcons::start(sender).unwrap(),

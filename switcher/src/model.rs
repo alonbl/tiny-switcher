@@ -38,6 +38,8 @@ pub struct History {
 struct PendingFocus {
     target: WindowKey,
     confirmed: bool,
+    deadline: Instant,
+    generation: u64,
 }
 
 impl History {
@@ -85,11 +87,20 @@ impl History {
         self.current
     }
 
-    pub fn expect_focus(&mut self, target: WindowKey) {
+    pub fn expect_focus(&mut self, target: WindowKey, generation: u64, now: Instant) {
         self.pending = Some(PendingFocus {
             target,
             confirmed: false,
+            deadline: now + Duration::from_secs(2),
+            generation,
         });
+    }
+
+    pub fn focus_due(&self, now: Instant) -> Option<(WindowKey, u64)> {
+        self.pending
+            .as_ref()
+            .filter(|pending| now >= pending.deadline)
+            .map(|pending| (pending.target, pending.generation))
     }
 
     pub fn pending_focus(&self) -> Option<WindowKey> {
@@ -118,6 +129,9 @@ impl History {
     }
 
     pub fn forget(&mut self, pid: i32) {
+        if self.pending_focus().is_some_and(|target| target.pid == pid) {
+            self.cancel_focus();
+        }
         self.apps.remove(&pid);
         self.windows.retain(|key, _| key.pid != pid);
         if self.current.is_some_and(|(front, _)| front == pid) {
