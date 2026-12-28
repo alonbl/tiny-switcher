@@ -203,6 +203,218 @@ impl App {
     }
 }
 
+#[derive(Default)]
+struct EventBatch {
+    refresh: HashSet<i32>,
+    synchronized: bool,
+    resume_workspace: bool,
+}
+
+struct Maintenance {
+    reconciliation: Instant,
+    last_permissions: Option<native::Permissions>,
+}
+
+impl App {
+    fn handle_event(
+        &mut self,
+        event: Event,
+        batch: &mut EventBatch,
+        hotkeys: &mut hotkeys::Hotkeys,
+        maintenance: &mut Maintenance,
+    ) -> Result<bool> {
+        match event {
+            Event::Input(input) if input.is_cancelled() => {}
+            Event::Input(input) => {
+                hotkeys.finish_input(input);
+                if batch.resume_workspace && !self.awaiting_workspace_activation {
+                    self.resume_workspace()?;
+                    batch.resume_workspace = false;
+                    maintenance.reconciliation = Instant::now();
+                }
+                self.handle_input(input)?;
+            }
+            Event::Mouse(action) => {
+                if let Err(error) = self.mouse_action(action) {
+                    eprintln!("tiny-switcher: mouse action: {error:#}");
+                    if self.session.is_some() {
+                        self.ui.notice(&format!("{error:#}"))?;
+                    } else {
+                        self.ui.error(&format!("{error:#}"))?;
+                    }
+                }
+            }
+            Event::Layout {
+                generation,
+                columns,
+            } => {
+                if let Err(error) = self.layout(generation, columns) {
+                    eprintln!("tiny-switcher: {error:#}");
+                    self.cancel_session(Some(&format!("{error:#}")))?;
+                }
+            }
+            Event::Focus(pid, id) => {
+                if native::frontmost()? == Some(pid) && self.history.observe(pid, id) {
+                    #[cfg(debug_assertions)]
+                    eprintln!("tiny-switcher: observed focus PID {pid} window {id:?}");
+                }
+                if !self.tracker.queue_focused(pid, id) {
+                    batch.refresh.insert(pid);
+                }
+            }
+            Event::Activated {
+                pid,
+                window_id: id,
+                regular,
+            } => {
+                if regular && self.awaiting_workspace_activation {
+                    self.awaiting_workspace_activation = false;
+                    batch.resume_workspace = true;
+                }
+                if self
+                    .pending_close
+                    .as_ref()
+                    .is_some_and(|pending| pending.pid() != pid)
+                {
+                    self.pending_close = None;
+                }
+                if native::frontmost()? == Some(pid) && self.history.observe_activation(pid, id) {
+                    #[cfg(debug_assertions)]
+                    eprintln!("tiny-switcher: observed activation PID {pid} window {id:?}");
+                }
+                if !self.tracker.queue_focused(pid, id) {
+                    batch.refresh.insert(pid);
+                }
+            }
+            Event::WorkspaceSuspended => {
+                self.browser_icons.invalidate();
+                hotkeys.cancel();
+                batch.resume_workspace = false;
+                self.suspend_workspace()?;
+            }
+            Event::WorkspaceResumed => batch.resume_workspace = true,
+            Event::UserInteraction => {
+                self.pending_close = None;
+                self.history.cancel_focus();
+            }
+            Event::Refresh(pid) => {
+                batch.refresh.insert(pid);
+            }
+            Event::ApplicationsChanged => {
+                if !batch.resume_workspace && !batch.synchronized {
+                    self.synchronize()?;
+                    batch.synchronized = true;
+                }
+            }
+            Event::Terminated(pid) => {
+                self.history.forget(pid);
+                self.tracker.apps.remove(&pid);
+                self.browser_icons.changed();
+            }
+            Event::UiClosed => return Ok(false),
+            Event::RequestPermission(permission) => permission.request(),
+            Event::Discovered(windows) => self.discovered(windows),
+            Event::DiscoveryFinished { more } => self.discovery_finished(more),
+            Event::ReopenFinished(generation, error) => {
+                if let Some(message) = error {
+                    self.report_activation_error(generation, &message)?;
+                }
+            }
+            Event::Favicons(loaded) => self.browser_icons.loaded(&mut self.ui, loaded)?,
+            Event::RequestFaviconAccess => self.browser_icons.request_access()?,
+            Event::FaviconBatchDrained(generation) => self.browser_icons.drained(generation),
+            Event::RetryFavicons(generation, page_id) => {
+                self.browser_icons
+                    .retry(&self.ui, generation, page_id, Instant::now());
+            }
+            Event::BrowserDocument(document) => self.browser_icons.document(document),
+        }
+
+        Ok(true)
+    }
+
+    fn finish_batch(
+        &mut self,
+        batch: EventBatch,
+        hotkeys: &mut hotkeys::Hotkeys,
+        maintenance: &mut Maintenance,
+    ) -> Result<()> {
+        if self.check_layout_timeout(Instant::now())? {
+            hotkeys.cancel();
+        }
+        if batch.resume_workspace && !self.awaiting_workspace_activation {
+            self.resume_workspace()?;
+            maintenance.reconciliation = Instant::now();
+        }
+        if matches!(self.scan, DiscoveryState::Ready {retry_at: Some(due), ..} if Instant::now() >= due)
+        {
+            self.discover()?;
+        }
+        self.check_focus_transition()?;
+        if !self.awaiting_workspace_activation {
+            let was_reconciling = self.tracker.is_reconciling();
+            if self.tracker.reconcile() {
+                self.browser_icons.changed();
+            }
+            if was_reconciling && !self.tracker.is_reconciling() {
+                maintenance.reconciliation = Instant::now();
+                self.overlay_refresh = Instant::now() + OVERLAY_REFRESH;
+                self.discover()?;
+            }
+            for pid in batch.refresh {
+                self.browser_icons.changed();
+                if let Err(error) = self.tracker.refresh(pid) {
+                    eprintln!("tiny-switcher: refresh PID {pid}: {error:#}");
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn maintain(&mut self, maintenance: &mut Maintenance) -> Result<()> {
+        if self.stopping() {
+            return Ok(());
+        }
+        if let Err(error) = self.check_closed_window() {
+            self.pending_close = None;
+            eprintln!("tiny-switcher: close handoff: {error:#}");
+            self.ui.error(&format!(
+                "Cannot switch after closing the last window: {error:#}"
+            ))?;
+        }
+        if let Err(error) = self.refresh_overlay() {
+            eprintln!("tiny-switcher: refresh overlay: {error:#}");
+            self.ui
+                .notice(&format!("Cannot update switcher: {error:#}"))?;
+        }
+        if let Some(session) = self.session.as_ref() {
+            self.ui
+                .reveal(session, Instant::now(), hotkeys::command_down())?;
+        }
+        self.browser_icons.tick(
+            &mut self.tracker,
+            &mut self.ui,
+            self.session.as_ref(),
+            Instant::now(),
+        )?;
+        // Reconcile application lifecycle only, not a substitute for focus notifications.
+        if !self.tracker.is_reconciling()
+            && maintenance.reconciliation.elapsed() >= RECONCILE_INTERVAL
+        {
+            let permissions = native::Permissions::read();
+            if maintenance.last_permissions != Some(permissions) {
+                self.ui.permissions(permissions, false)?;
+                maintenance.last_permissions = Some(permissions);
+            }
+            self.synchronize()?;
+            maintenance.reconciliation = Instant::now();
+        }
+
+        Ok(())
+    }
+}
+
 pub fn run() -> Result<()> {
     let _lock = state_lock("instance.lock")
         .context("tiny-switcher is already running or its instance lock is unavailable")?;
@@ -289,7 +501,10 @@ pub fn run() -> Result<()> {
             "tiny-switcher {VERSION} (build {BUILD}): ready (PID {}); Cmd-Tab all windows, Cmd-` app windows, Shift reverses, Escape cancels",
             std::process::id()
         );
-        let mut reconciliation = Instant::now();
+        let mut maintenance = Maintenance {
+            reconciliation: Instant::now(),
+            last_permissions,
+        };
         while !app.stopping() {
             objc::rc::autoreleasepool(|| -> Result<()> {
                 workspace.pump_events(EVENT_POLL)?;
@@ -297,196 +512,19 @@ pub fn run() -> Result<()> {
                     return Ok(());
                 }
                 hotkeys.poll(app.session.is_some())?;
-                let mut refresh = HashSet::new();
-                let mut synchronized = false;
-                let mut resume_workspace = false;
+                let mut batch = EventBatch::default();
                 for event in receiver.try_iter().take(EVENT_BATCH) {
-                    if app.stopping() {
-                        return Ok(());
-                    }
-                    match event {
-                        Event::Input(input) if input.is_cancelled() => {}
-                        Event::Input(input) => {
-                            hotkeys.finish_input(input);
-                            if resume_workspace && !app.awaiting_workspace_activation {
-                                app.resume_workspace()?;
-                                resume_workspace = false;
-                                reconciliation = Instant::now();
-                            }
-                            app.handle_input(input)?;
-                        }
-                        Event::Mouse(action) => {
-                            if let Err(error) = app.mouse_action(action) {
-                                eprintln!("tiny-switcher: mouse action: {error:#}");
-                                if app.session.is_some() {
-                                    app.ui.notice(&format!("{error:#}"))?;
-                                } else {
-                                    app.ui.error(&format!("{error:#}"))?;
-                                }
-                            }
-                        }
-                        Event::Layout {
-                            generation,
-                            columns,
-                        } => {
-                            if let Err(error) = app.layout(generation, columns) {
-                                eprintln!("tiny-switcher: {error:#}");
-                                app.cancel_session(Some(&format!("{error:#}")))?;
-                            }
-                        }
-                        Event::Focus(pid, id) => {
-                            if native::frontmost()? == Some(pid) && app.history.observe(pid, id) {
-                                #[cfg(debug_assertions)]
-                                eprintln!("tiny-switcher: observed focus PID {pid} window {id:?}");
-                            }
-                            if !app.tracker.queue_focused(pid, id) {
-                                refresh.insert(pid);
-                            }
-                        }
-                        Event::Activated {
-                            pid,
-                            window_id: id,
-                            regular,
-                        } => {
-                            if regular && app.awaiting_workspace_activation {
-                                app.awaiting_workspace_activation = false;
-                                resume_workspace = true;
-                            }
-                            if app
-                                .pending_close
-                                .as_ref()
-                                .is_some_and(|pending| pending.pid() != pid)
-                            {
-                                app.pending_close = None;
-                            }
-                            if native::frontmost()? == Some(pid)
-                                && app.history.observe_activation(pid, id)
-                            {
-                                #[cfg(debug_assertions)]
-                                eprintln!(
-                                    "tiny-switcher: observed activation PID {pid} window {id:?}"
-                                );
-                            }
-                            if !app.tracker.queue_focused(pid, id) {
-                                refresh.insert(pid);
-                            }
-                        }
-                        Event::WorkspaceSuspended => {
-                            app.browser_icons.invalidate();
-                            hotkeys.cancel();
-                            resume_workspace = false;
-                            app.suspend_workspace()?;
-                        }
-                        Event::WorkspaceResumed => resume_workspace = true,
-                        Event::UserInteraction => {
-                            app.pending_close = None;
-                            app.history.cancel_focus();
-                        }
-                        Event::Refresh(pid) => {
-                            refresh.insert(pid);
-                        }
-                        Event::ApplicationsChanged => {
-                            if !resume_workspace && !synchronized {
-                                app.synchronize()?;
-                                synchronized = true;
-                            }
-                        }
-                        Event::Terminated(pid) => {
-                            app.history.forget(pid);
-                            app.tracker.apps.remove(&pid);
-                            app.browser_icons.changed();
-                        }
-                        Event::UiClosed => return Ok(()),
-                        Event::RequestPermission(permission) => permission.request(),
-                        Event::Discovered(windows) => app.discovered(windows),
-                        Event::DiscoveryFinished { more } => app.discovery_finished(more),
-                        Event::ReopenFinished(generation, error) => {
-                            if let Some(message) = error {
-                                app.report_activation_error(generation, &message)?;
-                            }
-                        }
-                        Event::Favicons(loaded) => app.browser_icons.loaded(&mut app.ui, loaded)?,
-                        Event::RequestFaviconAccess => app.browser_icons.request_access()?,
-                        Event::FaviconBatchDrained(generation) => {
-                            app.browser_icons.drained(generation)
-                        }
-                        Event::RetryFavicons(generation, page_id) => {
-                            app.browser_icons
-                                .retry(&app.ui, generation, page_id, Instant::now());
-                        }
-                        Event::BrowserDocument(document) => app.browser_icons.document(document),
-                    }
-                    if app.stopping() {
+                    if app.stopping()
+                        || !app.handle_event(event, &mut batch, &mut hotkeys, &mut maintenance)?
+                        || app.stopping()
+                    {
                         return Ok(());
                     }
                     app.drain_actions()?;
                 }
-                if app.stopping() {
-                    return Ok(());
-                }
-                if app.check_layout_timeout(Instant::now())? {
-                    hotkeys.cancel();
-                }
-                if resume_workspace && !app.awaiting_workspace_activation {
-                    app.resume_workspace()?;
-                    reconciliation = Instant::now();
-                }
-                if matches!(app.scan, DiscoveryState::Ready {retry_at: Some(due), ..} if Instant::now() >= due)
-                {
-                    app.discover()?;
-                }
-                app.check_focus_transition()?;
-                if !app.awaiting_workspace_activation {
-                    let was_reconciling = app.tracker.is_reconciling();
-                    if app.tracker.reconcile() {
-                        app.browser_icons.changed();
-                    }
-                    if was_reconciling && !app.tracker.is_reconciling() {
-                        reconciliation = Instant::now();
-                        app.overlay_refresh = Instant::now() + OVERLAY_REFRESH;
-                        app.discover()?;
-                    }
-                    for pid in refresh {
-                        app.browser_icons.changed();
-                        if let Err(error) = app.tracker.refresh(pid) {
-                            eprintln!("tiny-switcher: refresh PID {pid}: {error:#}");
-                        }
-                    }
-                }
-                if app.stopping() {
-                    return Ok(());
-                }
-                if let Err(error) = app.check_closed_window() {
-                    app.pending_close = None;
-                    eprintln!("tiny-switcher: close handoff: {error:#}");
-                    app.ui.error(&format!(
-                        "Cannot switch after closing the last window: {error:#}"
-                    ))?;
-                }
-                if let Err(error) = app.refresh_overlay() {
-                    eprintln!("tiny-switcher: refresh overlay: {error:#}");
-                    app.ui
-                        .notice(&format!("Cannot update switcher: {error:#}"))?;
-                }
-                if let Some(session) = app.session.as_ref() {
-                    app.ui
-                        .reveal(session, Instant::now(), hotkeys::command_down())?;
-                }
-                app.browser_icons.tick(
-                    &mut app.tracker,
-                    &mut app.ui,
-                    app.session.as_ref(),
-                    Instant::now(),
-                )?;
-                // Reconcile application lifecycle only, not a substitute for focus notifications.
-                if !app.tracker.is_reconciling() && reconciliation.elapsed() >= RECONCILE_INTERVAL {
-                    let permissions = native::Permissions::read();
-                    if last_permissions != Some(permissions) {
-                        app.ui.permissions(permissions, false)?;
-                        last_permissions = Some(permissions);
-                    }
-                    app.synchronize()?;
-                    reconciliation = Instant::now();
+                if !app.stopping() {
+                    app.finish_batch(batch, &mut hotkeys, &mut maintenance)?;
+                    app.maintain(&mut maintenance)?;
                 }
                 Ok(())
             })?;
