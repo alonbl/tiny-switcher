@@ -24,7 +24,7 @@ extension SwitcherUI {
         minimized: false, closed: false, fullscreen: nil)
     }
     fixture.paused = true
-    ui.overlay.show(mode: .allWindows, entries: entries, selected: 0)
+    ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 0)
     try await waitUntil { fixture.requests == [1] }
     let first = ui.overlay.cards[0]
     let last = ui.overlay.cards[63]
@@ -66,9 +66,9 @@ extension SwitcherUI {
       throw UiError("Unselected tiles were not captured serially")
     }
     fixture.paused = true
-    ui.overlay.show(mode: .allWindows, entries: entries, selected: 0)
+    ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 0)
     try await waitUntil { ui.overlay.previews.inFlight != nil }
-    ui.overlay.show(mode: .allWindows, entries: entries, selected: 2)
+    ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 2)
     fixture.paused = false
     try await waitUntil { !ui.overlay.previews.capturing }
     guard ui.overlay.cards.allSatisfy({ $0.preview.image != nil }) else {
@@ -104,8 +104,7 @@ extension SwitcherUI {
     fixture.paused = true
     fixture.failIDs = []
     for card in ui.overlay.cards { card.lastAttempt = nil }
-    ui.overlay.selectedIndex = 1
-    ui.overlay.previews.requestPreviews()
+    ui.overlay.select(1, generation: 1)
     try await waitUntil { ui.overlay.previews.inFlight != nil }
     guard ui.overlay.cards[1].preview.image === previousImages[1],
       ui.overlay.cards[1].previewMessage.stringValue
@@ -120,7 +119,7 @@ extension SwitcherUI {
     }
     ui.overlay.hide()
     fixture.paused = true
-    ui.overlay.show(mode: .allWindows, entries: entries, selected: 1)
+    ui.overlay.show(generation: 2, mode: .allWindows, entries: entries, selected: 1)
     try await waitUntil { ui.overlay.previews.inFlight != nil }
     ui.overlay.hide()
     fixture.paused = false
@@ -131,7 +130,7 @@ extension SwitcherUI {
       throw UiError("A retired capture repopulated the hidden grid")
     }
     fixture.failIDs = [2]
-    ui.overlay.show(mode: .allWindows, entries: entries, selected: 1)
+    ui.overlay.show(generation: 3, mode: .allWindows, entries: entries, selected: 1)
     try await waitUntil { !ui.overlay.previews.capturing }
     guard ui.overlay.cards[0].preview.image != nil, ui.overlay.cards[2].preview.image != nil,
       ui.overlay.cards[1].preview.image == nil, ui.overlay.cards[1].lastError != nil
@@ -148,7 +147,8 @@ extension SwitcherUI {
       minimized: false, closed: false, fullscreen: nil)
     fixture.failIDs = [1]
     let requestCount = fixture.requests.count
-    ui.overlay.show(mode: .allWindows, entries: [closed, unresolved, entries[0]], selected: 0)
+    ui.overlay.show(
+      generation: 4, mode: .allWindows, entries: [closed, unresolved, entries[0]], selected: 0)
     try await waitUntil { !ui.overlay.previews.capturing }
     for card in ui.overlay.cards { card.layoutSubtreeIfNeeded() }
     guard ui.overlay.cards[0].previewMessage.stringValue == "[Closed]",
@@ -162,12 +162,13 @@ extension SwitcherUI {
       throw UiError(
         "Closed, unresolved and failed previews were not distinguished inside the preview")
     }
-    ui.overlay.show(mode: .allWindows, entries: [closed, unresolved], selected: 0)
+    ui.overlay.show(generation: 4, mode: .allWindows, entries: [closed, unresolved], selected: 0)
     guard ui.overlay.previews.refreshTimer == nil else {
       throw UiError("Windowless tiles kept a preview timer alive")
     }
     fixture.failIDs = []
-    ui.overlay.show(mode: .allWindows, entries: [entries[0], unresolved], selected: 0)
+    ui.overlay.show(
+      generation: 4, mode: .allWindows, entries: [entries[0], unresolved], selected: 0)
     try await waitUntil { !ui.overlay.previews.capturing }
     guard ui.overlay.cards[0].preview.image != nil, ui.overlay.cards[0].previewMessage.isHidden
     else {
@@ -237,5 +238,11 @@ extension SwitcherUI {
       throw UiError("Delayed presentation lost the prepared selection")
     }
     try await waitUntil { !capture.requests.isEmpty }
+    ui.receive(.prepare(mode: .appWindows, selected: 0, entries: entries, generation: 3))
+    ui.receive(.select(generation: 2, selected: 1))
+    guard ui.overlay.presentation == .prepared, !ui.overlay.panel.isVisible,
+      ui.overlay.sessionGeneration == 3, ui.overlay.selectedIndex == 0,
+      ui.overlay.previews.pending.isEmpty
+    else { throw UiError("A replacement preparation inherited the visible session") }
   }
 }

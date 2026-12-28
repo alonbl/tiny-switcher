@@ -63,14 +63,17 @@ extension SwitcherUI {
     let fixture = FixtureCapture()
     var output: [Data] = []
     let ui = SwitcherUI(capture: fixture, responseOutput: { output.append($0) })
-    defer { ui.overlay.hide() }
+    defer {
+      fixture.paused = false
+      ui.overlay.hide()
+    }
     let entries = (1...3).map {
       Entry(
         pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
         minimized: false, closed: false, fullscreen: nil)
     }
-    ui.overlay.sessionGeneration = 1
-    ui.overlay.render(mode: .allWindows, entries: Array(entries.prefix(2)), selected: 0)
+    ui.overlay.prepare(
+      generation: 1, mode: .allWindows, entries: Array(entries.prefix(2)), selected: 0)
     let first = ui.overlay.cards[0]
     let second = ui.overlay.cards[1]
     let image = try await fixture.image(pid: getpid(), id: 1, fullscreen: nil)
@@ -82,18 +85,17 @@ extension SwitcherUI {
     let renamed = Entry(
       pid: getpid(), windowID: 1, title: "Renamed", appName: "Test",
       minimized: true, closed: false, fullscreen: nil)
-    ui.overlay.render(mode: .allWindows, entries: [entries[1], renamed, entries[2]], selected: 1)
+    fixture.paused = true
+    ui.overlay.show(
+      generation: 1, mode: .allWindows, entries: [entries[1], renamed, entries[2]], selected: 1)
     guard ui.overlay.cards[0] === second, ui.overlay.cards[1] === first,
       first.preview.image === preview, first.icon.image === icon, !first.browserBadge.isHidden,
       first.title.stringValue == "Test: Renamed", first.stateBadge.toolTip == "Minimized",
       fixture.clears == clears
     else { throw UiError("Metadata updates or insertion discarded retained cards and images") }
-    ui.overlay.presentation = .visible
+    output.removeAll()
     first.closeButton.performClick(nil)
     guard output.count == 1 else { throw UiError("Updated card lost its mouse action") }
-    fixture.paused = true
-    ui.overlay.selectedIndex = 1
-    ui.overlay.previews.requestPreviews()
     let deadline = ProcessInfo.processInfo.systemUptime + 3
     while ui.overlay.previews.inFlight == nil {
       guard ProcessInfo.processInfo.systemUptime < deadline else {
@@ -104,27 +106,23 @@ extension SwitcherUI {
     guard ui.overlay.previews.inFlight === first else {
       throw UiError("Selected updated card was not captured")
     }
-    ui.overlay.render(
-      mode: .allWindows, entries: [entries[1], entries[0], entries[2]], selected: 1)
+    ui.overlay.show(
+      generation: 1, mode: .allWindows, entries: [entries[1], entries[0], entries[2]], selected: 1)
+    fixture.pauseOnNextRequest = true
     fixture.paused = false
-    while ui.overlay.previews.capturing {
+    while !fixture.paused {
       guard ProcessInfo.processInfo.systemUptime < deadline else {
         throw UiError("Metadata-retired capture did not finish")
       }
       try await Task.sleep(for: .milliseconds(5))
     }
-    guard first.preview.image === preview, first.stateBadge.isHidden else {
+    guard first.preview.image === preview, first.stateBadge.isHidden,
+      ui.overlay.previews.inFlight === first
+    else {
       throw UiError("A pre-update capture replaced the retained preview or left a stale badge")
     }
-    fixture.paused = true
-    ui.overlay.previews.requestPreviews()
-    while ui.overlay.previews.inFlight == nil {
-      guard ProcessInfo.processInfo.systemUptime < deadline else {
-        throw UiError("Updated card did not retry capture")
-      }
-      try await Task.sleep(for: .milliseconds(5))
-    }
-    ui.overlay.render(mode: .allWindows, entries: [entries[1], entries[2]], selected: 0)
+    ui.overlay.show(
+      generation: 1, mode: .allWindows, entries: [entries[1], entries[2]], selected: 0)
     first.closeButton.performClick(nil)
     guard output.count == 1, first.preview.image == nil, first.icon.image === first.appIcon else {
       throw UiError("Retired card retained images or emitted an action")
@@ -139,7 +137,7 @@ extension SwitcherUI {
     guard first.preview.image == nil, ui.overlay.cards[0] === second else {
       throw UiError("Retired capture repopulated a removed card")
     }
-    ui.overlay.render(mode: .allWindows, entries: entries, selected: 0)
+    ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 0)
     guard ui.overlay.cards[0] !== first, ui.overlay.cards[1] === second else {
       throw UiError("Reinserted window reused a retired card")
     }

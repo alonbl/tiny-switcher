@@ -42,6 +42,7 @@ final class FixtureCapture: WindowCapturing {
   var maximumActive = 0
   var clears = 0
   var paused = false
+  var pauseOnNextRequest = false
   var failIDs: Set<UInt32> = []
   private var active = 0
   func requestAccess() async throws {
@@ -54,6 +55,10 @@ final class FixtureCapture: WindowCapturing {
   func clear() { clears += 1 }
   func image(pid: Int32, id: UInt32, fullscreen: Bool?) async throws -> CGImage {
     requests.append(id)
+    if pauseOnNextRequest {
+      paused = true
+      pauseOnNextRequest = false
+    }
     active += 1
     maximumActive = max(maximumActive, active)
     defer { active -= 1 }

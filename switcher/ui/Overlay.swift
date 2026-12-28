@@ -19,13 +19,12 @@ final class OverlayController: NSObject {
   let rows = FlippedView()
   let panelMessage = NSTextField(wrappingLabelWithString: "")
   let previews: PreviewScheduler
-  var presentation: Presentation = .idle
+  private(set) var presentation: Presentation = .idle
   var visible: Bool { presentation == .visible }
   private var prepared: Bool { presentation != .idle }
   private(set) var cards: [WindowCard] = []
-  var selectedIndex = 0
-  var sessionGeneration: UInt64 = 0
-  private var renderedSessionGeneration: UInt64 = 0
+  private(set) var selectedIndex = 0
+  private(set) var sessionGeneration: UInt64 = 0
   private var mode: SwitcherMode?
   private let output: ResponseOutput
   private let faviconImages = FaviconImages()
@@ -158,10 +157,11 @@ final class OverlayController: NSObject {
     rows.scrollToVisible(cards[selected].frame)
   }
 
-  func render(mode: SwitcherMode, entries: [Entry], selected: Int) {
+  private func render(generation: UInt64, mode: SwitcherMode, entries: [Entry], selected: Int) {
     rendering = true
     defer { rendering = false }
-    let newSession = self.mode != mode || renderedSessionGeneration != sessionGeneration
+    let newSession = self.mode != mode || generation != sessionGeneration
+    sessionGeneration = generation
     let frame = panelFrame()
     panelMessage.isHidden = true
     // AppKit can round the requested panel origin to whole points.
@@ -219,7 +219,6 @@ final class OverlayController: NSObject {
       card.removeFromSuperview()
     }
     cardsByIdentity = Dictionary(uniqueKeysWithValues: cards.map { ($0.entry.identity, $0) })
-    renderedSessionGeneration = sessionGeneration
     self.mode = mode
     selectedIndex = selected
     gridSize = scroll.contentSize
@@ -248,16 +247,22 @@ final class OverlayController: NSObject {
     if revealSelection { rows.scrollToVisible(cards[selected].frame) }
   }
 
-  func prepare(mode: SwitcherMode, entries: [Entry], selected: Int) {
-    render(mode: mode, entries: entries, selected: selected)
-    if !visible { presentation = .prepared }
+  func prepare(generation: UInt64, mode: SwitcherMode, entries: [Entry], selected: Int) {
+    if visible { hide() }
+    render(generation: generation, mode: mode, entries: entries, selected: selected)
+    presentation = .prepared
+    reportLayout()
+  }
+
+  private func reportLayout() {
     let layout = LayoutResponse(generation: sessionGeneration, columns: columns)
     if layout != reportedLayout, output.send(.layout(layout)) { reportedLayout = layout }
   }
 
-  func show(mode: SwitcherMode, entries: [Entry], selected: Int) {
-    prepare(mode: mode, entries: entries, selected: selected)
+  func show(generation: UInt64, mode: SwitcherMode, entries: [Entry], selected: Int) {
+    render(generation: generation, mode: mode, entries: entries, selected: selected)
     presentation = .visible
+    reportLayout()
     panel.orderFrontRegardless()
     previews.requestPreviews()
   }

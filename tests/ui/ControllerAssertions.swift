@@ -72,8 +72,7 @@ extension SwitcherUI {
     let entry = Entry(
       pid: getpid(), windowID: 42, title: "Fixture", appName: "Test", minimized: false,
       closed: false, fullscreen: nil)
-    ui.overlay.sessionGeneration = 1
-    ui.overlay.show(mode: .allWindows, entries: [entry], selected: 0)
+    ui.overlay.show(generation: 1, mode: .allWindows, entries: [entry], selected: 0)
     output.removeAll()
     defer { ui.overlay.hide() }
     let card = ui.overlay.cards[0]
@@ -106,14 +105,13 @@ extension SwitcherUI {
       throw UiError("Preview click did not select its target")
     }
     ui.overlay.hide()
-    ui.overlay.sessionGeneration = 2
-    ui.overlay.show(mode: .allWindows, entries: [entry], selected: 0)
+    ui.overlay.show(generation: 2, mode: .allWindows, entries: [entry], selected: 0)
     let beforeRetiredClick = output.count
     card.closeButton.performClick(nil)
     guard output.count == beforeRetiredClick else {
       throw UiError("Retired tile sent an action into a new session")
     }
-    ui.overlay.show(mode: .appWindows, entries: [], selected: 0)
+    ui.overlay.show(generation: 3, mode: .appWindows, entries: [], selected: 0)
     ui.menuBar.showNotice("Fixture close refused")
     guard ui.overlay.panel.isVisible, ui.overlay.cards.isEmpty,
       ui.overlay.panelMessage.stringValue == "Fixture close refused",

@@ -249,7 +249,7 @@ extension SwitcherUI {
       try await Task.sleep(for: .milliseconds(5))
     }
     let firstIcon = ui.overlay.cards[0].icon.image
-    ui.overlay.render(mode: .allWindows, entries: entries.reversed(), selected: 1)
+    ui.overlay.prepare(generation: 1, mode: .allWindows, entries: entries.reversed(), selected: 1)
     let miss = Favicon(
       pid: getpid(), windowID: 1, pageID: nil, data: nil, status: "Unavailable")
     ui.receive(.favicons(generation: 2, icons: [miss]))
@@ -261,9 +261,9 @@ extension SwitcherUI {
     else {
       throw UiError("Favicon delivery did not follow the reordered window")
     }
-    ui.overlay.render(mode: .allWindows, entries: [entries[1]], selected: 0)
+    ui.overlay.prepare(generation: 1, mode: .allWindows, entries: [entries[1]], selected: 0)
     ui.receive(.favicons(generation: 1, icons: [icons[0]]))
-    ui.overlay.render(mode: .allWindows, entries: entries, selected: 0)
+    ui.overlay.prepare(generation: 1, mode: .allWindows, entries: entries, selected: 0)
     try await Task.sleep(for: .milliseconds(20))
     guard ui.overlay.cards[0].browserBadge.isHidden, !ui.overlay.cards[1].browserBadge.isHidden
     else {
@@ -271,8 +271,7 @@ extension SwitcherUI {
     }
     ui.overlay.hide()
     ui.receive(.favicons(generation: 1, icons: icons))
-    ui.overlay.sessionGeneration = 2
-    ui.overlay.render(mode: .allWindows, entries: entries, selected: 0)
+    ui.overlay.prepare(generation: 2, mode: .allWindows, entries: entries, selected: 0)
     try await Task.sleep(for: .milliseconds(20))
     guard ui.overlay.cards.allSatisfy({ $0.browserBadge.isHidden }) else {
       throw UiError("Hidden or retired favicon results leaked into a new session")
