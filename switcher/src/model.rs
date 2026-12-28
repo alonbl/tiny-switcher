@@ -163,6 +163,12 @@ impl History {
     }
 
     pub fn next_window_after_close(&self, pid: i32, mut entries: Vec<Entry>) -> Option<WindowKey> {
+        if !entries
+            .iter()
+            .any(|entry| entry.pid == pid && entry.window_id.is_none() && entry.closed)
+        {
+            return None;
+        }
         entries.retain(|entry| entry.pid != pid && entry.window_id.is_some());
         self.order(&mut entries, None);
         entries

@@ -35,7 +35,8 @@ architecture, signing, and release maintenance are documented in
   The app decides whether to create a window. Finder remains included even
   when only its desktop is available.
 - **Cmd-W outside the switcher:** passes through to the app. If its last tracked
-  window is confirmed closed within two seconds, focus moves to the most recently
+  window is confirmed closed within two seconds and no unresolved windows remain
+  on other Spaces, focus moves to the most recently
   used remaining window of another app. It does not reopen windowless apps. Other key presses,
   mouse clicks, or switching apps cancel the pending handoff; save dialogs and
   cancelled closes do not cause a switch.

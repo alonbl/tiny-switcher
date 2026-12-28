@@ -85,6 +85,7 @@ struct App {
 
 struct PendingClose {
     window: native::Window,
+    awaiting_inventory: bool,
     deadline: Instant,
     next_check: Instant,
 }
@@ -278,6 +279,7 @@ impl App {
                     eprintln!("tiny-switcher: watching Cmd-W closure of {:?}", window.key);
                     self.pending_close = Some(PendingClose {
                         window: window.clone(),
+                        awaiting_inventory: false,
                         deadline: Instant::now() + Duration::from_secs(2),
                         next_check: Instant::now() + Duration::from_millis(100),
                     });
@@ -546,19 +548,26 @@ impl App {
             self.pending_close = None;
             return Ok(());
         }
-        if pending.window.is_live()? {
+        if !pending.awaiting_inventory {
+            if pending.window.is_live()? {
+                return Ok(());
+            }
+            pending.awaiting_inventory = true;
+            self.tracker.refresh(pid)?;
+            self.synchronize()?;
+            // Let bounded reconciliation retire stale handles before deciding.
             return Ok(());
         }
+        if self.tracker.is_reconciling() {
+            return Ok(());
+        }
+        let deadline = pending.deadline;
         self.pending_close = None;
         self.tracker.refresh(pid)?;
-        if let Some(app) = self.tracker.apps.get(&pid) {
-            for window in &app.windows {
-                if window.is_live()? {
-                    return Ok(());
-                }
-            }
-        }
         self.synchronize()?;
+        if Instant::now() >= deadline || native::frontmost()? != Some(pid) {
+            return Ok(());
+        }
         if let Some(target) = self
             .history
             .next_window_after_close(pid, self.entries(Mode::AllWindows, None))

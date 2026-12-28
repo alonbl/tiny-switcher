@@ -23,15 +23,26 @@ fn close_handoff_uses_window_lru_without_reopening_windowless_apps() {
     windowless.window_id = None;
     let mut minimized = entry(2, 20);
     minimized.minimized = true;
+    let mut source = entry(1, 10);
+    assert_eq!(
+        history.next_window_after_close(1, vec![source.clone(), minimized.clone()]),
+        None
+    );
+    source.window_id = None;
+    assert_eq!(
+        history.next_window_after_close(1, vec![source.clone(), minimized.clone()]),
+        None
+    );
+    source.closed = true;
     assert_eq!(
         history.next_window_after_close(
             1,
-            vec![entry(1, 10), entry(3, 30), windowless.clone(), minimized],
+            vec![source.clone(), entry(3, 30), windowless.clone(), minimized],
         ),
         Some(WindowKey { pid: 2, id: 20 }),
     );
     assert_eq!(
-        history.next_window_after_close(1, vec![entry(1, 10), windowless]),
+        history.next_window_after_close(1, vec![source, windowless]),
         None,
     );
 }
