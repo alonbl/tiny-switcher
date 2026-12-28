@@ -47,7 +47,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var renderedSessionGeneration: UInt64 = 0
   let responseOutput: (Data) throws -> Void
   private let faviconImages = FaviconImages()
-  private var faviconResults: [Favicon] = []
+  private var cardsByIdentity: [Entry.Identity: WindowCard] = [:]
   private var columns = 1
   private var reportedLayout: LayoutResponse?
 
@@ -303,13 +303,10 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     case .notice(let text): showNotice(text)
     case .favicons(let generation, let icons):
       if prepared, generation == sessionGeneration {
-        let active = Set(cards.map { $0.entry.identity })
-        for icon in icons
-        where active.contains(Entry.Identity(pid: icon.pid, windowID: icon.windowID)) {
-          faviconResults.removeAll { $0.pid == icon.pid && $0.windowID == icon.windowID }
-          faviconResults.append(icon)
+        for icon in icons {
+          let identity = Entry.Identity(pid: icon.pid, windowID: icon.windowID)
+          cardsByIdentity[identity]?.favicon(icon, images: faviconImages)
         }
-        applyFavicons()
       }
     case .faviconAccess(let available):
       if available {
@@ -319,16 +316,6 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
           "Cannot read Safari's favicon cache. Add tiny-switcher in Full Disk Access, enable it, then restart."
         )
         openPrivacy("Privacy_AllFiles")
-      }
-    }
-  }
-
-  private func applyFavicons() {
-    for card in cards {
-      if let result = faviconResults.first(where: {
-        $0.pid == card.entry.pid && $0.windowID == card.entry.windowID
-      }) {
-        card.favicon(result, images: faviconImages)
       }
     }
   }
@@ -345,7 +332,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   private func sendMouseAction(_ command: MouseCommand, card: WindowCard, generation: UInt64) {
-    guard visible, generation == sessionGeneration, cards.contains(where: { $0 === card })
+    guard visible, generation == sessionGeneration, cardsByIdentity[card.entry.identity] === card
     else { return }
     send(
       .mouse(
@@ -377,11 +364,6 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
       || (entries.indices.contains(selected)
         && entries[selected].identity != previousSelection
         && entries.contains { $0.identity == previousSelection })
-    if renderedSessionGeneration != sessionGeneration { faviconResults.removeAll() }
-    let active = Set(entries.map(\.identity))
-    faviconResults.removeAll {
-      !active.contains(Entry.Identity(pid: $0.pid, windowID: $0.windowID))
-    }
     layoutPanel()
     panelMessage.isHidden = true
     if newSession {
@@ -394,11 +376,11 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
         card.removeFromSuperview()
       }
       cards.removeAll()
+      cardsByIdentity.removeAll()
     }
-    var previous = Dictionary(uniqueKeysWithValues: cards.map { ($0.entry.identity, $0) })
     let token = sessionGeneration
     cards = entries.map { entry in
-      if let card = previous.removeValue(forKey: entry.identity) {
+      if let card = cardsByIdentity.removeValue(forKey: entry.identity) {
         card.update(entry)
         return card
       } else {
@@ -419,13 +401,13 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return card
       }
     }
-    for card in previous.values {
+    for card in cardsByIdentity.values {
       card.clearPreview()
       card.clearFavicon()
       card.removeFromSuperview()
     }
-    pending.removeAll { candidate in !cards.contains(where: { $0 === candidate }) }
-    applyFavicons()
+    cardsByIdentity = Dictionary(uniqueKeysWithValues: cards.map { ($0.entry.identity, $0) })
+    pending.removeAll { cardsByIdentity[$0.entry.identity] !== $0 }
     renderedSessionGeneration = sessionGeneration
     self.mode = mode
     selectedIndex = selected
@@ -523,7 +505,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
           let image = try await capture.image(
             pid: card.entry.pid, id: id, fullscreen: card.entry.fullscreen)
           guard visible, generation == token, card.previewRevision == revision,
-            cards.contains(where: { $0 === card }),
+            cardsByIdentity[card.entry.identity] === card,
             scroll.documentVisibleRect.intersects(card.frame)
           else { continue }
           card.preview.image = NSImage(cgImage: image, size: .zero)
@@ -531,7 +513,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
           card.status(nil)
         } catch {
           guard visible, generation == token, card.previewRevision == revision,
-            cards.contains(where: { $0 === card }),
+            cardsByIdentity[card.entry.identity] === card,
             scroll.documentVisibleRect.intersects(card.frame)
           else { continue }
           let message = "Preview unavailable: \(error)"
@@ -566,7 +548,6 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
       card.clearPreview()
       card.clearFavicon()
     }
-    faviconResults.removeAll()
     capture.clear()
     panel.orderOut(nil)
     clearNotice()
