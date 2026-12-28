@@ -341,14 +341,21 @@ impl Hotkeys {
         }
         Ok(())
     }
+}
 
-    pub fn cancel(&mut self) {
+pub(crate) trait GestureControl {
+    fn cancel(&mut self);
+    fn finish_input(&mut self, input: Input);
+}
+
+impl GestureControl for Hotkeys {
+    fn cancel(&mut self) {
         if let Some(state) = self.state.as_mut() {
             state.hold.cancel();
         }
     }
 
-    pub fn finish_input(&mut self, input: Input) {
+    fn finish_input(&mut self, input: Input) {
         if let Some(state) = self.state.as_mut() {
             state.hold.finish_input(input);
         }

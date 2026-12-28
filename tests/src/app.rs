@@ -134,6 +134,62 @@ fn unchanged_inventory_skips_refresh_until_a_tracked_app_exits() {
 }
 
 #[test]
+fn shortcut_before_initial_inventory_reaches_swift_after_the_first_batch() {
+    struct Controls;
+    impl hotkeys::GestureControl for Controls {
+        fn cancel(&mut self) {
+            panic!("unexpected cancellation")
+        }
+        fn finish_input(&mut self, _: Input) {}
+    }
+    for mode in [Mode::AppWindows, Mode::AllWindows] {
+        let (_directory, events, mut app) = make_fixture(true);
+        app.tracker.fixture_initializing();
+        let now = Instant::now();
+        let mut maintenance = Maintenance {
+            reconciliation: now,
+            last_permissions: None,
+        };
+        let mut batch = EventBatch::default();
+        let input = Input::new(Action::Cycle(mode, false)).unwrap();
+        assert!(
+            app.handle_event(
+                Event::Input(input),
+                &mut batch,
+                &mut Controls,
+                &mut maintenance
+            )
+            .unwrap()
+        );
+        app.drain_actions().unwrap();
+        assert!(app.gesture_active());
+        assert!(app.switching.session.is_none());
+        app.tracker.fixture_windows();
+        app.finish_batch(batch, &mut Controls, &mut maintenance, now)
+            .unwrap();
+        expect_layout(&mut app, &events);
+        app.maintain(&mut maintenance, now + Duration::from_secs(1), || true)
+            .unwrap();
+        expect_selection(&app, &events, 20);
+        app.action(Action::Cancel).unwrap();
+    }
+}
+
+#[test]
+fn release_during_initial_inventory_can_be_cancelled_before_replay() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    app.tracker.fixture_initializing();
+    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.action(Action::Commit).unwrap();
+    assert_eq!(app.switching.pending_actions.len(), 2);
+    app.action(Action::Cancel).unwrap();
+    app.tracker.fixture_windows();
+    app.resume_startup().unwrap();
+    assert!(!app.gesture_active());
+    assert!(app.switching.pending_actions.is_empty());
+}
+
+#[test]
 fn first_shortcut_prepares_and_reveals_the_previous_window_in_swift() {
     for mode in [Mode::AllWindows, Mode::AppWindows] {
         let (_directory, events, mut app) = make_fixture(true);
@@ -453,8 +509,8 @@ fn missing_layout_cancels_waiting_and_queued_gestures_and_retires_late_replies()
     app.action(Action::Commit).unwrap();
     app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
     let now = Instant::now() + Duration::from_secs(3);
-    assert!(app.check_layout_timeout(now).unwrap());
-    assert!(!app.check_layout_timeout(now).unwrap());
+    assert!(app.check_gesture_timeout(now).unwrap());
+    assert!(!app.check_gesture_timeout(now).unwrap());
     assert!(app.switching.session.is_none());
     assert!(app.switching.pending_actions.is_empty());
     assert!(!app.ui.accepts(generation));

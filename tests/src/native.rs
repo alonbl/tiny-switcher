@@ -20,10 +20,45 @@ impl TrackedApp {
 }
 
 impl Tracker {
+    pub(crate) fn fixture_initializing(&mut self) {
+        let app = tracked_app();
+        let pid = app.info.pid;
+        self.apps.insert(pid, app);
+        self.queue_app(pid, EnumerationReason::Periodic);
+    }
+
     pub(crate) fn fixture_windows(&mut self) {
         let mut app = tracked_app();
+        self.cancel_app_task(app.info.pid);
+        app.initializing = false;
         app.adopt(vec![cached_window(10, "A"), cached_window(20, "B")]);
         self.apps.insert(app.info.pid, app);
+    }
+}
+
+#[test]
+fn startup_priority_ends_on_the_first_completion_even_if_incomplete() {
+    for complete in [true, false] {
+        let mut tracker = Tracker::default();
+        let mut background = tracked_app();
+        background.info.pid += 1;
+        let pid = background.info.pid - 1;
+        tracker.apps.insert(pid + 1, background);
+        tracker.queue_refresh(pid + 1);
+        tracker.fixture_initializing();
+        assert!(tracker.initializing(pid));
+        tracker.prioritize_startup(pid);
+        assert_eq!(tracker.applications.pop_front(), Some(pid));
+        let task = tracker.apps.get_mut(&pid).unwrap().task.as_mut().unwrap();
+        task.stage = AppStage::Enumerate;
+        task.cursor = WindowElements::Done(complete);
+        tracker.step_app(pid, Instant::now());
+        assert!(!tracker.initializing(pid));
+        assert!(tracker.initializing(pid + 1));
+        assert_eq!(tracker.app_windows_closed(pid), complete);
+        tracker.queue_refresh(pid);
+        tracker.prioritize_startup(pid);
+        assert_eq!(tracker.applications.front(), Some(&(pid + 1)));
     }
 }
 

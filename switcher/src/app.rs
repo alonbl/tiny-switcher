@@ -238,7 +238,7 @@ impl App {
         &mut self,
         event: Event,
         batch: &mut EventBatch,
-        hotkeys: &mut hotkeys::Hotkeys,
+        hotkeys: &mut impl hotkeys::GestureControl,
         maintenance: &mut Maintenance,
     ) -> Result<bool> {
         match event {
@@ -285,6 +285,8 @@ impl App {
                 window_id: id,
                 regular,
             } => {
+                self.interrupt_startup(Some(pid))?;
+                self.tracker.prioritize_startup(pid);
                 if regular && self.awaiting_workspace_activation {
                     self.awaiting_workspace_activation = false;
                     batch.resume_workspace = true;
@@ -310,6 +312,7 @@ impl App {
             }
             Event::WorkspaceResumed => batch.resume_workspace = true,
             Event::UserInteraction => {
+                self.interrupt_startup(None)?;
                 self.pending_close = None;
                 self.history.cancel_focus();
             }
@@ -347,11 +350,11 @@ impl App {
     fn finish_batch(
         &mut self,
         batch: EventBatch,
-        hotkeys: &mut hotkeys::Hotkeys,
+        hotkeys: &mut impl hotkeys::GestureControl,
         maintenance: &mut Maintenance,
         now: Instant,
     ) -> Result<()> {
-        if self.check_layout_timeout(now)? {
+        if self.check_gesture_timeout(now)? {
             hotkeys.cancel();
         }
         if batch.resume_workspace && !self.awaiting_workspace_activation {
@@ -370,6 +373,7 @@ impl App {
             if self.tracker.reconcile() {
                 self.browser_icons.changed();
             }
+            self.resume_startup()?;
             if was_reconciling && !self.tracker.is_reconciling() {
                 maintenance.reconciliation = Instant::now();
                 self.discover()?;
@@ -502,6 +506,7 @@ pub fn run() -> Result<()> {
         objc::rc::autoreleasepool(|| -> Result<()> {
             app.synchronize()?;
             if let Some(pid) = native::frontmost()? {
+                app.tracker.prioritize_startup(pid);
                 app.observe_frontmost(pid, native::focused(pid));
             }
             Ok(())
@@ -520,7 +525,7 @@ pub fn run() -> Result<()> {
                 if app.stopping() {
                     return Ok(());
                 }
-                hotkeys.poll(app.switching.session.is_some())?;
+                hotkeys.poll(app.gesture_active())?;
                 let mut batch = EventBatch::default();
                 for event in receiver.try_iter().take(EVENT_BATCH) {
                     if app.stopping()

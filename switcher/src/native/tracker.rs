@@ -179,6 +179,7 @@ pub struct TrackedApp {
     pub info: AppInfo,
     pub windows: WindowCache,
     app: Option<Element>,
+    initializing: bool,
     windows_readable: bool,
     observer: Option<Observer>,
     retry_at: Option<Instant>,
@@ -237,6 +238,7 @@ pub struct Tracker {
     next_lane: usize,
     reading: Option<(Source, WindowRead)>,
     applications: VecDeque<i32>,
+    startup_priority: Option<i32>,
     revision: u64,
 }
 
@@ -396,6 +398,9 @@ impl Tracker {
     }
 
     fn cancel_app_task(&mut self, pid: i32) {
+        if self.startup_priority == Some(pid) {
+            self.startup_priority = None;
+        }
         self.applications.retain(|&queued| queued != pid);
         if let Some(app) = self.apps.get_mut(&pid) {
             app.task = None;
@@ -411,6 +416,24 @@ impl Tracker {
 
     pub fn queue_refresh(&mut self, pid: i32) {
         self.queue_app(pid, EnumerationReason::Notification);
+    }
+
+    pub fn initializing(&self, pid: i32) -> bool {
+        self.apps.get(&pid).is_some_and(|app| app.initializing)
+    }
+
+    pub fn prioritize_startup(&mut self, pid: i32) {
+        if self.initializing(pid) {
+            self.startup_priority = Some(pid);
+            self.prioritize_app(pid);
+        }
+    }
+
+    fn prioritize_app(&mut self, pid: i32) {
+        if let Some(index) = self.applications.iter().position(|&id| id == pid) {
+            self.applications.remove(index);
+            self.applications.push_front(pid);
+        }
     }
 
     fn queue_app(&mut self, pid: i32, reason: EnumerationReason) {
@@ -450,6 +473,12 @@ impl Tracker {
                 }
                 app.task = Some(task);
                 self.applications.push_back(pid);
+                // Give the initial foreground pass every other application turn.
+                if let Some(priority) = self.startup_priority
+                    && priority != pid
+                {
+                    self.prioritize_app(priority);
+                }
                 return;
             }
             Ok(std::ops::ControlFlow::Break(())) => {}
@@ -460,6 +489,10 @@ impl Tracker {
                 app.retry_at = Some(now + Duration::from_secs(2));
                 eprintln!("tiny-switcher: PID {pid}: {error:#}; will retry");
             }
+        }
+        app.initializing = false;
+        if self.startup_priority == Some(pid) {
+            self.startup_priority = None;
         }
         self.revision += u64::from(closed != self.app_windows_closed(pid));
         if let Some(reason) = task.repeat {
@@ -741,10 +774,7 @@ impl Tracker {
         // An enumeration already in progress may predate the close. queue_app
         // schedules another pass in that case, even for a readable application.
         self.queue_app(pid, EnumerationReason::CloseConfirmation);
-        if let Some(index) = self.applications.iter().position(|&id| id == pid) {
-            self.applications.remove(index);
-            self.applications.push_front(pid);
-        }
+        self.prioritize_app(pid);
     }
 
     pub fn enumerating(&self, pid: i32) -> bool {
@@ -763,6 +793,7 @@ impl Tracker {
         self.rescans.clear();
         self.reading = None;
         self.applications.clear();
+        self.startup_priority = None;
         for app in self.apps.values_mut() {
             app.task = None;
             if app.retry_at.is_some() {
@@ -1005,6 +1036,7 @@ impl TrackedApp {
             info,
             windows: WindowCache::default(),
             app: None,
+            initializing: true,
             windows_readable: false,
             observer: None,
             retry_at: None,

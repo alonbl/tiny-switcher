@@ -167,6 +167,8 @@ permission message.
   **Untitled window** indicates a successfully read empty title.
   Startup discovery is progressive and can take several seconds for long-running
   apps with windows across Spaces. Unresolved windows are not labeled closed.
+  The first shortcut waits up to two seconds for the frontmost application's
+  initial window list. Escape cancels the wait; other apps continue loading.
 - Protected, closed, minimized or otherwise unavailable windows may not be
   capturable. Full-screen capture routing requires readable full-screen state.
 - Cmd-\` uses a physical key code, not layout-aware shortcut configuration.

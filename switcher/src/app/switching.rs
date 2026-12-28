@@ -13,6 +13,7 @@ use std::time::Instant;
 pub(super) struct Switching {
     pub(super) session: Option<Session>,
     pub(super) pending_actions: VecDeque<Input>,
+    startup: Option<(i32, Instant)>,
     pub(super) overlay_refresh: Instant,
     pub(super) overlay_revision: u64,
 }
@@ -22,6 +23,7 @@ impl Switching {
         Self {
             session: None,
             pending_actions: VecDeque::new(),
+            startup: None,
             overlay_refresh: Instant::now(),
             overlay_revision: 0,
         }
@@ -29,7 +31,7 @@ impl Switching {
 
     fn defer(&mut self, input: Input) -> Result<()> {
         if self.pending_actions.len() >= 128 {
-            bail!("Input queue full while awaiting the previous gesture's layout");
+            bail!("Input queue full while waiting for the switcher");
         }
         self.pending_actions.push_back(input);
         Ok(())
@@ -37,7 +39,20 @@ impl Switching {
 }
 
 impl App {
-    fn cycle(&mut self, mode: Mode, reverse: bool) -> Result<()> {
+    pub(super) fn gesture_active(&self) -> bool {
+        self.switching.session.is_some() || self.switching.startup.is_some()
+    }
+
+    pub(super) fn interrupt_startup(&mut self, active_pid: Option<i32>) -> Result<()> {
+        if let Some((pid, _)) = self.switching.startup
+            && active_pid != Some(pid)
+        {
+            self.cancel_session(None)?;
+        }
+        Ok(())
+    }
+
+    fn cycle(&mut self, mode: Mode, reverse: bool, input: Input) -> Result<()> {
         if let Some(session) = self.switching.session.as_mut().filter(|s| s.mode == mode) {
             if session.navigate(if reverse {
                 Direction::Left
@@ -48,7 +63,6 @@ impl App {
             }
             return Ok(());
         }
-        let replacing = self.switching.session.take().is_some();
         if self.awaiting_workspace_activation {
             // After unlock, loginwindow may remain frontmost until an app activates.
             self.awaiting_workspace_activation = false;
@@ -68,6 +82,17 @@ impl App {
             let focused = front.and_then(|pid| self.history.current_window(pid));
             (front, focused)
         };
+        if self.switching.session.is_none()
+            && let Some(pid) = front
+            && self.tracker.initializing(pid)
+        {
+            self.tracker.prioritize_startup(pid);
+            self.switching.startup =
+                Some((pid, Instant::now() + std::time::Duration::from_secs(2)));
+            self.switching.pending_actions.push_front(input);
+            return Ok(());
+        }
+        let replacing = self.switching.session.take().is_some();
         let mut entries = self.entries(mode, front);
         self.history
             .order(&mut entries, front.map(|pid| (pid, focused)));
@@ -138,6 +163,9 @@ impl App {
 
     pub(super) fn apply_input(&mut self, input: Input) -> Result<()> {
         let action = input.action;
+        if self.switching.startup.is_some() && action != Action::Cancel {
+            return self.switching.defer(input);
+        }
         if self.switching.session.is_none() && matches!(action, Action::Commit | Action::Confirm) {
             return Ok(());
         }
@@ -155,8 +183,10 @@ impl App {
         match action {
             Action::CloseRequested => self.watch_close(),
             Action::Cycle(mode, reverse) => {
-                let result = self.cycle(mode, reverse);
-                input::acknowledge_cycle(input.sequence);
+                let result = self.cycle(mode, reverse, input);
+                if self.switching.startup.is_none() {
+                    input::acknowledge_cycle(input.sequence);
+                }
                 result
             }
             Action::Navigate(direction) => {
@@ -267,7 +297,13 @@ impl App {
     }
 
     pub(super) fn cancel_session(&mut self, error: Option<&str>) -> Result<()> {
-        let interrupted = self.switching.session.take().is_some();
+        let interrupted = self.gesture_active();
+        self.switching.session = None;
+        if self.switching.startup.take().is_some()
+            && let Some(last) = self.switching.pending_actions.back()
+        {
+            input::cancel_through(last.sequence);
+        }
         match error {
             Some(message) => {
                 // A failed commit already retired its session. Keep later gestures queued.
@@ -294,6 +330,7 @@ impl App {
 
     pub(super) fn drain_actions(&mut self) -> Result<()> {
         while !self.stopping()
+            && self.switching.startup.is_none()
             && !self
                 .switching
                 .session
@@ -308,7 +345,15 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn check_layout_timeout(&mut self, now: Instant) -> Result<bool> {
+    pub(super) fn check_gesture_timeout(&mut self, now: Instant) -> Result<bool> {
+        if let Some((_, deadline)) = self.switching.startup
+            && now >= deadline
+        {
+            self.cancel_session(Some(
+                "Initial window discovery timed out; switching cancelled",
+            ))?;
+            return Ok(true);
+        }
         if !self
             .switching
             .session
@@ -317,10 +362,24 @@ impl App {
         {
             return Ok(false);
         }
+
         let message = "Switcher layout did not arrive within two seconds; switching cancelled";
         eprintln!("tiny-switcher: {message}");
         self.cancel_session(Some(message))?;
         Ok(true)
+    }
+
+    pub(super) fn resume_startup(&mut self) -> Result<()> {
+        if let Some((pid, _)) = self.switching.startup
+            && !self.tracker.initializing(pid)
+        {
+            if !self.tracker.apps.contains_key(&pid) {
+                return self.cancel_session(None);
+            }
+            self.switching.startup = None;
+            self.drain_actions()?;
+        }
+        Ok(())
     }
 
     pub(super) fn refresh_overlay(&mut self, now: Instant) -> Result<()> {
