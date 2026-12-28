@@ -602,6 +602,28 @@ fn sleep_retires_inflight_discovery_even_if_results_arrive_after_unlock() {
 }
 
 #[test]
+fn interaction_rechecks_guarded_focus_before_selecting_the_previous_window() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let pid = app.history.pending_focus().unwrap().pid;
+    let mut batch = EventBatch::default();
+    app.observe_focus(&mut batch, pid, Some(20));
+    assert_eq!(app.history.current_window(pid), Some(10));
+
+    app.user_interaction(|| Ok(Some(pid))).unwrap();
+    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.history.current_window(pid), None);
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
+    app.user_interaction(|| panic!("no transition to interrupt"))
+        .unwrap();
+    assert!(app.history.observe_activation(pid, Some(20)));
+    let input = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.cycle_for_frontmost(Mode::AppWindows, false, input, Some(pid))
+        .unwrap();
+    let session = app.switching.session.as_ref().unwrap();
+    assert_eq!(session.entries[session.selected].window_id, Some(10));
+}
+
+#[test]
 fn verification_timeout_requires_fresh_focus_before_cycling_in_the_same_app() {
     let (_directory, _events, mut app) = make_fixture(true);
     let target = app.history.pending_focus().unwrap();

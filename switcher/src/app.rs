@@ -337,11 +337,7 @@ impl App {
                 self.suspend_workspace()?;
             }
             Event::WorkspaceResumed => batch.resume_workspace = true,
-            Event::UserInteraction => {
-                self.interrupt_startup(None)?;
-                self.pending_close = None;
-                self.history.cancel_focus();
-            }
+            Event::UserInteraction => self.user_interaction(native::frontmost)?,
             Event::Refresh(pid) => {
                 batch.refresh.insert(pid);
             }

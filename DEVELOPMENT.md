@@ -281,7 +281,8 @@ not by itself trigger a membership scan.
 The focus-transition guard also ignores intermediate activations of other apps
 (including Finder during Space changes). Rapid switching uses the last accepted
 focus, not a transient frontmost app. Mouse clicks and non-switcher key presses
-end the guard; the two-second deadline reconciles remaining transitions with
+end the guard and queue a fresh focus read for the foreground app.
+The two-second deadline reconciles remaining transitions with
 fresh frontmost-app and focused-window reads. An earlier activation callback is
 not sufficient: if the selected window did not retain focus, the actual focus
 is recorded and the failed switch is reported.

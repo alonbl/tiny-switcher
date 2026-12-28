@@ -36,11 +36,13 @@ impl App {
         now: Instant,
         frontmost: impl FnOnce() -> Result<Option<i32>>,
     ) -> Result<()> {
-        self.history.cancel_focus();
         let deadline = pressed_at + CLOSE_CONFIRMATION_TIMEOUT;
-        if now < deadline
-            && self.switching.session.is_none()
-            && let Some(pid) = frontmost()?
+        if now >= deadline || self.switching.session.is_some() {
+            return self.user_interaction(frontmost);
+        }
+        let front = frontmost()?;
+        self.user_interaction(|| Ok(front))?;
+        if let Some(pid) = front
             && let Some(app) = self.tracker.apps.get(&pid)
             && let Some(window) = app.windows.iter().find(|window| {
                 self.history.current_window(pid) == Some(window.key.id) || app.windows.len() == 1

@@ -2,6 +2,25 @@ use super::*;
 use crate::input::Action;
 
 #[test]
+fn command_w_does_not_watch_a_stale_window_after_interrupting_a_switch() {
+    let (_directory, _events, mut app) = super::super::tests::fixture();
+    app.action(Action::Cancel).unwrap();
+    app.tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    let now = Instant::now();
+    app.history.observe(pid, Some(10));
+    app.history.expect_focus(
+        crate::model::WindowKey { pid, id: 20 },
+        app.ui.generation(),
+        now,
+    );
+    app.watch_close(now, now, || Ok(Some(pid))).unwrap();
+    assert!(app.pending_close.is_none());
+    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
+}
+
+#[test]
 fn delayed_command_w_uses_the_original_press_for_polling_and_expiry() {
     let (_directory, _events, mut app) = super::super::tests::fixture();
     app.action(Action::Cancel).unwrap();

@@ -29,6 +29,18 @@ impl App {
         self.activation_read = front.map(native::ActivationRead::new);
     }
 
+    pub(super) fn user_interaction(
+        &mut self,
+        frontmost: impl FnOnce() -> Result<Option<i32>>,
+    ) -> Result<()> {
+        self.interrupt_startup(None)?;
+        self.pending_close = None;
+        if self.history.pending_focus().is_some() {
+            self.refresh_foreground(frontmost()?);
+        }
+        Ok(())
+    }
+
     pub(super) fn forget_app(
         &mut self,
         pid: i32,
