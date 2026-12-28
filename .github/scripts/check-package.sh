@@ -3,13 +3,13 @@ set -euo pipefail
 
 cd "${1:-build}"
 {
-  IFS= read -r output
+  IFS= read -r archive
+  IFS= read -r original
   IFS= read -r version
   IFS= read -r build
   IFS= read -r architecture
   IFS= read -r minimum
 } < package.config
-archive="$output/tiny-switcher-$version-$build-$architecture.zip"
 if [[ ! -f "$archive" || -L "$archive" || ! -s "$archive" ]]; then
   echo "Expected a nonempty package: $archive" >&2
   exit 1
@@ -35,7 +35,7 @@ done
 printf '%s\n' "${expected[@]}" | sort > ../expected-package.txt
 find . -mindepth 1 -print | sed 's|^\./||' | sort | diff -u ../expected-package.txt -
 [[ -z "$(find . -type l -print)" ]]
-diff -r "$output/$bundle" "$bundle"
+diff -r "$original" "$bundle"
 codesign --verify --deep --strict "$bundle"
 check_plist() {
   local actual

@@ -77,6 +77,11 @@ set(
 	archive
 	"${OUTPUT_ROOT}/tiny-switcher-${TINY_SWITCHER_VERSION}-${TINY_SWITCHER_BUILD}-${CMAKE_HOST_SYSTEM_PROCESSOR}.zip"
 )
+file(
+	GENERATE
+	OUTPUT "${CMAKE_BINARY_DIR}/package.config"
+	CONTENT "${archive}\n${bundle}\n${TINY_SWITCHER_VERSION}\n${TINY_SWITCHER_BUILD}\n${CMAKE_HOST_SYSTEM_PROCESSOR}\n${TINY_SWITCHER_MACOS_MINIMUM}\n"
+)
 add_custom_target(
 	package
 	COMMAND
