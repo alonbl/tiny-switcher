@@ -5,7 +5,7 @@ Spaces. **Cmd-Tab** switches across applications; **Cmd-\`** switches between
 windows of the frontmost application. Hold **Shift** to reverse, press **Escape**
 to cancel, and release **Command** to switch.
 
-Binary builds support Apple Silicon on macOS 14 or newer. Source builds,
+Binary builds support Apple Silicon on the current macOS release. Source builds,
 architecture, signing, and release maintenance are documented in
 [DEVELOPMENT.md](DEVELOPMENT.md). Licensed under the [BSD 3-Clause License](LICENSE).
 

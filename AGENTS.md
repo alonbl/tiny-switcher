@@ -19,6 +19,8 @@ Keep implementation chronology in Git history, not in documentation.
 ## Architecture constraints
 
 - Keep the project standalone and branded as **tiny-switcher**.
+- Target the current macOS release. Older releases do not require
+  compatibility work or acceptance testing.
 - Rust owns hotkeys, native window tracking, selection, recency and lifecycle
   policy. Swift/AppKit owns the overlay and platform UI/capture integration.
   Do not introduce another GUI toolkit.

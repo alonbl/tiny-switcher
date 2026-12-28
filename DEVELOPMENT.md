@@ -12,7 +12,7 @@ Contributor rules live in [AGENTS.md](AGENTS.md).
 
 ### Prerequisites
 
-The app runs on macOS 14+; building requires a Mac that supports Xcode 26+.
+Target the current macOS release; building requires a Mac that supports Xcode 26+.
 The toolchain needs Git, the macOS 26+ SDK, Swift 6, `swift-format`, stable Rust
 (edition 2024) with rustfmt and Clippy, and CMake 3.25+.
 
@@ -38,6 +38,7 @@ export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 Intel and Apple Silicon source builds use the host architecture.
 `TINY_SWITCHER_MACOS_MINIMUM` in `cmake/tiny-switcher-build-config.cmake`
 sets the Rust and Swift deployment targets and both bundles' minimum OS.
+This deployment floor is not a support commitment for older macOS releases.
 
 ### Build, install and launch
 

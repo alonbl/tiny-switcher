@@ -46,11 +46,10 @@ directory, compares it with the built bundle and verifies signatures,
 architectures, versions and deployment targets. Dependabot
 proposes weekly Cargo and Actions updates for review.
 
-The executable-loading job builds with Xcode 26.3 on macOS 15, the oldest available
-GitHub-hosted Apple Silicon image. It runs the Swift checks and uses the
+The Release job on current macOS uses the
 build-only `compatibility-check` fixture to verify that
 each packaged executable reaches argument validation without starting normal
-operation. The macOS 14 deployment floor still needs manual runtime testing.
+operation.
 
 `.github/workflows/build-artifacts.yml` builds Release artifacts on GitHub-hosted
 Apple Silicon macOS 27 runners using Xcode 27.2. Pushes to `master` and manual
@@ -129,8 +128,8 @@ including signed-in users of a public repository.
 This repository doubles as a Homebrew tap; no separate repository or token is
 required. Publishing fills in the version, build and ZIP checksum in
 `Casks/tiny-switcher.rb.in` and commits `Casks/tiny-switcher.rb` on `master`.
-The generated cask pins the release ZIP's SHA-256, supports Apple Silicon on
-macOS 14+, and unregisters launch at login during uninstall without resetting
+The generated cask pins the release ZIP's SHA-256, requires Apple Silicon and
+at least macOS 14, and unregisters launch at login during uninstall without resetting
 privacy permissions or removing lock files.
 
 To publish, increment the version or build number in `version.cmake`, commit and
