@@ -7,6 +7,18 @@ use crate::native::{
 use accessibility_sys::*;
 use anyhow::bail;
 
+fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) {
+    for update in updates {
+        cached.adopt_window(update);
+    }
+}
+
+impl TrackedApp {
+    fn adopt(&mut self, windows: Vec<Window>) {
+        merge_windows(&mut self.windows, windows);
+    }
+}
+
 impl Tracker {
     pub(crate) fn fixture_windows(&mut self) {
         let mut app = tracked_app();
@@ -17,32 +29,23 @@ impl Tracker {
 
 #[test]
 fn only_a_complete_empty_list_confirms_closure() {
-    let mut app = tracked_app();
-    for (present, reads, expected) in [
-        (false, vec![], false),
-        (true, vec![Err(anyhow::anyhow!("timeout"))], false),
-        (true, vec![], true),
+    for (present, failed, expected) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
     ] {
-        app.apply_enumeration(Ok(crate::native::collect_windows(
-            reads.into_iter(),
-            present,
-            "fixture",
-        )))
-        .unwrap();
-        assert_eq!(app.windows_readable, expected);
+        let mut tracker = Tracker::default();
+        let app = tracked_app();
+        let pid = app.info.pid;
+        tracker.apps.insert(pid, app);
+        tracker.queue_refresh(pid);
+        let task = tracker.apps.get_mut(&pid).unwrap().task.as_mut().unwrap();
+        task.stage = AppStage::Enumerate;
+        task.cursor = WindowElements::Done(present);
+        task.failed = failed;
+        tracker.step_app(pid, Instant::now());
+        assert_eq!(tracker.app_windows_closed(pid), expected);
     }
-    app.apply_enumeration(Ok(crate::native::collect_windows(
-        [
-            Err(anyhow::anyhow!("timeout")),
-            Ok(cached_window(42, "Readable")),
-        ]
-        .into_iter(),
-        true,
-        "fixture",
-    )))
-    .unwrap();
-    assert!(!app.windows_readable);
-    assert_eq!(app.windows[0].key.id, 42);
 }
 
 #[test]

@@ -106,15 +106,6 @@ fn replace_window(existing: &mut Window, mut update: Window, change: Change) -> 
     }
 }
 
-#[cfg(test)]
-fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) -> bool {
-    let mut visible = false;
-    for update in updates {
-        visible |= cached.adopt_window(update).visible;
-    }
-    visible
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum RefreshOutcome {
     Missing,
@@ -1019,17 +1010,6 @@ impl TrackedApp {
             retry_at: None,
             task: None,
         }
-    }
-
-    #[cfg(test)]
-    fn apply_enumeration(&mut self, result: Result<super::Enumeration>) -> Result<bool> {
-        self.windows_readable = result.as_ref().is_ok_and(|list| list.complete);
-        Ok(self.adopt(result?.items))
-    }
-
-    #[cfg(test)]
-    fn adopt(&mut self, windows: Vec<Window>) -> bool {
-        merge_windows(&mut self.windows, windows)
     }
 }
 

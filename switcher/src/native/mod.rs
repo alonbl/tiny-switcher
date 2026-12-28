@@ -196,50 +196,6 @@ impl WindowElements {
     }
 }
 
-fn window_elements(app: &Element, check: impl Fn() -> Result<()>) -> Result<(Vec<Element>, bool)> {
-    let mut elements = Vec::new();
-    let mut cursor = WindowElements::default();
-    loop {
-        check()?;
-        if let WindowElements::Done(complete) = cursor {
-            return Ok((elements, complete));
-        }
-        if let Some(value) = cursor.step(app)? {
-            elements.push(value);
-        }
-    }
-}
-
-#[cfg(test)]
-struct Enumeration {
-    items: Vec<Window>,
-    complete: bool,
-}
-
-#[cfg(test)]
-fn collect_windows(
-    reads: impl Iterator<Item = Result<Window>>,
-    complete: bool,
-    name: &str,
-) -> Enumeration {
-    let mut result = Enumeration {
-        items: Vec::new(),
-        complete,
-    };
-    let mut seen = HashSet::new();
-    for read in reads {
-        match read {
-            Ok(window) if seen.insert(window.key) => result.items.push(window),
-            Ok(_) => {}
-            Err(error) => {
-                result.complete = false;
-                eprintln!("tiny-switcher: window in {name}: {error:#}");
-            }
-        }
-    }
-    result
-}
-
 pub fn scan_windows(
     pid: i32,
     requested: &HashSet<u32>,
@@ -326,8 +282,12 @@ impl DocumentTarget {
         {
             return element.document_url(check);
         }
-        check()?;
-        for element in window_elements(&app, check)?.0 {
+        let mut cursor = WindowElements::default();
+        while !matches!(cursor, WindowElements::Done(_)) {
+            check()?;
+            let Some(element) = cursor.step(&app)? else {
+                continue;
+            };
             check()?;
             if element.window_id().ok() == Some(self.key.id) {
                 return element.document_url(check);
