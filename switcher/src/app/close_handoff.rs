@@ -83,11 +83,16 @@ impl App {
         if matches!(pending.stage, CloseStage::WaitingForClose { next_check } if now < next_check) {
             return Ok(());
         }
+        let pid = pending.window.key.pid;
+        if matches!(pending.stage, CloseStage::Ready) && self.tracker.enumerating(pid) {
+            // Recheck WindowServer inventory after the newer source pass finishes.
+            pending.stage = CloseStage::Enumerating;
+            return Ok(());
+        }
         // A click or key press beyond the batch boundary can still cancel this handoff.
         if matches!(pending.stage, CloseStage::Ready) && events_waiting() {
             return Ok(());
         }
-        let pid = pending.window.key.pid;
         if native::frontmost()? != Some(pid) {
             self.pending_close = None;
             return Ok(());
@@ -119,11 +124,7 @@ impl App {
             CloseStage::Ready => {}
         }
         let deadline = pending.deadline;
-        if self.stopping()
-            || self.tracker.enumerating(pid)
-            || Instant::now() >= deadline
-            || !self.tracker.app_windows_closed(pid)
-        {
+        if self.stopping() || Instant::now() >= deadline || !self.tracker.app_windows_closed(pid) {
             self.pending_close = None;
             return Ok(());
         }

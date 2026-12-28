@@ -318,7 +318,8 @@ or a mismatch with the foreground app at delivery skips the handoff. Cmd-W
 prioritizes the source PID and waits for a fresh queued enumeration before
 checking WindowServer inventory. Timeout or user interaction cancels the
 handoff without abandoning the tracker's work. A ready handoff waits for
-queued events to drain without extending the original two-second deadline.
+queued events to drain and rechecks WindowServer inventory after any new
+source enumeration, without extending the original two-second deadline.
 After blocking AX checks, the core rechecks the foreground PID, deadline,
 shutdown and queued events before restoring or activating the target.
 An intervening app activation cancels the handoff even if the source app

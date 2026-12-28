@@ -100,6 +100,30 @@ fn ready_handoff_waits_for_queued_interaction_without_extending_its_deadline() {
 }
 
 #[test]
+fn ready_handoff_waits_for_a_new_periodic_pass_under_the_original_deadline() {
+    let (_directory, _events, mut app) = super::super::tests::fixture();
+    app.action(Action::Cancel).unwrap();
+    app.tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    app.history.observe(pid, Some(10));
+    let now = Instant::now();
+    app.watch_close(Some(pid), now, now, || Ok(Some(pid)))
+        .unwrap();
+    let pending = app.pending_close.as_mut().unwrap();
+    pending.stage = CloseStage::Ready;
+    let deadline = pending.deadline;
+
+    app.tracker.fixture_initializing();
+    app.check_closed_window(now + CLOSE_POLL, || false).unwrap();
+    let pending = app.pending_close.as_ref().unwrap();
+    assert!(matches!(pending.stage, CloseStage::Enumerating));
+    assert_eq!(pending.deadline, deadline);
+    app.check_closed_window(deadline, || false).unwrap();
+    assert!(app.pending_close.is_none());
+    assert!(app.tracker.enumerating(pid));
+}
+
+#[test]
 fn late_enumeration_cannot_resume_an_expired_or_cancelled_handoff() {
     for cancel in [false, true] {
         let (_directory, _events, mut app) = super::super::tests::fixture();
