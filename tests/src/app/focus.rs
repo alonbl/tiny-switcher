@@ -202,11 +202,44 @@ fn unresolved_focus_preserves_recency_until_a_new_observation() {
     app.history.observe(42, Some(10));
     app.activation_read = Some(native::ActivationRead::new(42));
     app.retry_focus(&mut batch, 42);
-    assert_eq!(app.history.current_window(42), Some(10));
-    assert!(app.activation_read.is_none());
+    assert_eq!(app.history.current_window(42), None);
+    assert!(app.history.window_rank(42, 10) > 0);
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, 42);
     assert!(batch.refresh.contains(&42));
     app.observe_focus(&mut batch, 42, Some(20));
     assert_eq!(app.history.current_window(42), Some(20));
+}
+
+#[test]
+fn shortcut_shares_unresolved_focus_read_without_skipping_the_previous_window() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let pid = std::process::id() as i32;
+    app.history.transition.cancel();
+    app.history.observe(pid, Some(10));
+    let rank = app.history.window_rank(pid, 10);
+    let mut batch = EventBatch::default();
+    app.retry_focus(&mut batch, pid);
+    let input = Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
+    app.cycle_for_frontmost(Mode::AppWindows, CycleDirection::Forward, input, Some(pid))
+        .unwrap();
+    assert!(app.switching.session().is_none());
+    assert_eq!(app.history.window_rank(pid, 10), rank);
+    app.observe_focus(&mut batch, pid, Some(20));
+    app.history.transition.begin(
+        crate::model::WindowKey { pid, id: 20 },
+        SessionGeneration::INITIAL,
+        Instant::now(),
+    );
+    app.resume_startup(Instant::now()).unwrap();
+    assert_eq!(
+        app.switching
+            .session()
+            .unwrap()
+            .commit_target()
+            .unwrap()
+            .window_id,
+        Some(10)
+    );
 }
 
 #[test]

@@ -174,6 +174,12 @@ impl History {
         self.observe(pid, window)
     }
 
+    pub fn invalidate_focus(&mut self, pid: i32) {
+        if self.transition.target().is_none() && self.current_window(pid).is_some() {
+            self.current = Some((pid, None));
+        }
+    }
+
     pub fn current_window(&self, pid: i32) -> Option<u32> {
         self.current
             .filter(|(front, _)| *front == pid)

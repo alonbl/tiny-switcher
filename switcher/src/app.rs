@@ -298,12 +298,14 @@ impl App {
             Ok(Continue(next)) => self.activation_read = Some(next),
             Ok(Break(focus)) if native::frontmost()? == Some(pid) => {
                 let id = focus.window_id();
+                self.tracker.cancel_focus_recovery(pid);
                 self.history.observe_activation(pid, id);
                 self.queue_focus(batch, pid, id);
             }
             Ok(Break(_)) => {}
             Err(error) => {
                 eprintln!("tiny-switcher: focused window for {pid}: {error:#}");
+                self.history.invalidate_focus(pid);
                 self.tracker.request_focus_recovery(pid);
                 batch.refresh.insert(pid);
             }

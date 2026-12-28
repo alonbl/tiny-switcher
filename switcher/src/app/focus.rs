@@ -19,8 +19,8 @@ impl App {
     }
 
     pub(super) fn retry_focus(&mut self, batch: &mut super::EventBatch, pid: i32) {
-        self.activation_read.take_if(|read| read.pid == pid);
-        self.tracker.request_focus_recovery(pid);
+        self.history.invalidate_focus(pid);
+        self.activation_read = Some(native::ActivationRead::new(pid));
         batch.refresh.insert(pid);
     }
 

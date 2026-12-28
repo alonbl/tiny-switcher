@@ -202,6 +202,8 @@ use deterministic title/PID/ID ordering until focus is observed.
 Workspace activation queues a fallback focused-window read. The core advances
 one step per event batch, checks the frontmost PID before accepting the result
 and discards pending work when newer foreground focus evidence arrives.
+An unresolved foreground focus notification invalidates the current window
+without changing its recency rank and schedules a fresh read.
 When the current window is unknown, a shortcut shares that read or queues one
 instead of querying AX during input handling. An unavailable window does not
 restart the read when the queued gesture resumes.
