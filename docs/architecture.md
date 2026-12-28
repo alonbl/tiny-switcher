@@ -42,6 +42,8 @@ CMake helpers remain in the top-level `cmake/` directory.
 `focus` and `close_handoff` modules own gesture ordering, activation verification
 and Cmd-W policy respectively. `model.rs` keeps recency and selection independent
 of native operations. `browser_icons.rs` schedules URL reads and cache batches.
+`ui.rs` owns presentation state. `ui/protocol.rs` defines and validates wire
+messages; `ui/transport.rs` manages the child process, queues and pipe workers.
 
 `tools/AppIcon.swift` draws the application icon at standard and Retina sizes.
 The `app-icon` target uses Apple's `iconutil` to assemble the generated images

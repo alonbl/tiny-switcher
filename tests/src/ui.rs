@@ -1,7 +1,19 @@
+use super::protocol::{MAX_MESSAGE_BYTES, Response, encode};
+use super::transport::{POLL_INTERVAL, join_transport, notify_closed, read_line, write_messages};
 use super::*;
 use crate::model::{CurrentEntry, CycleDirection};
 use crate::process_fixture::ProcessDirectory;
+use crate::{
+    Event,
+    model::{Entry, Mode, PageId},
+};
+use anyhow::bail;
 use std::sync::mpsc::{Receiver, TrySendError};
+use std::{
+    io::{BufReader, Write},
+    process::Command,
+    sync::{atomic::Ordering, mpsc::sync_channel},
+};
 
 struct Fixture {
     directory: ProcessDirectory,
