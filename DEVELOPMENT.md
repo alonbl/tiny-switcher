@@ -502,6 +502,11 @@ or its credentials, and does not publish artifacts. New commits cancel an
 older check run for the same PR. These checks do not exercise live permission
 grants or replace interactive acceptance.
 
+The compatibility job builds with Xcode 26.3 on macOS 15, the oldest available
+GitHub-hosted Apple Silicon image. It runs the Swift checks and verifies that
+each packaged executable reaches argument validation without starting normal
+operation. The macOS 14 deployment floor still needs manual runtime testing.
+
 `.github/workflows/build-artifacts.yml` builds Release artifacts on GitHub-hosted
 Apple Silicon macOS 27 runners using Xcode 27.2. Pushes to `master` and manual
 default-branch runs build and sign the application once. It does not sign pull
