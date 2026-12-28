@@ -27,6 +27,7 @@ pub struct TrackedApp {
     initializing: bool,
     windows_readable: bool,
     observer: Option<Observer>,
+    focus_recovery_pending: bool,
     retry_at: Option<Instant>,
     task: Option<AppTask>,
 }
@@ -247,6 +248,7 @@ impl TrackedApp {
             initializing: true,
             windows_readable: false,
             observer: None,
+            focus_recovery_pending: false,
             retry_at: None,
             task: None,
         }

@@ -112,7 +112,8 @@ fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
         Err(anyhow::anyhow!(
             "resolve WindowServer ID: Accessibility error {kAXErrorFailure}"
         )),
-    );
+    )
+    .unwrap();
     history.observe(1, desktop);
     assert_eq!(history.current_window(1), None);
     let mut entries = vec![
@@ -146,6 +147,6 @@ fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
     assert_eq!(session.entries[session.selected].window_id, Some(20));
 
     let reopened = focused_window_id(1, Ok(11));
-    history.observe(1, reopened);
+    history.observe(1, reopened.unwrap());
     assert_eq!(history.current_window(1), Some(11));
 }

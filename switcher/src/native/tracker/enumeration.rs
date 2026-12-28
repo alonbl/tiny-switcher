@@ -38,10 +38,23 @@ enum EnumerationReason {
 }
 
 impl Tracker {
+    pub fn request_focus_recovery(&mut self, pid: i32) {
+        self.update_focus_recovery(pid, true);
+    }
+
     pub fn cancel_focus_recovery(&mut self, pid: i32) {
+        self.update_focus_recovery(pid, false);
+    }
+
+    fn update_focus_recovery(&mut self, pid: i32, requested: bool) {
         if let Some(app) = self.apps.get_mut(&pid) {
+            app.focus_recovery_pending = requested && app.observer.is_none();
             if let Some(observer) = &mut app.observer {
-                observer.cancel_recovery();
+                if requested {
+                    observer.request_recovery();
+                } else {
+                    observer.cancel_recovery();
+                }
             }
             if let Some(task) = &mut app.task
                 && matches!(task.stage, AppStage::FocusId(_))
@@ -292,8 +305,9 @@ impl AppTask {
             }
             AppStage::Observer => {
                 if tracked.observer.is_none() {
-                    match observe(pid, self.retrying) {
+                    match observe(pid, self.retrying || tracked.focus_recovery_pending) {
                         Ok(observer) => {
+                            tracked.focus_recovery_pending = false;
                             tracked.observer = Some(observer);
                             if self.retrying {
                                 self.recover_inventory();

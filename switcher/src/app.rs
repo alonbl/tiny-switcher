@@ -47,6 +47,7 @@ pub(crate) enum Event {
         columns: NonZeroUsize,
     },
     Focus(i32, Option<u32>),
+    FocusUnresolved(i32, anyhow::Error),
     Activated {
         pid: i32,
         regular: bool,
@@ -280,6 +281,7 @@ impl App {
             Ok(Break(_)) => {}
             Err(error) => {
                 eprintln!("tiny-switcher: focused window for {pid}: {error:#}");
+                self.tracker.request_focus_recovery(pid);
                 batch.refresh.insert(pid);
             }
         }
@@ -322,6 +324,12 @@ impl App {
                 if let Err(error) = self.layout(generation, columns, Instant::now()) {
                     eprintln!("tiny-switcher: {error:#}");
                     self.cancel_session(Some(&format!("{error:#}")))?;
+                }
+            }
+            Event::FocusUnresolved(pid, error) => {
+                eprintln!("tiny-switcher: unresolved focus PID {pid}: {error:#}");
+                if native::frontmost()? == Some(pid) {
+                    self.retry_focus(batch, pid);
                 }
             }
             Event::Focus(pid, id) => {

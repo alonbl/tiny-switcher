@@ -196,6 +196,20 @@ fn focus_verification_discards_a_window_from_an_app_that_lost_foreground() {
 }
 
 #[test]
+fn unresolved_focus_preserves_recency_until_a_new_observation() {
+    let (_directory, _events, mut app) = fixture();
+    let mut batch = EventBatch::default();
+    app.history.observe(42, Some(10));
+    app.activation_read = Some(native::ActivationRead::new(42));
+    app.retry_focus(&mut batch, 42);
+    assert_eq!(app.history.current_window(42), Some(10));
+    assert!(app.activation_read.is_none());
+    assert!(batch.refresh.contains(&42));
+    app.observe_focus(&mut batch, 42, Some(20));
+    assert_eq!(app.history.current_window(42), Some(20));
+}
+
+#[test]
 fn unreadable_front_window_preserves_app_focus_until_ax_recovers() {
     let (_directory, _events, mut app) = fixture();
     app.history.observe(17, Some(9));

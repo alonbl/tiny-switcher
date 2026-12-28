@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn focus_identity_distinguishes_transient_failures_from_the_desktop() {
+    for status in [kAXErrorCannotComplete, kAXErrorInvalidUIElement] {
+        let error = ax_result(status, "resolve WindowServer ID").unwrap_err();
+        assert!(focused_window_id(42, Err(error)).is_err());
+    }
+    assert_eq!(focused_window_id(42, Ok(12)).unwrap(), Some(12));
+}
+
+#[test]
 fn focus_identity_failure_retries_the_whole_read_with_the_original_budget() {
     let start = Instant::now();
     let mut recovery = FocusRecovery::start(start);

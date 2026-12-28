@@ -16,7 +16,6 @@ use objc::declare::ClassDecl;
 use objc::runtime::{BOOL, Object, Sel, YES};
 use objc::{msg_send, sel, sel_impl};
 
-use super::accessibility::AxFailure;
 use super::{
     Element, Id, OwnedCf, ax_result, class, focused_window_id, frontmost, string, workspace,
 };
@@ -212,19 +211,7 @@ impl FocusRecovery {
     }
 
     fn resolve(&mut self, now: Instant, pid: i32, identity: Result<u32>) -> Result<Option<u32>> {
-        match identity {
-            Err(error)
-                if error.downcast_ref::<AxFailure>().is_some_and(|failure| {
-                    failure.status == kAXErrorCannotComplete
-                        || failure.status == kAXErrorInvalidUIElement
-                }) =>
-            {
-                // Retry from AXFocusedWindow, not the potentially stale retained element.
-                self.retry(now);
-                Err(error)
-            }
-            other => Ok(focused_window_id(pid, other)),
-        }
+        focused_window_id(pid, identity).inspect_err(|_| self.retry(now))
     }
 }
 
@@ -267,6 +254,12 @@ impl Observer {
 
     pub(super) fn cancel_recovery(&mut self) {
         self.resync = FocusRecovery::default();
+    }
+
+    pub(super) fn request_recovery(&mut self) {
+        if self.resync.due.is_none() {
+            self.resync = FocusRecovery::start(Instant::now());
+        }
     }
 
     pub(super) fn recover_focus(&mut self, pid: i32, app: &Element) -> Option<Element> {
@@ -347,7 +340,10 @@ unsafe extern "C" fn ax_notification(
             Ok(Some(front)) if front == pid => {
                 let identity = Element::new(OwnedCf(unsafe { CFRetain(element.cast()) }))
                     .and_then(|element| element.window_id());
-                emit(Event::Focus(pid, focused_window_id(pid, identity)));
+                match focused_window_id(pid, identity) {
+                    Ok(id) => emit(Event::Focus(pid, id)),
+                    Err(error) => emit(Event::FocusUnresolved(pid, error)),
+                }
                 return;
             }
             Ok(_) => {}

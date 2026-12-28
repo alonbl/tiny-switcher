@@ -6,11 +6,22 @@ use std::time::Instant;
 
 impl App {
     pub(super) fn observe_frontmost(&mut self, pid: i32, focused: Result<Option<u32>>) {
-        let id = focused.unwrap_or_else(|error| {
-            eprintln!("tiny-switcher: focused window for PID {pid}: {error:#}");
-            None
-        });
-        self.history.observe_activation(pid, id);
+        match focused {
+            Ok(id) => {
+                self.history.observe_activation(pid, id);
+            }
+            Err(error) => {
+                eprintln!("tiny-switcher: focused window for PID {pid}: {error:#}");
+                self.history.observe_activation(pid, None);
+                self.activation_read = Some(native::ActivationRead::new(pid));
+            }
+        }
+    }
+
+    pub(super) fn retry_focus(&mut self, batch: &mut super::EventBatch, pid: i32) {
+        self.activation_read.take_if(|read| read.pid == pid);
+        self.tracker.request_focus_recovery(pid);
+        batch.refresh.insert(pid);
     }
 
     pub(super) fn focus_window(
