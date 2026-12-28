@@ -163,6 +163,8 @@ permission message.
   OS updates. See [native dependencies](DEVELOPMENT.md#undocumented-dependencies).
 - Focus history from before launch is unavailable; recency builds as you work.
 - Apps with limited Accessibility support may have incomplete window lists.
+  An unavailable title keeps its last readable value or shows **Title unavailable**.
+  **Untitled window** indicates a successfully read empty title.
   Startup discovery is progressive and can take several seconds for long-running
   apps with windows across Spaces. Unresolved windows are not labeled closed.
 - Protected, closed, minimized or otherwise unavailable windows may not be

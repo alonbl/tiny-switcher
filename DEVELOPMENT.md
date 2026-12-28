@@ -126,8 +126,8 @@ The icon generator is build-only and is not shipped in the app.
 
 Rust unit-test bodies live in `tests/src/` and `tools/tests/unit/`, loaded only
 through `cfg(test)` modules. Swift runtime sources live in `switcher/ui/`;
-menu actions, overlay layout and preview scheduling extend the UI controller in
-`MenuBar.swift`, `Overlay.swift` and `PreviewScheduler.swift`. Protocol models,
+`SwitcherUI` routes decoded commands to `MenuBarController` and `OverlayController`.
+The overlay owns its `PreviewScheduler` and shared favicon image cache. Protocol models,
 favicon decoding, window cards, capture and login-item integration are separate.
 Assertions, fakes and test entry points live in `tests/ui/` and compile into separate
 executables. The production UI supports IPC and installed-app login cleanup,
@@ -157,7 +157,8 @@ exit handling without changing native shortcuts and are not bundled.
   explicitly. Swift's input worker waits for each main-thread delivery before
   reading the next message, including EOF, so pending UI callbacks cannot grow
   without bound. Only the worker waits, never the AppKit main thread.
-  UI EOF terminates the helper; quitting the UI stops the core.
+  UI EOF terminates the helper. UI quit or transport failure signals the core
+  independently of the event backlog, retiring queued gestures and handoffs.
   Rust uses cancellable nonblocking UI pipes: shutdown first drains queued
   writes and waits up to two seconds for EOF-driven exit, then cancels and
   joins both transport workers even if a pipe is blocked. A remaining owned
@@ -193,6 +194,9 @@ Hidden `prepare` snapshots obtain the grid layout without showing the panel or
 starting preview capture. Selection changes preserve the original deadline;
 release, cancellation and errors retire it. The main loop checks current
 Command state before sending the visible snapshot, so quick switches do not flash.
+`select` frames contain only the generation and selected index. Consecutive
+unsent selections share one queue slot; control frames and full snapshots
+are ordering barriers. Swift ignores retired generations and out-of-range indices.
 Swift reports its rendered column count with the session generation; Rust owns
 grid navigation and bounds any arrow input waiting for the first layout report.
 Linear cycling does not wait for layout. Vertical navigation and any following
@@ -247,8 +251,10 @@ rearms window subscriptions as the reconciliation cursor verifies each handle.
 Window notification registrations carry the PID and WindowServer ID in the
 opaque 64-bit AX callback context. Title, minimize, restore and destruction
 events coalesce by key on the main run loop (up to 1024 distinct pending keys).
-The core verifies the retained target and refreshes only that window, yielding
-between windows after 10 ms. Workspace recovery discards pre-sleep changes.
+The core verifies the retained target and refreshes only that window. Failed
+metadata reads retry after two seconds, and recovering a window subscription
+queues a fresh read. Known focus targets use the same queue; unknown targets
+trigger app enumeration. Workspace recovery discards pre-sleep changes.
 When focus notifications recover, a fresh focused-window read resynchronizes
 the foreground app; missed historical focus order is not reconstructed.
 The focus-transition guard also ignores intermediate activations of other apps
@@ -268,12 +274,16 @@ are restored before this sequence.
 WindowServer IDs, owning PIDs and retained AX elements identify windows.
 New switching sessions open from cached candidates without a full liveness
 sweep. Reconciliation indexes retained windows by PID and WindowServer ID
-so each cursor step checks only its target. It yields after a 10 ms work
-budget between windows; an individual window's AX reads can exceed that budget,
-but each read has a 200 ms timeout. Input is processed between batches.
+so each cursor step checks only its target. Periodic checks yield between
+liveness, subscriptions, minimized state and full-screen state. These share
+a 10 ms budget with metadata refreshes. Individual operations can exceed that
+budget; AX reads have a 200 ms timeout. Input is processed between batches.
 Periodic and post-close overlay sweeps are scheduled after completion, not from
 the beginning of a potentially slow sweep.
-Partial `AXWindows` lists do not delete cached windows; AX liveness distinguishes
+Partial or unavailable `AXWindows` lists cannot establish closure. Cmd-W
+prioritizes the source PID and checks its list and current WindowServer inventory
+without waiting for unrelated PIDs to finish reconciliation.
+Partial lists do not delete cached windows; AX liveness distinguishes
 closed handles from retained live windows, even when WindowServer temporarily
 omits their surfaces during a lock or Space transition. A bounded background worker
 resolves missing cross-Space handles and returns IDs to the core's main thread.
@@ -369,10 +379,14 @@ Swift merges frames by window
 identity, rejects retired sessions, and bounds its shared decoded-image cache
 to 128 entries.
 SVG-only records are not passed to the raster decoder. No intermediate icon
-files are created; temporary snapshots are removed on orderly worker shutdown. No network requests
-are made. Cache misses and read failures share one retry timer with
-generation-checked decode retry requests. Retries start at 500 ms and double
-up to eight seconds per overlay session. Notifications before a deadline do
+files are created; temporary snapshots expire after five idle seconds or
+on orderly worker shutdown. No network requests are made. Read failures
+retry per window, starting at 500 ms and doubling to eight seconds. Cache
+misses back off from two to 30 seconds. An inaccessible Safari database is
+rechecked after a minute or on an explicit access request. Unsupported URLs
+skip cache lookups. Decode retries identify the session and page; cards
+retain a digest and skip decoding identical failed payloads.
+Notifications before a deadline do
 not advance or postpone it. Retired or hidden sessions cannot schedule retries.
 
 Favicon shutdown cancels the active batch before joining its worker. Cancellation
@@ -390,6 +404,8 @@ shareable-content request before opening Screen Recording settings. It discards
 the result without capturing pixels, surfaces request errors, and prevents
 overlapping requests. Regular preview scheduling still requires preflight access.
 
+Scrolling immediately reschedules visible tiles. Each capture rechecks
+visibility before starting and before delivering its result.
 ScreenCaptureKit captures visible tiles serially, prioritizing uncaptured tiles
 and the selection, at up to 512 by 320 pixels. Images are released when tiles
 scroll out of view or the overlay closes; retired results are rejected.
@@ -534,8 +550,15 @@ or its credentials, and does not publish artifacts. New commits cancel an
 older check run for the same PR. These checks do not exercise live permission
 grants or replace interactive acceptance.
 
+PR checks run actionlint, exercise release ordering with Ruby fixtures,
+and verify that an unchanged rebuild preserves binaries and signatures.
+Release builds extract the ZIP, compare its contents with the built bundle,
+and verify signatures, architectures and minimum OS versions. Dependabot
+proposes weekly Cargo and Actions updates for review.
+
 The compatibility job builds with Xcode 26.3 on macOS 15, the oldest available
-GitHub-hosted Apple Silicon image. It runs the Swift checks and verifies that
+GitHub-hosted Apple Silicon image. It runs the Swift checks and uses the
+build-only `compatibility-check` fixture to verify that
 each packaged executable reaches argument validation without starting normal
 operation. The macOS 14 deployment floor still needs manual runtime testing.
 
