@@ -203,6 +203,7 @@ enum AppStage {
 #[derive(Default)]
 struct AppTask {
     stage: AppStage,
+    part_of_sweep: bool,
     refresh: bool,
     repeat: bool,
     retrying: bool,
@@ -404,6 +405,7 @@ impl Tracker {
             return;
         };
         if let Some(task) = &mut app.task {
+            task.part_of_sweep |= !refresh;
             if matches!(task.stage, AppStage::Enumerate) {
                 task.repeat |= refresh;
             } else {
@@ -412,6 +414,7 @@ impl Tracker {
             return;
         }
         app.task = Some(AppTask {
+            part_of_sweep: !refresh,
             refresh,
             ..AppTask::default()
         });
@@ -697,7 +700,13 @@ impl Tracker {
     }
 
     pub fn is_reconciling(&self) -> bool {
-        !self.reconciliation.is_empty() || !self.applications.is_empty()
+        !self.reconciliation.is_empty()
+            || self.applications.iter().any(|pid| {
+                self.apps[pid]
+                    .task
+                    .as_ref()
+                    .is_some_and(|task| task.part_of_sweep)
+            })
     }
 
     pub fn reconciling_pid(&self, pid: i32) -> bool {

@@ -295,6 +295,21 @@ fn failed_application_keeps_unknown_placeholder_and_retries_even_if_observer_fai
 }
 
 #[test]
+fn individual_refreshes_do_not_restart_the_periodic_sweep_clock() {
+    let mut tracker = Tracker::default();
+    let app = tracked_app();
+    let pid = app.info.pid;
+    tracker.apps.insert(pid, app);
+    tracker.queue_refresh(pid);
+    assert!(!tracker.is_reconciling());
+    tracker.queue_app(pid, false);
+    tracker.queue_refresh(pid);
+    assert!(tracker.is_reconciling());
+    tracker.remove_app(pid);
+    assert!(!tracker.is_reconciling());
+}
+
+#[test]
 fn queued_refresh_coalesces_and_yields_between_apps_and_resume_drops_partial_reads() {
     let mut tracker = Tracker::default();
     for pid in [1, 2] {
