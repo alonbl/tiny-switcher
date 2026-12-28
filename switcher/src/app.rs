@@ -299,11 +299,7 @@ impl App {
                 }
                 Ok(())
             }
-            Action::Cancel => {
-                self.session = None;
-                self.pending_actions.clear();
-                self.ui.hide()
-            }
+            Action::Cancel => self.cancel_session(None),
             Action::Commit | Action::Confirm => {
                 if self.session.as_mut().is_some_and(Session::defer_commit) {
                     return Ok(());
@@ -391,14 +387,28 @@ impl App {
         Ok(())
     }
 
+    fn cancel_session(&mut self, error: Option<&str>) -> Result<()> {
+        let interrupted = self.session.take().is_some();
+        match error {
+            Some(message) => {
+                // A failed commit already retired its session. Keep later gestures queued.
+                if interrupted {
+                    self.pending_actions.clear();
+                    input::cancel_pending();
+                }
+                self.ui.error(message)
+            }
+            None => {
+                self.pending_actions.clear();
+                self.ui.hide()
+            }
+        }
+    }
+
     fn handle_input(&mut self, input: Input) -> Result<()> {
         if let Err(error) = self.apply_input(input) {
             eprintln!("tiny-switcher: {error:#}");
-            if self.session.take().is_some() {
-                self.pending_actions.clear();
-                input::cancel_pending();
-            }
-            self.ui.error(&format!("{error:#}"))?;
+            self.cancel_session(Some(&format!("{error:#}")))?;
         }
         Ok(())
     }
@@ -421,12 +431,9 @@ impl App {
         {
             return Ok(false);
         }
-        self.session = None;
-        self.pending_actions.clear();
-        input::cancel_pending();
         let message = "Switcher layout did not arrive within two seconds; switching cancelled";
         eprintln!("tiny-switcher: {message}");
-        self.ui.error(message)?;
+        self.cancel_session(Some(message))?;
         Ok(true)
     }
 
@@ -759,8 +766,7 @@ pub fn run() -> Result<()> {
                         } => {
                             if let Err(error) = app.layout(generation, columns) {
                                 eprintln!("tiny-switcher: {error:#}");
-                                app.session = None;
-                                app.ui.error(&format!("{error:#}"))?;
+                                app.cancel_session(Some(&format!("{error:#}")))?;
                             }
                         }
                         Event::Focus(pid, id) => {
@@ -798,7 +804,6 @@ pub fn run() -> Result<()> {
                         }
                         Event::WorkspaceSuspended => {
                             hotkeys.cancel();
-                            app.pending_actions.clear();
                             app.awaiting_workspace_activation = true;
                             app.discovery_restart = true;
                             app.discovery_retry_at = None;

@@ -216,12 +216,12 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     session.step(false);
     ui.update(&session, start + Duration::from_millis(150))?;
     assert_eq!(next()["command"], "prepare");
-    let deadline = ui.show_at;
+    let preparing = ui.presentation;
     let old_generation = ui.generation();
     ui.replace_session()?;
     assert_eq!(next()["command"], "hide");
-    assert!(ui.active);
-    assert_eq!(ui.show_at, deadline);
+    assert!(ui.accepts(ui.generation()));
+    assert_eq!(ui.presentation, preparing);
     assert!(!ui.accepts(old_generation));
     session.mode = Mode::AppWindows;
     ui.update(&session, start + Duration::from_millis(175))?;

@@ -280,6 +280,13 @@ impl Response {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presentation {
+    Idle,
+    Preparing(Instant),
+    Visible,
+}
+
 pub struct Ui {
     child: Child,
     outgoing: Option<SyncSender<Vec<u8>>>,
@@ -288,8 +295,7 @@ pub struct Ui {
     cancelled: Arc<AtomicBool>,
     shutdown_timeout: Duration,
     generation: u64,
-    active: bool,
-    show_at: Option<Instant>,
+    presentation: Presentation,
     favicons: Arc<FaviconQueue>,
 }
 
@@ -330,8 +336,7 @@ impl Ui {
             cancelled: Arc::new(AtomicBool::new(false)),
             shutdown_timeout,
             generation: 0,
-            active: false,
-            show_at: None,
+            presentation: Presentation::Idle,
             favicons: Arc::new(FaviconQueue::default()),
         };
         let mut stdin = ui.child.stdin.take().context("UI stdin pipe missing")?;
@@ -438,17 +443,16 @@ impl Ui {
     }
 
     fn update(&mut self, session: &Session, now: Instant) -> Result<()> {
-        if !self.active {
+        if self.presentation == Presentation::Idle {
             self.favicons.replace(None)?;
             self.generation = self
                 .generation
                 .checked_add(1)
                 .context("UI generation exhausted")?;
-            self.show_at = Some(now + SHOW_DELAY);
+            self.presentation = Presentation::Preparing(now + SHOW_DELAY);
+            crate::input::set_overlay_open(true);
         }
-        self.active = true;
-        crate::input::set_overlay_open(true);
-        self.send(if self.show_at.is_some() {
+        self.send(if matches!(self.presentation, Presentation::Preparing(_)) {
             Message::Prepare {
                 generation: self.generation,
                 mode: session.mode,
@@ -466,19 +470,26 @@ impl Ui {
     }
 
     pub fn reveal(&mut self, session: &Session, now: Instant, command_down: bool) -> Result<()> {
-        if command_down && !session.is_committing() && self.show_at.is_some_and(|due| now > due) {
-            self.show_at = None;
+        if command_down
+            && !session.is_committing()
+            && let Presentation::Preparing(due) = self.presentation
+            && now > due
+        {
+            self.presentation = Presentation::Visible;
             self.update(session, now)?;
         }
         Ok(())
     }
 
     pub fn hide(&mut self) -> Result<()> {
-        self.favicons.replace(None)?;
-        self.active = false;
-        self.show_at = None;
+        self.retire(Message::Hide)
+    }
+
+    fn retire(&mut self, message: Message<'_>) -> Result<()> {
+        self.presentation = Presentation::Idle;
         crate::input::set_overlay_open(false);
-        self.send(Message::Hide)
+        self.favicons.replace(None)?;
+        self.send(message)
     }
 
     pub fn replace_session(&mut self) -> Result<()> {
@@ -501,11 +512,7 @@ impl Ui {
         })
     }
     pub fn error(&mut self, message: &str) -> Result<()> {
-        self.favicons.replace(None)?;
-        self.active = false;
-        self.show_at = None;
-        crate::input::set_overlay_open(false);
-        self.send(Message::Error { message })
+        self.retire(Message::Error { message })
     }
 
     pub fn notice(&mut self, message: &str) -> Result<()> {
@@ -513,7 +520,7 @@ impl Ui {
     }
 
     pub fn accepts(&self, generation: u64) -> bool {
-        self.active && self.generation == generation
+        self.presentation != Presentation::Idle && self.generation == generation
     }
 
     pub fn generation(&self) -> u64 {
