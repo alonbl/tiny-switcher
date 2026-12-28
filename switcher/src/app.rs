@@ -213,6 +213,30 @@ struct Maintenance {
 }
 
 impl App {
+    fn sync_membership(&mut self, batch: &mut EventBatch) -> Result<()> {
+        if !batch.resume_workspace && !batch.synchronized {
+            self.synchronize()?;
+            batch.synchronized = true;
+        }
+        Ok(())
+    }
+
+    fn queue_activation(
+        &mut self,
+        batch: &mut EventBatch,
+        pid: i32,
+        id: Option<u32>,
+        regular: bool,
+    ) -> Result<()> {
+        if regular && !self.tracker.apps.contains_key(&pid) {
+            self.sync_membership(batch)?;
+        }
+        if !self.tracker.queue_focused(pid, id) {
+            batch.refresh.insert(pid);
+        }
+        Ok(())
+    }
+
     fn handle_event(
         &mut self,
         event: Event,
@@ -279,9 +303,7 @@ impl App {
                     #[cfg(debug_assertions)]
                     eprintln!("tiny-switcher: observed activation PID {pid} window {id:?}");
                 }
-                if !self.tracker.queue_focused(pid, id) {
-                    batch.refresh.insert(pid);
-                }
+                self.queue_activation(batch, pid, id, regular)?;
             }
             Event::WorkspaceSuspended => {
                 self.browser_icons.invalidate();
@@ -297,12 +319,7 @@ impl App {
             Event::Refresh(pid) => {
                 batch.refresh.insert(pid);
             }
-            Event::ApplicationsChanged => {
-                if !batch.resume_workspace && !batch.synchronized {
-                    self.synchronize()?;
-                    batch.synchronized = true;
-                }
-            }
+            Event::ApplicationsChanged => self.sync_membership(batch)?,
             Event::Terminated(pid) => {
                 self.history.forget(pid);
                 self.tracker.remove_app(pid);

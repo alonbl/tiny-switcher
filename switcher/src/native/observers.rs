@@ -368,6 +368,7 @@ extern "C" fn workspace_notification(_: &Object, _: Sel, notification: Id) {
             }
             let policy: isize = msg_send![app, activationPolicy];
             report_focus(pid, policy == 0 && !login_window);
+            return;
         } else if name == "NSWorkspaceDidTerminateApplicationNotification" {
             emit(Event::Terminated(pid));
         }

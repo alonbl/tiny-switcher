@@ -93,6 +93,18 @@ fn expect_selection(app: &App, events: &std::sync::mpsc::Receiver<Event>, id: u3
 }
 
 #[test]
+fn known_activation_only_refreshes_the_affected_application() {
+    let (_directory, _events, mut app) = fixture();
+    app.tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    let mut batch = EventBatch::default();
+    app.queue_activation(&mut batch, pid, Some(99), true)
+        .unwrap();
+    assert!(!batch.synchronized);
+    assert_eq!(batch.refresh, HashSet::from([pid]));
+}
+
+#[test]
 fn rejected_refresh_retires_the_session_before_another_selection() {
     let (_directory, events, mut app) = make_fixture(true);
     app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
