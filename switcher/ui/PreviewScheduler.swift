@@ -46,6 +46,7 @@ final class PreviewScheduler {
 
   private func denyPreviews() {
     pending.removeAll()
+    guard !visibleCards.isEmpty else { return }
     for card in visibleCards { card.denyPreview() }
     let retry = ProcessInfo.processInfo.systemUptime + refreshInterval
     scheduleRefresh(at: min(refreshDeadline ?? .infinity, retry))
@@ -130,13 +131,14 @@ final class PreviewScheduler {
           let image = try await capture.image(
             pid: card.entry.pid, id: id, fullscreen: card.entry.fullscreen, metrics: metrics)
           metrics?.captured(since: start, failed: false)
-          guard generation == token, card.previewRevision == revision,
-            let overlay = self.overlay, overlay.isVisible(card)
-          else { continue }
+          guard generation == token else { continue }
           guard capture.allowed else {
             denyPreviews()
             continue
           }
+          guard card.previewRevision == revision,
+            let overlay = self.overlay, overlay.isVisible(card)
+          else { continue }
           card.preview.image = NSImage(cgImage: image, size: .zero)
           metrics?.previewDisplayed(
             selected: overlay.cards[overlay.selectedIndex] === card, visible: visibleCards)
@@ -144,13 +146,13 @@ final class PreviewScheduler {
           card.status(nil)
         } catch {
           metrics?.captured(since: start, failed: true)
-          guard generation == token, card.previewRevision == revision,
-            self.overlay?.isVisible(card) == true
-          else { continue }
+          guard generation == token else { continue }
           if error is PreviewPermissionDenied || !capture.allowed {
             denyPreviews()
             continue
           }
+          guard card.previewRevision == revision, self.overlay?.isVisible(card) == true
+          else { continue }
           let message = "Preview unavailable: \(error)"
           if card.lastError != message { log("Capture \(card.entry.pid)/\(id): \(error)") }
           card.lastError = message

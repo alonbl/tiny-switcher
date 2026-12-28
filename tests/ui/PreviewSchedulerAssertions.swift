@@ -117,6 +117,18 @@ extension SwitcherUI {
     else {
       throw UiError("Scrolling back retained an offscreen image or skipped a visible tile")
     }
+    fixture.paused = true
+    try await waitUntil { ui.overlay.previews.inFlight === first }
+    ui.overlay.rows.scrollToVisible(last.frame)
+    let count = fixture.requests.count
+    fixture.denyNextRequest = true
+    fixture.paused = false
+    try await waitUntil { !ui.overlay.previews.capturing }
+    guard fixture.requests.count == count, !ui.overlay.visibleCards.isEmpty,
+      ui.overlay.visibleCards.allSatisfy({
+        $0.preview.image == nil && $0.previewMessage.stringValue.contains("Permission required")
+      })
+    else { throw UiError("An offscreen capture failed to retire the visible preview batch") }
   }
 
   private func testCaptureGeometry() throws {
