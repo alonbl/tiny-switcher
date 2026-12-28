@@ -40,12 +40,47 @@ enum Phase {
 
 pub(super) struct Switching {
     phase: Phase,
+    // A dialog may be raised while its parent remains the AX key window.
+    // This cursor is only for consecutive gestures, never for focus history.
+    pub(super) navigation_pair: Option<[WindowKey; 2]>,
     pub(super) pending_actions: VecDeque<Input>,
     pub(super) overlay_refresh: Instant,
     pub(super) overlay_revision: u64,
 }
 
 impl Switching {
+    pub(super) fn raised(&mut self, target: WindowKey) {
+        if let Some(pair) = &mut self.navigation_pair {
+            if target == pair[1] {
+                pair.swap(0, 1);
+            } else if target != pair[0] {
+                self.navigation_pair = None;
+            }
+        }
+    }
+
+    fn navigation_cursor(
+        &mut self,
+        entries: &mut [crate::model::Entry],
+        front: Option<i32>,
+        visible: impl FnOnce(WindowKey, WindowKey) -> Result<bool>,
+    ) -> Result<Option<u32>> {
+        let Some([cursor, sibling]) = self.navigation_pair else {
+            return Ok(None);
+        };
+        if front != Some(cursor.pid) || !visible(cursor, sibling)? {
+            self.navigation_pair = None;
+            return Ok(None);
+        }
+        entries.sort_by_key(|entry| {
+            [cursor, sibling]
+                .iter()
+                .position(|key| entry.pid == key.pid && entry.window_id == Some(key.id))
+                .unwrap_or(2)
+        });
+        Ok(Some(cursor.id))
+    }
+
     fn refresh_session(
         &mut self,
         tracker: &native::Tracker,
@@ -71,6 +106,7 @@ impl Switching {
     pub(super) fn new() -> Self {
         Self {
             phase: Phase::Idle,
+            navigation_pair: None,
             pending_actions: VecDeque::new(),
             overlay_refresh: Instant::now(),
             overlay_revision: 0,
@@ -86,6 +122,10 @@ impl Switching {
             Phase::Preparing(startup) => Some(startup),
             _ => None,
         }
+    }
+
+    pub(super) fn awaiting_focus(&self, pid: i32) -> bool {
+        self.startup().is_some_and(|startup| startup.pid == pid)
     }
 
     pub(super) fn session(&self) -> Option<&Session> {
@@ -191,6 +231,16 @@ impl Switching {
 }
 
 impl App {
+    pub(super) fn observe_navigation_pair(&mut self, pid: i32, focused: Option<u32>) {
+        if let Some(target) = self.history.transition.target()
+            && target.pid == pid
+            && let Some(id) = focused
+            && id != target.id
+        {
+            self.switching.navigation_pair = Some([target, WindowKey { pid, id }]);
+        }
+    }
+
     pub(super) fn interrupt_startup(&mut self, active_pid: Option<i32>) -> Result<()> {
         if let Some(startup) = self.switching.startup()
             && active_pid != Some(startup.pid)
@@ -216,8 +266,14 @@ impl App {
             self.awaiting_workspace_activation = false;
             self.resume_workspace()?;
         }
-        let front = if self.history.transition.target().is_some() {
-            self.history.current_focus().map(|(pid, _)| pid)
+        let front = if let Some(target) = self.history.transition.target() {
+            let current = self.history.current_focus().map(|(pid, _)| pid);
+            // The new Space can become visible after the first activation read.
+            if current != Some(target.pid) && native::frontmost()? == Some(target.pid) {
+                Some(target.pid)
+            } else {
+                current
+            }
         } else {
             native::frontmost()?
         };
@@ -235,8 +291,10 @@ impl App {
             self.ui.start_replacement()?;
         }
         if let Some(pid) = front {
-            let needs_focus = self.history.transition.target().is_none()
-                && self.history.current_window(pid).is_none()
+            let pending = self.history.transition.target();
+            let current = self.history.current_entry(pid);
+            let needs_focus = pending.is_none_or(|key| key.pid == pid)
+                && (current.is_none() || pending.is_some_and(|key| current != Some(key.id)))
                 && self.tracker.apps.contains_key(&pid);
             if needs_focus
                 && self
@@ -274,13 +332,19 @@ impl App {
         input: Input,
         front: Option<i32>,
     ) -> Result<()> {
-        let focused = front.and_then(|pid| self.history.current_window(pid));
+        let current = front.and_then(|pid| self.history.current_entry(pid));
         let mut entries = candidates::collect(&self.tracker, mode, front);
         self.history
-            .order(&mut entries, front.map(|pid| (pid, focused)));
+            .order(&mut entries, front.map(|pid| (pid, current)));
+        let current = self
+            .switching
+            .navigation_cursor(&mut entries, front, |cursor, sibling| {
+                Ok(self.tracker.visible_pair(cursor, sibling)? && native::frontmost()? == front)
+            })?
+            .or(current);
         let current_present = entries
             .first()
-            .is_some_and(|entry| front == Some(entry.pid) && focused == entry.window_id);
+            .is_some_and(|entry| front == Some(entry.pid) && current == entry.window_id);
         self.switching.set_session(Session::new(
             mode,
             entries,
@@ -295,7 +359,7 @@ impl App {
         if let Some(session) = self.switching.session() {
             #[cfg(debug_assertions)]
             eprintln!(
-                "tiny-switcher: selected PID {} window {:?}; current PID {front:?} window {focused:?}",
+                "tiny-switcher: selected PID {} window {:?}; current PID {front:?} window {current:?}",
                 session.entries[session.selected].pid, session.entries[session.selected].window_id
             );
             if self.ui.accepts(self.ui.generation()) {
@@ -388,6 +452,7 @@ impl App {
                             self.focus_window(target, |_| Ok(true))?;
                         }
                         None => {
+                            self.switching.navigation_pair = None;
                             self.history.transition.cancel();
                             native::reopen(selected.pid, self.ui.generation())?;
                         }

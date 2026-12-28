@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+fn non_key_dialog_round_trip_does_not_record_unobserved_focus() {
+    let (_directory, _events, mut app) = super::super::tests::make_fixture(true);
+    let main = app.history.transition.target().unwrap();
+    let dialog = WindowKey { id: 20, ..main };
+    let other = WindowKey {
+        pid: main.pid + 1,
+        id: 30,
+    };
+    app.tracker.fixture_close_source(other);
+    app.history.transition.cancel();
+    app.history.observe(other.pid, Some(other.id));
+    app.history
+        .transition
+        .begin(dialog, SessionGeneration::INITIAL, Instant::now());
+    app.observe_navigation_pair(other.pid, Some(other.id));
+    app.observe_navigation_pair(main.pid, None);
+    app.observe_navigation_pair(main.pid, Some(dialog.id));
+    assert!(app.switching.navigation_pair.is_none());
+    app.observe_navigation_pair(main.pid, Some(main.id));
+    app.history.settle_focus(Some((main.pid, Some(main.id))));
+    for (cursor, expected) in [(dialog, main), (main, dialog)] {
+        let mut entries = candidates::collect(&app.tracker, Mode::AllWindows, Some(main.pid));
+        app.history.order(&mut entries, app.history.current_focus());
+        assert_eq!(entries[1].pid, other.pid);
+        let current = app
+            .switching
+            .navigation_cursor(&mut entries, Some(main.pid), |_, _| Ok(true))
+            .unwrap();
+        assert_eq!(current, Some(cursor.id));
+        let session = Session::new(
+            Mode::AllWindows,
+            entries,
+            CycleDirection::Forward,
+            CurrentEntry::Present,
+        )
+        .unwrap();
+        assert_eq!(
+            session.commit_target().unwrap().window_id,
+            Some(expected.id)
+        );
+        app.switching.raised(expected);
+        assert_eq!(app.history.current_window(main.pid), Some(main.id));
+        assert_eq!(app.history.window_rank(main.pid, dialog.id), 0);
+    }
+    assert_eq!(
+        app.switching
+            .navigation_cursor(&mut [], Some(main.pid), |_, _| Ok(false))
+            .unwrap(),
+        None
+    );
+    assert!(app.switching.navigation_pair.is_none());
+    app.history
+        .transition
+        .begin(dialog, SessionGeneration::INITIAL, Instant::now());
+    app.observe_navigation_pair(main.pid, Some(main.id));
+    app.user_interaction(|| Ok(Some(main.pid))).unwrap();
+    assert!(app.switching.navigation_pair.is_none());
+}
+
+#[test]
 fn candidates_keep_unresolved_apps_only_in_all_windows() {
     let mut tracker = native::Tracker::default();
     tracker.fixture_windows();

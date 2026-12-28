@@ -252,9 +252,12 @@ is recorded and the failed switch is reported.
 
 Window switching names the target WindowServer ID when fronting its process,
 rather than activating the application first and potentially visiting its
-previous Space. The process-targeted key-window event uses a paired down/up
-outside window content, followed by an Accessibility raise. Minimized windows
-are restored before this sequence.
+previous Space. Minimized windows are restored first. An Accessibility raise
+follows targeted activation without a synthetic mouse click, which can dismiss
+dialogs. If AX still reports a sibling as focused, consecutive gestures use
+the raised and focused windows as a navigation pair while both are visible
+in the foreground app. This does not change focus history or suppress a
+verification failure. External input, app changes and closure retire the pair.
 
 WindowServer IDs, owning PIDs and retained AX elements identify windows.
 New switching sessions open from cached candidates without a full liveness

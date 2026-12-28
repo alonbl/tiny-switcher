@@ -35,6 +35,8 @@ impl App {
         let result = self.tracker.focus(target, || allowed(self));
         if !matches!(result, Ok(true)) {
             self.history.transition.cancel();
+        } else {
+            self.switching.raised(target);
         }
         result.map(|_| ())
     }
@@ -50,6 +52,7 @@ impl App {
         frontmost: impl FnOnce() -> Result<Option<i32>>,
     ) -> Result<()> {
         self.interrupt_startup(None)?;
+        self.switching.navigation_pair = None;
         self.pending_close = None;
         if self.history.transition.target().is_some() {
             self.refresh_foreground(frontmost()?);
@@ -63,6 +66,9 @@ impl App {
         frontmost: impl FnOnce() -> Result<Option<i32>>,
     ) -> Result<()> {
         self.activation_read.take_if(|read| read.pid == pid);
+        self.switching
+            .navigation_pair
+            .take_if(|pair| pair[0].pid == pid);
         if let Some(generation) = self.history.forget(pid) {
             self.refresh_foreground(frontmost()?.filter(|front| *front != pid));
             self.report_activation_error(
@@ -80,6 +86,9 @@ impl App {
     ) -> Result<()> {
         let mut failed = None;
         for key in newly_closed {
+            self.switching
+                .navigation_pair
+                .take_if(|pair| pair.contains(&key));
             if self.history.current_window(key.pid) == Some(key.id) {
                 self.activation_read = Some(native::ActivationRead::new(key.pid));
             }
@@ -114,20 +123,36 @@ impl App {
         let mut verified_front = None;
         let observed = (|| -> Result<_> {
             let Some(pid) = frontmost()? else {
-                return Ok((None, None));
+                return Ok((None, None, None));
             };
             let focused = focused_window(pid);
+            let representative = if pid == target.pid && matches!(focused, Ok(None)) {
+                self.tracker.visible_representative(pid)
+            } else {
+                Ok(None)
+            };
             let front = frontmost()?;
             if front != Some(pid) {
                 self.activation_read = front.map(native::ActivationRead::new);
-                return Ok((front, None));
+                return Ok((front, None, None));
             }
             verified_front = front;
-            Ok((front, focused?))
+            Ok((front, focused?, representative?))
         })();
         let message = match observed {
-            Ok((front, focused)) => {
+            Ok((front, focused, representative)) => {
+                if let Some(pid) = front {
+                    self.observe_navigation_pair(pid, focused);
+                }
                 if self.history.settle_focus(front.map(|pid| (pid, focused))) {
+                    return Ok(());
+                }
+                if representative == Some(target) {
+                    self.history.observe_representative(target);
+                    eprintln!(
+                        "tiny-switcher: foreground PID {} reports no focused window; using app recency for its sole visible window {}",
+                        target.pid, target.id
+                    );
                     return Ok(());
                 }
                 format!(

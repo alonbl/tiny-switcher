@@ -8,7 +8,7 @@ mod window_cache;
 use super::{
     AppInfo, Element, Window, WindowRead,
     applications::apps,
-    inventory::{Inventory, inventory},
+    inventory::{Inventory, inventory, onscreen_inventory},
     observers::{self, Change, Observer},
 };
 use crate::model::WindowKey;
@@ -208,6 +208,46 @@ impl Tracker {
                 &self.closed_windows,
             )
         })
+    }
+
+    pub fn visible_representative(&self, pid: i32) -> Result<Option<WindowKey>> {
+        self.visible_representative_with(pid, onscreen_inventory)
+    }
+
+    pub fn visible_pair(&self, first: WindowKey, second: WindowKey) -> Result<bool> {
+        let Some(app) = self.apps.get(&first.pid) else {
+            return Ok(false);
+        };
+        if [first, second].iter().any(|key| {
+            app.windows
+                .by_key(*key)
+                .is_none_or(|window| window.minimized)
+        }) {
+            return Ok(false);
+        }
+        Ok(onscreen_inventory()?
+            .candidates
+            .get(&first.pid)
+            .is_some_and(|ids| ids.contains(&first.id) && ids.contains(&second.id)))
+    }
+
+    fn visible_representative_with(
+        &self,
+        pid: i32,
+        visible: impl FnOnce() -> Result<Inventory>,
+    ) -> Result<Option<WindowKey>> {
+        let Some(app) = self.apps.get(&pid) else {
+            return Ok(None);
+        };
+        let [window] = &app.windows[..] else {
+            return Ok(None);
+        };
+        let visible = visible()?;
+        Ok(visible
+            .candidates
+            .get(&pid)
+            .filter(|ids| ids.len() == 1 && ids.contains(&window.key.id))
+            .map(|_| window.key))
     }
 
     pub fn live_windows(&self) -> HashSet<WindowKey> {

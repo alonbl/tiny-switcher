@@ -171,6 +171,7 @@ impl App {
     }
 
     fn suspend_workspace(&mut self) -> Result<()> {
+        self.switching.navigation_pair = None;
         self.activation_read = None;
         self.awaiting_workspace_activation = true;
         self.scan.restart();
@@ -265,20 +266,44 @@ impl App {
             return Ok(());
         }
         self.interrupt_startup(front)?;
+        self.switching
+            .navigation_pair
+            .take_if(|pair| pair[0].pid != pid);
         if regular && self.awaiting_workspace_activation {
             self.awaiting_workspace_activation = false;
             batch.resume_workspace = true;
         }
-        self.history.observe_activation(pid, None);
+        if regular
+            && let Some(app) = self.tracker.apps.get(&pid)
+            && app.windows.is_empty()
+            && (self.tracker.initializing(pid) || !self.tracker.app_windows_closed(pid))
+        {
+            self.history.observe_loading(pid);
+        } else {
+            self.history.observe_activation(pid, None);
+        }
         self.activation_read = regular.then(|| native::ActivationRead::new(pid));
         self.tracker.prioritize_startup(pid);
         Ok(())
+    }
+
+    fn inherit_startup_ranks(&mut self) {
+        self.history.inherit_startup_ranks(|pid| {
+            self.tracker
+                .apps
+                .get(&pid)
+                .into_iter()
+                .flat_map(|app| app.windows.iter().map(|window| window.key))
+        });
     }
 
     fn observe_focus(&mut self, batch: &mut EventBatch, pid: i32, id: Option<u32>) {
         self.tracker.cancel_focus_recovery(pid);
         self.activation_read = None;
         if self.history.observe(pid, id) {
+            if self.history.transition.target().is_none() {
+                self.switching.navigation_pair = None;
+            }
             #[cfg(debug_assertions)]
             eprintln!("tiny-switcher: observed focus PID {pid} window {id:?}");
         }
@@ -298,7 +323,24 @@ impl App {
             Ok(Continue(next)) => self.activation_read = Some(next),
             Ok(Break(focus)) if native::frontmost()? == Some(pid) => {
                 let id = focus.window_id();
+                if id.is_none() {
+                    match self.tracker.visible_representative(pid) {
+                        Ok(Some(key)) => {
+                            if native::frontmost()? != Some(pid) {
+                                return Ok(());
+                            }
+                            self.history.observe_representative(key);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            eprintln!("tiny-switcher: visible windows for PID {pid}: {error:#}")
+                        }
+                    }
+                }
                 self.tracker.cancel_focus_recovery(pid);
+                if self.switching.awaiting_focus(pid) {
+                    self.observe_navigation_pair(pid, id);
+                }
                 self.history.observe_activation(pid, id);
                 self.queue_focus(batch, pid, id);
             }
@@ -433,8 +475,12 @@ impl App {
                 self.tracker.queue_refresh(pid);
             }
             self.prioritize_pending_switch();
+            let revision = self.tracker.revision();
             let result = self.tracker.reconcile();
             self.reconcile_closed_windows(result.newly_closed, native::frontmost)?;
+            if revision != self.tracker.revision() {
+                self.inherit_startup_ranks();
+            }
             if result.browser_metadata_changed {
                 self.browser_icons.changed();
             }

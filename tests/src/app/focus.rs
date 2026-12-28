@@ -114,6 +114,39 @@ fn interaction_rechecks_guarded_focus_before_selecting_the_previous_window() {
 }
 
 #[test]
+fn shortcut_rechecks_the_foreground_target_before_the_transition_deadline() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let target = app.history.transition.target().unwrap();
+    let previous = crate::model::WindowKey {
+        pid: target.pid + 1,
+        id: 30,
+    };
+    app.tracker.fixture_close_source(previous);
+    app.tracker
+        .fixture_close_window(crate::model::WindowKey { id: 20, ..target });
+    app.history = History::default();
+    app.history.observe(previous.pid, Some(previous.id));
+    app.history
+        .transition
+        .begin(target, SessionGeneration::INITIAL, Instant::now());
+    let input = Input::new(Action::Cycle(Mode::AllWindows, CycleDirection::Forward)).unwrap();
+    app.cycle_for_frontmost(
+        Mode::AllWindows,
+        CycleDirection::Forward,
+        input,
+        Some(target.pid),
+    )
+    .unwrap();
+    assert_eq!(app.activation_read.take().unwrap().pid, target.pid);
+    assert!(app.switching.session().is_none());
+    app.history.observe_representative(target);
+    app.resume_startup(Instant::now()).unwrap();
+    let session = app.switching.session().unwrap();
+    assert_eq!(session.entries[session.selected].pid, previous.pid);
+    assert_eq!(app.history.current_window(target.pid), None);
+}
+
+#[test]
 fn verification_timeout_requires_fresh_focus_before_cycling_in_the_same_app() {
     let (_directory, _events, mut app) = make_fixture(true);
     let target = app.history.transition.target().unwrap();

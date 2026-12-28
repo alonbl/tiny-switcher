@@ -1,4 +1,5 @@
 import AppKit
+import ScreenCaptureKit
 
 extension SwitcherUI {
   func measureOverlayInventories() async throws {
@@ -166,7 +167,31 @@ extension SwitcherUI {
     }
   }
 
+  private func testCaptureRetry() async throws {
+    let capture = Capture()
+    let fixture = FixtureCapture()
+    let failure = NSError(
+      domain: SCStreamError.errorDomain, code: SCStreamError.Code.internalError.rawValue)
+    let retry = { try await fixture.image(pid: getpid(), id: 10, fullscreen: false) }
+    _ = try await capture.captureWithRetry(screenshot: { throw failure }, retry: retry)
+    do {
+      _ = try await capture.captureWithRetry(
+        screenshot: { throw PreviewPermissionDenied() }, retry: retry)
+      throw UiError("Retried a permission denial")
+    } catch is PreviewPermissionDenied {}
+    do {
+      _ = try await capture.captureWithRetry(
+        screenshot: {
+          capture.clear()
+          throw failure
+        }, retry: retry)
+      throw UiError("Retried a retired capture")
+    } catch is CancellationError {}
+    guard fixture.requests == [10] else { throw UiError("Unexpected sample buffer retry count") }
+  }
+
   func testPreviewScheduling() async throws {
+    try await testCaptureRetry()
     try testCaptureGeometry()
     let fixture = FixtureCapture()
     let ui = SwitcherUI(capture: fixture)

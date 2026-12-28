@@ -105,39 +105,64 @@ final class Capture: WindowCapturing {
     let window = try await window(for: Entry.Identity(pid: pid, windowID: id), metrics: metrics)
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let dimensions = try CaptureDimensions(size: window.frame.size)
-    // The newer screenshot API fails with -3811 for inactive full-screen Spaces.
+    // Inactive Spaces can reject screenshots even for non-full-screen windows.
     if #available(macOS 26.0, *), fullscreen != true {
       let configuration = SCScreenshotConfiguration()
       configuration.width = dimensions.width
       configuration.height = dimensions.height
       configuration.showsCursor = false
       configuration.dynamicRange = .sdr
-      let result = try await SCScreenshotManager.captureScreenshot(
-        contentFilter: filter, configuration: configuration)
-      guard let image = result.sdrImage else {
-        throw UiError("ScreenCaptureKit returned no image.")
-      }
-      return image
-    } else {
-      let configuration = SCStreamConfiguration()
-      configuration.width = dimensions.width
-      configuration.height = dimensions.height
-      configuration.showsCursor = false
-      if fullscreen == true {
-        let sample = try await SCScreenshotManager.captureSampleBuffer(
+      return try await captureWithRetry {
+        let result = try await SCScreenshotManager.captureScreenshot(
           contentFilter: filter, configuration: configuration)
-        guard let pixels = CMSampleBufferGetImageBuffer(sample) else {
-          throw UiError("ScreenCaptureKit returned no pixel buffer.")
-        }
-        var image: CGImage?
-        let status = VTCreateCGImageFromCVPixelBuffer(pixels, options: nil, imageOut: &image)
-        guard status == noErr, let image else {
-          throw UiError("Cannot convert the captured pixel buffer: \(status).")
+        guard let image = result.sdrImage else {
+          throw UiError("ScreenCaptureKit returned no image.")
         }
         return image
+      } retry: {
+        guard allowed else { throw PreviewPermissionDenied() }
+        return try await streamImage(filter, dimensions, useSampleBuffer: true)
       }
+    }
+    return try await streamImage(filter, dimensions, useSampleBuffer: fullscreen == true)
+  }
+
+  func captureWithRetry(screenshot: () async throws -> CGImage, retry: () async throws -> CGImage)
+    async throws -> CGImage
+  {
+    let token = generation
+    do {
+      return try await screenshot()
+    } catch let error as SCStreamError where error.code == .internalError {
+      guard token == generation else { throw CancellationError() }
+      try Task.checkCancellation()
+      return try await retry()
+    }
+  }
+
+  private func streamImage(
+    _ filter: SCContentFilter, _ dimensions: CaptureDimensions, useSampleBuffer: Bool
+  )
+    async throws -> CGImage
+  {
+    let configuration = SCStreamConfiguration()
+    configuration.width = dimensions.width
+    configuration.height = dimensions.height
+    configuration.showsCursor = false
+    if !useSampleBuffer {
       return try await SCScreenshotManager.captureImage(
         contentFilter: filter, configuration: configuration)
     }
+    let sample = try await SCScreenshotManager.captureSampleBuffer(
+      contentFilter: filter, configuration: configuration)
+    guard let pixels = CMSampleBufferGetImageBuffer(sample) else {
+      throw UiError("ScreenCaptureKit returned no pixel buffer.")
+    }
+    var image: CGImage?
+    let status = VTCreateCGImageFromCVPixelBuffer(pixels, options: nil, imageOut: &image)
+    guard status == noErr, let image else {
+      throw UiError("Cannot convert the captured pixel buffer: \(status).")
+    }
+    return image
   }
 }

@@ -83,6 +83,9 @@ const TILE_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct History {
     clock: u64,
     apps: HashMap<i32, u64>,
+    loading: HashSet<i32>,
+    startup_ranks: HashMap<WindowKey, u64>,
+    representatives: HashMap<i32, u32>,
     windows: HashMap<WindowKey, u64>,
     current: Option<(i32, Option<u32>)>,
     pub transition: FocusTransition,
@@ -152,16 +155,67 @@ impl FocusTransition {
 
 impl History {
     pub fn observe(&mut self, pid: i32, window: Option<u32>) -> bool {
-        if !self.transition.accepts(pid, window) || self.current == Some((pid, window)) {
+        if !self.transition.accepts(pid, window) {
             return false;
         }
+        self.record(pid, window)
+    }
+
+    fn record(&mut self, pid: i32, window: Option<u32>) -> bool {
+        if self.current == Some((pid, window)) {
+            return false;
+        }
+        self.representatives.remove(&pid);
+        self.loading.remove(&pid);
         self.current = Some((pid, window));
         self.clock += 1;
         self.apps.insert(pid, self.clock);
         if let Some(id) = window {
-            self.windows.insert(WindowKey { pid, id }, self.clock);
+            let key = WindowKey { pid, id };
+            self.startup_ranks.remove(&key);
+            self.windows.insert(key, self.clock);
         }
         true
+    }
+
+    // The sole visible tile can stand for a foreground app in the switcher.
+    // This is app recency, not evidence of keyboard focus on that window.
+    pub fn observe_representative(&mut self, key: WindowKey) {
+        if self.current_window(key.pid).is_some()
+            || self.transition.target().is_some_and(|target| target != key)
+        {
+            return;
+        }
+        self.record(key.pid, None);
+        self.loading.remove(&key.pid);
+        self.representatives.insert(key.pid, key.id);
+    }
+
+    pub fn observe_loading(&mut self, pid: i32) {
+        if self.observe_activation(pid, None) {
+            self.loading.insert(pid);
+        }
+    }
+
+    // Bind the placeholder rank to the windows discovered before first focus.
+    // Later focus promotes only that window; siblings retain the original rank.
+    pub fn inherit_startup_ranks<I: Iterator<Item = WindowKey>>(
+        &mut self,
+        windows: impl Fn(i32) -> I,
+    ) {
+        for &pid in &self.loading {
+            for key in windows(pid) {
+                self.startup_ranks.entry(key).or_insert(self.apps[&pid]);
+            }
+        }
+    }
+
+    pub fn current_entry(&self, pid: i32) -> Option<u32> {
+        let (front, focused) = self.current?;
+        if front != pid {
+            return None;
+        }
+        focused.or_else(|| self.representatives.get(&pid).copied())
     }
 
     pub fn observe_activation(&mut self, pid: i32, window: Option<u32>) -> bool {
@@ -203,6 +257,9 @@ impl History {
 
     pub fn forget(&mut self, pid: i32) -> Option<SessionGeneration> {
         self.apps.remove(&pid);
+        self.loading.remove(&pid);
+        self.startup_ranks.retain(|key, _| key.pid != pid);
+        self.representatives.remove(&pid);
         self.windows.retain(|key, _| key.pid != pid);
         if self.current.is_some_and(|(front, _)| front == pid) {
             self.current = None;
@@ -211,6 +268,10 @@ impl History {
     }
 
     pub fn forget_window(&mut self, key: WindowKey) -> Option<SessionGeneration> {
+        self.startup_ranks.remove(&key);
+        if self.representatives.get(&key.pid) == Some(&key.id) {
+            self.representatives.remove(&key.pid);
+        }
         self.windows.remove(&key);
         if self.current_window(key.pid) == Some(key.id) {
             self.current = Some((key.pid, None));
@@ -219,6 +280,9 @@ impl History {
     }
 
     pub fn prune_windows(&mut self, live: &HashSet<WindowKey>) {
+        self.startup_ranks.retain(|key, _| live.contains(key));
+        self.representatives
+            .retain(|&pid, id| live.contains(&WindowKey { pid, id: *id }));
         self.windows.retain(|key, _| live.contains(key));
         if let Some((pid, Some(id))) = self.current
             && !live.contains(&WindowKey { pid, id })
@@ -240,8 +304,14 @@ impl History {
                 let is_current = current
                     .is_some_and(|(pid, window)| entry.pid == pid && entry.window_id == window);
                 let recency = match entry.window_id {
-                    Some(id) => self.window_rank(entry.pid, id),
-                    None => self.apps.get(&entry.pid).copied().unwrap_or(0),
+                    Some(id) if self.representatives.get(&entry.pid) != Some(&id) => {
+                        let key = WindowKey { pid: entry.pid, id };
+                        self.startup_ranks
+                            .get(&key)
+                            .copied()
+                            .unwrap_or_else(|| self.window_rank(entry.pid, id))
+                    }
+                    _ => self.apps.get(&entry.pid).copied().unwrap_or(0),
                 };
                 (is_current, recency)
             };

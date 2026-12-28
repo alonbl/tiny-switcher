@@ -187,6 +187,14 @@ one does not grant the other.
   OS updates. See [native dependencies](docs/native-apis.md#undocumented-dependencies).
 - Focus history from before launch is unavailable; recency builds as you work.
 - Apps with limited Accessibility support may have incomplete window lists.
+  If a foreground app reports no focused window, tiny-switcher
+  uses the app's recency for its only tracked window when that window is also
+  its only visible normal window. If you switch away while an app is loading,
+  its windows share the app's place in the list. Focusing one moves it ahead
+  without sending the other startup windows to the end.
+  Raising a dialog can leave keyboard focus on another window of the same app.
+  While both remain visible, consecutive switches can cycle between them
+  without treating the raised dialog as confirmed keyboard focus.
   An unavailable title keeps its last readable value or shows **Title unavailable**.
   **Untitled window** indicates a successfully read empty title.
   Startup discovery is progressive and can take several seconds for long-running

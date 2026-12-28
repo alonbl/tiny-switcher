@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn late_windows_share_the_loading_apps_rank_until_window_focus_is_observed() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let pid = std::process::id() as i32;
+    app.history = History::default();
+    app.history.observe(pid + 1, Some(11));
+    app.tracker.fixture_initializing();
+    app.activated(&mut EventBatch::default(), pid, true, Some(pid))
+        .unwrap();
+    app.tracker.fixture_finish_enumeration(pid, false);
+    app.history.observe(pid + 2, Some(22));
+    app.tracker.fixture_windows();
+    app.inherit_startup_ranks();
+    let mut entries = [
+        Entry {
+            pid: pid + 1,
+            ..entry(11)
+        },
+        Entry { pid, ..entry(10) },
+        Entry { pid, ..entry(20) },
+        Entry {
+            pid: pid + 2,
+            ..entry(22)
+        },
+    ];
+    app.history.order(&mut entries, None);
+    assert_eq!(
+        entries.each_ref().map(|e| e.pid),
+        [pid + 2, pid, pid, pid + 1]
+    );
+    assert_eq!(app.history.current_focus(), Some((pid + 2, Some(22))));
+    assert_eq!(app.history.window_rank(pid, 10), 0);
+    app.history.observe(pid, Some(20));
+    app.history.order(&mut entries, None);
+    assert_eq!(
+        entries.each_ref().map(|e| e.window_id.unwrap()),
+        [20, 22, 10, 11]
+    );
+    app.history
+        .forget_window(crate::model::WindowKey { pid, id: 10 });
+    app.history.order(&mut entries, None);
+    assert_eq!(entries.map(|e| e.window_id.unwrap()), [20, 22, 11, 10]);
+}
+
+#[test]
 fn stale_activation_does_not_interrupt_the_current_startup_gesture() {
     let (_directory, _events, mut app) = make_fixture(true);
     let pid = std::process::id() as i32;

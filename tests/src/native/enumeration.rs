@@ -340,3 +340,32 @@ fn close_confirmation_waits_for_a_fresh_complete_list_not_an_older_pass() {
     assert!(!tracker.enumerating(pid));
     assert!(!tracker.app_windows_closed(pid));
 }
+#[test]
+fn app_recency_requires_one_tracked_window_matching_the_only_visible_surface() {
+    let mut tracker = Tracker::default();
+    tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    assert_eq!(
+        tracker
+            .visible_representative_with(pid, || panic!("ambiguous app"))
+            .unwrap(),
+        None
+    );
+    let key = WindowKey { pid, id: 10 };
+    tracker.fixture_close_source(key);
+    for (ids, expected) in [
+        (vec![], None),
+        (vec![20], None),
+        (vec![20, 10], None),
+        (vec![10], Some(key)),
+    ] {
+        let mut inventory = Inventory::default();
+        inventory.candidates.insert(pid, ids.into_iter().collect());
+        assert_eq!(
+            tracker
+                .visible_representative_with(pid, || Ok(inventory))
+                .unwrap(),
+            expected
+        );
+    }
+}

@@ -9,7 +9,7 @@ use crate::model::{CurrentEntry, CycleDirection};
 use crate::model::{Entry, History, Mode, Session};
 use crate::native::{
     Browser, OwnedCf, PageNode, Permission, Permissions, classify_focus, find_page_url,
-    make_key_window, next_revision,
+    next_revision,
 };
 use crate::{
     discovery,

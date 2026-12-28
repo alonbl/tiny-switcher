@@ -24,7 +24,15 @@ pub(super) struct Inventory {
 }
 
 pub(super) fn inventory() -> Result<Inventory> {
-    let raw = unsafe { CGWindowListCopyWindowInfo(1 << 4, 0) }; // All, excluding desktop furniture.
+    window_inventory(0)
+}
+
+pub(super) fn onscreen_inventory() -> Result<Inventory> {
+    window_inventory(1) // kCGWindowListOptionOnScreenOnly
+}
+
+fn window_inventory(options: u32) -> Result<Inventory> {
+    let raw = unsafe { CGWindowListCopyWindowInfo(options | (1 << 4), 0) }; // Exclude desktop furniture.
     ensure!(!raw.is_null(), "WindowServer inventory is unavailable");
     let rows = OwnedCf(raw.cast());
     let number = |dict: CFTypeRef, key: CFStringRef| -> Result<i64> {

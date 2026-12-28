@@ -13,9 +13,6 @@
 - `_SLPSSetFrontProcessWithOptions`: fronts a specific window and its process
   using a user-generated switch. Resolved from the SkyLight symbols loaded by
   AppKit; a missing symbol or failed request is an explicit switching error.
-- `SLPSPostEventRecordTo` and the private `CGSEventRecord` layout: make the
-  selected window key without clicking its content. Both event edges are posted,
-  including on error, and posting failures are surfaced.
 - `AXFullScreen`: supplies full-screen state for badges and capture routing.
   Read failures are logged and do not prevent window listing.
 - Safari's favicon database schema and icon-file layout, and Firefox's

@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn foreground_app_without_ax_focus_round_trips_without_inventing_window_focus() {
+    let mut history = History::default();
+    let key = WindowKey { pid: 2, id: 20 };
+    history.observe(1, Some(10));
+    history
+        .transition
+        .begin(key, SessionGeneration::INITIAL, Instant::now());
+    history.observe_representative(WindowKey { pid: 2, id: 21 });
+    assert_eq!(history.current_window(1), Some(10));
+    history.observe_representative(key);
+    assert_eq!(history.current_entry(2), Some(20));
+    assert_eq!(history.current_focus(), Some((2, None)));
+    assert_eq!(history.window_rank(2, 20), 0);
+    assert!(!history.settle_focus(Some((2, None))));
+    history.observe(3, Some(30));
+    let mut entries = vec![entry(1, 10), entry(2, 20), entry(3, 30)];
+    history.order(&mut entries, history.current_focus());
+    assert_eq!(entries[1].pid, 2);
+    history.forget_window(key);
+    history.order(&mut entries, history.current_focus());
+    assert_eq!(entries[1].pid, 1);
+}
+
+#[test]
 fn close_handoff_uses_window_lru_without_reopening_windowless_apps() {
     let mut history = History::default();
     history.observe(3, Some(30));

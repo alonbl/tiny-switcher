@@ -14,7 +14,7 @@ fn adopting_an_ax_element_requires_a_successfully_configured_timeout() {
 }
 
 #[test]
-fn input_arriving_during_focus_preparation_prevents_fronting_and_key_events() {
+fn input_arriving_during_focus_preparation_prevents_fronting() {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let allowed = || Ok(receiver.try_recv().is_err());
     assert!(allowed().unwrap());
@@ -23,51 +23,22 @@ fn input_arriving_during_focus_preparation_prevents_fronting_and_key_events() {
         WindowKey { pid: 1, id: 456 },
         allowed,
         || panic!("fronted a cancelled target"),
-        |_| panic!("posted a cancelled key-window event"),
     )
     .unwrap();
     assert!(!activated);
 }
 
 #[test]
-fn key_window_events_are_paired_and_do_not_click_window_content() {
-    let key = WindowKey { pid: 1, id: 456 };
-    let mut records = Vec::new();
-    make_key_window(key, |record| {
-        records.push(*record);
-        0
-    })
-    .unwrap();
-    assert_eq!(records.len(), 2);
-    assert_eq!((records[0][0x08], records[1][0x08]), (1, 2));
-    for record in &records {
-        assert_eq!(
-            u32::from_ne_bytes(record[0x3c..0x40].try_into().unwrap()),
-            key.id,
-        );
-        for offset in [0x10, 0x18, 0x20, 0x28] {
-            let coordinate = f64::from_ne_bytes(record[offset..offset + 8].try_into().unwrap());
-            assert!(coordinate.is_finite() && coordinate > 100_000.0);
-        }
-        assert!(record[0xf8..].iter().all(|byte| *byte == 0));
-    }
-    records[0][0x08] = records[1][0x08];
-    assert_eq!(records[0], records[1]);
-}
-
-#[test]
-fn key_window_post_errors_still_release_the_click_and_fail_explicitly() {
-    for statuses in [[1, 0], [0, 1], [1, 2]] {
-        let mut events = Vec::new();
-        let result = make_key_window(WindowKey { pid: 1, id: 456 }, |record| {
-            events.push(record[0x08]);
-            statuses[events.len() - 1]
-        });
-        assert_eq!(events, [1, 2]);
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("PID 1 window 456"));
-        assert!(error.contains(&format!("down={}, up={}", statuses[0], statuses[1])));
-    }
+fn rejected_window_activation_reports_the_target_and_status() {
+    let error = crate::native::activation::activate_if_allowed(
+        WindowKey { pid: 1, id: 456 },
+        || Ok(true),
+        || -42,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("PID 1 window 456"));
+    assert!(error.contains("-42"));
 }
 
 #[test]
