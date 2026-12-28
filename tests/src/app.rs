@@ -246,6 +246,7 @@ impl hotkeys::GestureControl for Controls {
 fn confirmed_closure_requires_fresh_focus_before_the_next_shortcut() {
     let (_directory, _events, mut app) = make_fixture(true);
     let key = app.history.pending_focus().unwrap();
+    app.history.cancel_focus();
     app.tracker.fixture_close_window(key);
     let now = Instant::now();
     let mut maintenance = Maintenance {
@@ -263,6 +264,27 @@ fn confirmed_closure_requires_fresh_focus_before_the_next_shortcut() {
         .unwrap();
     assert_eq!(app.activation_read.as_ref().unwrap().pid, key.pid);
     assert!(!app.tracker.enumerating(key.pid));
+}
+
+#[test]
+fn closing_a_pending_target_rechecks_the_actual_foreground_before_the_deadline() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let mut target = app.history.pending_focus().unwrap();
+    target.id = 20;
+    app.history
+        .expect_focus(target, SessionGeneration::INITIAL, Instant::now());
+    let front = target.pid + 1;
+    assert!(!app.history.observe(front, Some(30)));
+    app.tracker.fixture_close_window(target);
+    app.reconcile_closed_windows(|| Ok(Some(front))).unwrap();
+    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.history.current_focus(), Some((front, None)));
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, front);
+    assert!(app.history.observe_activation(front, Some(40)));
+    assert_eq!(app.history.current_window(front), Some(40));
+    assert_eq!(app.history.window_rank(front, 30), 0);
+    app.reconcile_closed_windows(|| panic!("already reconciled"))
+        .unwrap();
 }
 
 #[test]

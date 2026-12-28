@@ -23,6 +23,35 @@ impl App {
         Ok(())
     }
 
+    pub(super) fn reconcile_closed_windows(
+        &mut self,
+        frontmost: impl FnOnce() -> Result<Option<i32>>,
+    ) -> Result<()> {
+        let mut failed = None;
+        for &key in self.tracker.closed_windows() {
+            if self.history.current_window(key.pid) == Some(key.id) {
+                self.activation_read = Some(native::ActivationRead::new(key.pid));
+            }
+            if let Some(generation) = self.history.forget_window(key) {
+                failed = Some((key, generation));
+            }
+        }
+        if let Some((key, generation)) = failed {
+            // The transition guard may have ignored focus in another application.
+            let front = frontmost()?;
+            self.history.settle_focus(front.map(|pid| (pid, None)));
+            self.activation_read = front.map(native::ActivationRead::new);
+            self.report_activation_error(
+                generation,
+                &format!(
+                    "PID {} window {} closed before focus verification",
+                    key.pid, key.id
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn check_focus_transition(
         &mut self,
         now: Instant,

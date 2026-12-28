@@ -399,12 +399,7 @@ impl App {
             }
             self.prioritize_pending_switch();
             let result = self.tracker.reconcile();
-            for &key in self.tracker.closed_windows() {
-                if self.history.current_window(key.pid) == Some(key.id) {
-                    self.activation_read = Some(native::ActivationRead::new(key.pid));
-                }
-                self.history.forget_window(key);
-            }
+            self.reconcile_closed_windows(native::frontmost)?;
             if result.browser_metadata_changed {
                 self.browser_icons.changed();
             }

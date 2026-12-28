@@ -174,14 +174,14 @@ impl History {
         }
     }
 
-    pub fn forget_window(&mut self, key: WindowKey) {
+    pub fn forget_window(&mut self, key: WindowKey) -> Option<SessionGeneration> {
         self.windows.remove(&key);
-        if self.pending_focus() == Some(key) {
-            self.cancel_focus();
-        }
         if self.current_window(key.pid) == Some(key.id) {
             self.current = Some((key.pid, None));
         }
+        self.pending
+            .take_if(|pending| pending.target == key)
+            .map(|pending| pending.generation)
     }
 
     pub fn prune_windows(&mut self, live: &HashSet<WindowKey>) {
