@@ -31,6 +31,18 @@ impl TrackedApp {
 }
 
 impl Tracker {
+    pub(crate) fn fixture_windowless(&mut self, pid: i32, candidate: Option<u32>) {
+        let mut app = tracked_app();
+        app.info.pid = pid;
+        app.windows_readable = true;
+        self.apps.insert(pid, app);
+        let mut inventory = Inventory::default();
+        if let Some(id) = candidate {
+            inventory.candidates.insert(pid, HashSet::from([id]));
+        }
+        self.replace_inventory(inventory);
+    }
+
     pub(crate) fn fixture_priority(&self) -> Option<i32> {
         self.startup_priority
     }

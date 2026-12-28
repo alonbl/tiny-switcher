@@ -41,7 +41,8 @@ architecture, signing, and release maintenance are documented in
   mouse clicks, or switching apps cancel the pending handoff; save dialogs and
   cancelled closes do not cause a switch.
 - Click a preview to switch immediately. Its close icon closes only that window;
-  on an app-only tile it requests a normal app quit. Closing preserves the
+  on a **[Closed]** tile it requests a normal app quit. Quit is disabled
+  while an app's window status is unresolved. Closing preserves the
   scroll position while Command is held. Release Command to dismiss the
   switcher and activate the selected remaining window; Escape cancels.
   If the selected window disappears and only app tiles remain, release

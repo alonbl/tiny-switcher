@@ -378,7 +378,8 @@ impl App {
                         pid: action.pid,
                         id,
                     }),
-                    None => native::quit(action.pid),
+                    None if self.tracker.app_windows_closed(action.pid) => native::quit(action.pid),
+                    None => return Ok(()),
                 }?;
                 let now = Instant::now();
                 session.watch_close(index, now);

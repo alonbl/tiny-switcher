@@ -119,7 +119,10 @@ final class WindowCard: NSView {
     }
     title.stringValue = entry.windowID == nil ? entry.title : "\(entry.appName): \(entry.title)"
     title.toolTip = title.stringValue
-    closeButton.toolTip = entry.windowID == nil ? "Quit \(entry.appName)" : "Close window"
+    closeButton.isEnabled = entry.windowID != nil || entry.closed
+    closeButton.toolTip =
+      entry.windowID != nil
+      ? "Close window" : entry.closed ? "Quit \(entry.appName)" : "Window status unknown"
     closeButton.setAccessibilityLabel(closeButton.toolTip)
     if entry.windowID == nil { clearPreview() }
     needsLayout = true

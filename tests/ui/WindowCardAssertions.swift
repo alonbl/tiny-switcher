@@ -55,6 +55,14 @@ extension WindowCard {
     guard !closed.closedSymbol.isHidden, closed.closedSymbol.image != nil,
       closed.previewMessage.stringValue == "[Closed]", closed.stateBadge.isHidden
     else { throw UiError("Windowless app did not display a neutral closed marker") }
+    let confirmed = closed.entry
+    closed.update(
+      Entry(
+        pid: getpid(), windowID: nil, title: "Test", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil))
+    guard !closed.closeButton.isEnabled else { throw UiError("Unresolved app allows quit") }
+    closed.update(confirmed)
+    guard closed.closeButton.isEnabled else { throw UiError("Windowless app cannot quit") }
   }
 }
 

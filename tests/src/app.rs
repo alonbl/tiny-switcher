@@ -937,6 +937,32 @@ fn later_release_is_replayed_after_the_earlier_layout_commit() {
 }
 
 #[test]
+fn unresolved_window_server_candidate_blocks_a_stale_quit() {
+    let (_directory, _events, mut app) = fixture();
+    let pid = i32::MAX;
+    app.tracker.fixture_windowless(pid, None);
+    let entries = app.entries(Mode::AllWindows, None);
+    assert!(entries[0].closed);
+    app.switching.session = Session::new(Mode::AllWindows, entries, false, false);
+    app.switching.overlay_revision = app.tracker.revision();
+    app.ui
+        .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
+        .unwrap();
+    app.tracker.fixture_windowless(pid, Some(42));
+    app.mouse_action(ui::MouseAction {
+        command: ui::MouseCommand::Close,
+        generation: app.ui.generation(),
+        pid,
+        window_id: None,
+        sequence: input::next_sequence().unwrap(),
+    })
+    .unwrap();
+    let session = app.switching.session.as_mut().unwrap();
+    assert!(!session.entries[0].closed);
+    assert!(!session.awaiting_close(Instant::now()));
+}
+
+#[test]
 fn stale_app_close_is_ignored_after_windows_are_discovered() {
     let (_directory, _events, mut app) = fixture();
     let pid = std::process::id() as i32;
