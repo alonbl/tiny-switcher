@@ -1,5 +1,5 @@
 use crate::model::{PageId, SessionGeneration};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
@@ -86,6 +86,7 @@ fn query<T>(
 #[derive(Default)]
 struct Diagnostics {
     statuses: HashMap<Option<WindowKey>, String>,
+    windows: VecDeque<WindowKey>,
 }
 
 impl Diagnostics {
@@ -93,14 +94,17 @@ impl Diagnostics {
         if self.statuses.get(&key).is_some_and(|last| last == status) {
             return false;
         }
-        self.statuses.insert(key, status.into());
+        if self.statuses.insert(key, status.into()).is_none()
+            && let Some(window) = key
+        {
+            self.windows.push_back(window);
+            if self.windows.len() > 1024
+                && let Some(oldest) = self.windows.pop_front()
+            {
+                self.statuses.remove(&Some(oldest));
+            }
+        }
         true
-    }
-
-    fn retain_windows(&mut self, request: &Request) {
-        let keys: HashSet<_> = request.windows.iter().map(|window| window.key).collect();
-        self.statuses
-            .retain(|key, _| key.is_none_or(|key| keys.contains(&key)));
     }
 }
 
@@ -322,7 +326,6 @@ fn load_with_clock(
     }
     let mut database = None;
     let mut firefox_ready = None;
-    diagnostics.retain_windows(&request);
     let mut icons = Vec::with_capacity(request.windows.len());
     let mut retry = HashMap::new();
     let mut image_bytes = 0;

@@ -242,7 +242,7 @@ fn dropping_worker_cancels_active_query_and_discards_queued_batches() {
 }
 
 #[test]
-fn diagnostics_report_transitions_and_prune_retired_windows() {
+fn diagnostics_remember_transitions_across_batches_and_bound_history() {
     let first = WindowKey { pid: 10, id: 20 };
     let second = WindowKey { pid: 10, id: 21 };
     let mut diagnostics = Diagnostics::default();
@@ -258,17 +258,14 @@ fn diagnostics_report_transitions_and_prune_retired_windows() {
     assert!(diagnostics.changed(None, "Cache unavailable"));
     assert!(!diagnostics.changed(None, "Cache unavailable"));
     assert!(diagnostics.changed(None, "Cache available"));
-    diagnostics.retain_windows(&Request {
-        generation: SessionGeneration::fixture(2),
-        windows: vec![WindowRequest {
-            key: first,
-            browser: Browser::Safari,
-            page_id: None,
-            url: None,
-            url_pending: true,
-        }],
-    });
+    for id in 30..30 + BATCH_CAPACITY as u32 {
+        diagnostics.changed(Some(WindowKey { id, ..first }), "Loaded");
+    }
     assert!(!diagnostics.changed(Some(first), "Safari page favicon"));
+    assert!(!diagnostics.changed(Some(second), "No cached favicon"));
+    for id in 100..1200 {
+        diagnostics.changed(Some(WindowKey { id, ..first }), "Loaded");
+    }
     assert!(diagnostics.changed(Some(second), "No cached favicon"));
     assert!(!diagnostics.changed(None, "Cache available"));
 }
