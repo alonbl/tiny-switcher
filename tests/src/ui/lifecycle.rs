@@ -201,8 +201,40 @@ fn unexpected_ui_exit_reports_closure_and_status() {
             .to_string()
             .contains("UI exited")
     );
-    ui.shutdown().unwrap();
+    assert!(ui.shutdown().unwrap_err().to_string().contains("23"));
     assert!(ui.writer.is_none() && ui.reader.is_none());
+}
+
+#[test]
+fn only_explicit_quit_is_a_successful_unsolicited_shutdown() -> Result<()> {
+    for (mode, expected) in [
+        ("quit", None),
+        ("clean-eof", Some("unexpected EOF")),
+        ("bad-response", Some("Invalid UI response")),
+        ("duplicate-ready", Some("Duplicate or late UI readiness")),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.start(mode, Duration::from_secs(3), Duration::from_secs(2))?;
+        assert!(matches!(
+            fixture
+                .events
+                .as_ref()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3))?,
+            Event::UiClosed
+        ));
+        let ui = fixture.ui.as_mut().unwrap();
+        assert!(ui.closed());
+        let result = ui.shutdown();
+        if let Some(expected) = expected {
+            let error = result.unwrap_err();
+            assert!(error.to_string().contains(expected), "{mode}: {error:#}");
+        } else {
+            result?;
+        }
+        assert!(ui.writer.is_none() && ui.reader.is_none());
+    }
+    Ok(())
 }
 
 #[test]

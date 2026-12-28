@@ -491,7 +491,7 @@ pub fn run() -> Result<()> {
     let tap = loop {
         workspace.pump_events(PERMISSION_POLL)?;
         if app.stopping() {
-            return Ok(());
+            return app.ui.shutdown();
         }
         let permissions = native::Permissions::read();
         let changed = last_permissions != Some(permissions);
@@ -521,7 +521,7 @@ pub fn run() -> Result<()> {
         }
         for event in receiver.try_iter().take(EVENT_BATCH) {
             match event {
-                Event::UiClosed => return Ok(()),
+                Event::UiClosed => return app.ui.shutdown(),
                 Event::RequestPermission(permission) => permission.request(),
                 Event::RequestFaviconAccess => app.browser_icons.request_access()?,
                 Event::Favicons(loaded) => app.browser_icons.loaded(&mut app.ui, loaded)?,
@@ -588,7 +588,8 @@ pub fn run() -> Result<()> {
     STOP.store(true, Ordering::Relaxed);
     tap.join()
         .map_err(|_| anyhow::anyhow!("Event tap thread panicked"))?;
-    outcome
+    outcome?;
+    app.ui.shutdown()
 }
 
 #[cfg(test)]

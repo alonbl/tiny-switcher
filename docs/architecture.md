@@ -88,6 +88,8 @@ shortcuts, mode changes, arrow navigation and early release.
   without bound. Only the worker waits, never the AppKit main thread.
   UI EOF terminates the helper. UI quit or transport failure signals the core
   independently of the event backlog, retiring queued gestures and handoffs.
+  A menu quit sends `QUIT`. Unexpected helper EOF, transport errors and
+  unsuccessful helper exits fail the core, including during permission setup.
   Rust uses cancellable nonblocking UI pipes: shutdown first drains queued
   writes and waits up to two seconds for EOF-driven exit, then cancels and
   joins both transport workers even if a pipe is blocked. A remaining owned

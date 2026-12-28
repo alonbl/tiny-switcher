@@ -153,6 +153,7 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
     ));
     assert!(matches!(next()?, Event::RequestFaviconAccess));
     assert!(matches!(next()?, Event::UiClosed));
+    fixture.ui.as_mut().unwrap().shutdown()?;
     Ok(())
 }
 
@@ -248,7 +249,7 @@ fn swift_helper_rejects_malformed_oversized_and_truncated_input() -> Result<()> 
         )?;
         let ui = fixture.ui.as_mut().unwrap();
         enqueue(ui, bytes)?;
-        ui.shutdown()?;
+        assert!(ui.shutdown().is_err());
         assert_eq!(ui.child.try_wait()?.unwrap().code(), Some(1));
         assert!(ui.writer.is_none() && ui.reader.is_none());
     }
