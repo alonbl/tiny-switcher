@@ -1,9 +1,9 @@
 use super::{
-    AppInfo, DocumentTarget, Element, Window,
+    AppInfo, DocumentTarget, Element, Window, WindowElements, WindowRead,
     applications::apps,
     inventory::{Inventory, inventory},
     observers::{self, Change, Observer, observer},
-    window, windows,
+    windows,
 };
 use crate::{discovery, model::WindowKey};
 use anyhow::{Context, Result, ensure};
@@ -133,6 +133,7 @@ fn retain_live_window(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Check {
     Live,
+    SubscribeNew,
     Subscriptions,
     Minimized,
     Fullscreen,
@@ -142,6 +143,22 @@ enum Work {
     Sweep(WindowKey, Check),
     Metadata(WindowKey, Change),
     Adopt(WindowKey),
+    Application(i32),
+}
+
+enum Source {
+    Metadata(WindowKey, Change),
+    Discovery(WindowKey),
+    Enumeration(i32),
+}
+
+impl Source {
+    fn pid(&self) -> i32 {
+        match self {
+            Self::Metadata(key, _) | Self::Discovery(key) => key.pid,
+            Self::Enumeration(pid) => *pid,
+        }
+    }
 }
 
 pub struct TrackedApp {
@@ -151,6 +168,29 @@ pub struct TrackedApp {
     windows_readable: bool,
     observer: Option<Observer>,
     retry_at: Option<Instant>,
+    task: Option<AppTask>,
+}
+
+#[derive(Default)]
+enum AppStage {
+    #[default]
+    Start,
+    Observer,
+    Subscriptions,
+    Focus,
+    FocusId(Element),
+    Enumerate,
+}
+
+#[derive(Default)]
+struct AppTask {
+    stage: AppStage,
+    refresh: bool,
+    repeat: bool,
+    retrying: bool,
+    cursor: WindowElements,
+    seen: HashSet<WindowKey>,
+    failed: bool,
 }
 
 struct Adoption {
@@ -169,6 +209,8 @@ pub struct Tracker {
     metadata_retries: HashMap<WindowKey, (Instant, Change)>,
     adoptions: HashMap<WindowKey, Adoption>,
     next_lane: usize,
+    reading: Option<(Source, WindowRead)>,
+    applications: VecDeque<i32>,
 }
 
 impl Tracker {
@@ -253,22 +295,16 @@ impl Tracker {
             .copied()
             .collect::<Vec<_>>();
         for pid in &removed {
-            self.apps.remove(pid);
+            self.remove_app(*pid);
         }
         for info in infos {
+            let pid = info.pid;
             let tracked = self
                 .apps
                 .entry(info.pid)
                 .or_insert_with(|| TrackedApp::new(info.clone()));
             tracked.info = info;
-            if let Err(error) =
-                tracked.initialize(Instant::now(), Element::application, observer, windows)
-            {
-                eprintln!(
-                    "tiny-switcher: {}: {error:#}; will retry",
-                    tracked.info.name
-                );
-            }
+            self.queue_app(pid, false);
         }
         self.closed_windows.retain(|key| {
             self.inventory.live.contains(key)
@@ -292,40 +328,190 @@ impl Tracker {
         Ok(removed)
     }
 
+    pub fn remove_app(&mut self, pid: i32) {
+        self.cancel_app_task(pid);
+        self.apps.remove(&pid);
+        self.reconciliation.retain(|(key, _)| key.pid != pid);
+        self.metadata_retries.retain(|key, _| key.pid != pid);
+        self.adoptions.retain(|key, _| key.pid != pid);
+        self.closed_windows.retain(|key| key.pid != pid);
+    }
+
+    fn cancel_app_task(&mut self, pid: i32) {
+        self.applications.retain(|&queued| queued != pid);
+        if let Some(app) = self.apps.get_mut(&pid) {
+            app.task = None;
+        }
+        if self
+            .reading
+            .as_ref()
+            .is_some_and(|(source, _)| source.pid() == pid)
+        {
+            self.reading = None;
+        }
+    }
+
+    pub fn queue_refresh(&mut self, pid: i32) {
+        self.queue_app(pid, true);
+    }
+
+    fn queue_app(&mut self, pid: i32, refresh: bool) {
+        let Some(app) = self.apps.get_mut(&pid) else {
+            return;
+        };
+        if let Some(task) = &mut app.task {
+            if matches!(task.stage, AppStage::Enumerate) {
+                task.repeat |= refresh;
+            } else {
+                task.refresh |= refresh;
+            }
+            return;
+        }
+        app.task = Some(AppTask {
+            refresh,
+            ..AppTask::default()
+        });
+        self.applications.push_back(pid);
+    }
+
+    fn step_app(&mut self, pid: i32, now: Instant) {
+        let Some(app) = self.apps.get_mut(&pid) else {
+            return;
+        };
+        let Some(mut task) = app.task.take() else {
+            return;
+        };
+        match task.step(app, now, Element::application, observer) {
+            Ok(std::ops::ControlFlow::Continue(next)) => {
+                if let Some(element) = next {
+                    self.reading = Some((Source::Enumeration(pid), WindowRead::Identity(element)));
+                }
+                app.task = Some(task);
+                self.applications.push_back(pid);
+                return;
+            }
+            Ok(std::ops::ControlFlow::Break(())) => {}
+            Err(error) => {
+                if matches!(task.stage, AppStage::Enumerate) {
+                    app.windows_readable = false;
+                }
+                app.retry_at = Some(now + Duration::from_secs(2));
+                eprintln!("tiny-switcher: PID {pid}: {error:#}; will retry");
+            }
+        }
+        if task.repeat {
+            self.queue_refresh(pid);
+        }
+    }
+
     pub fn reconcile(&mut self) -> bool {
         let deadline = Instant::now() + Duration::from_millis(10);
         let mut changed = false;
         while Instant::now() < deadline {
             let now = Instant::now();
+            if let Some((source, read)) = self.reading.take() {
+                changed |= self.continue_read(source, read, now);
+                continue;
+            }
             let Some(work) = self.next_work(now) else {
                 break;
             };
             match work {
+                Work::Application(pid) => self.step_app(pid, now),
                 Work::Sweep(key, stage) => {
                     if let Some(next) = self.check_window(key, stage) {
                         self.reconciliation.push_front((key, next));
                     }
                 }
                 Work::Metadata(key, change) => {
-                    changed |= self.refresh_changed_window(key, change, now, |cached, info| {
-                        if !cached.is_live()? {
-                            return Ok(None);
+                    let Ok(cached) = self.window(key) else {
+                        self.metadata_retries.remove(&key);
+                        continue;
+                    };
+                    match cached.is_live() {
+                        Ok(true) => {
+                            self.reading = Some((
+                                Source::Metadata(key, change),
+                                WindowRead::Identity(cached.element.clone()),
+                            ))
                         }
-                        window(cached.element.clone(), info).map(Some)
-                    });
+                        result => {
+                            changed |=
+                                self.refresh_changed_window(key, change, now, result.map(|_| None))
+                        }
+                    }
                 }
-                Work::Adopt(key) => changed |= self.adopt_discovered(key, now, read_discovered),
+                Work::Adopt(key) => {
+                    if !self.can_adopt(key) {
+                        self.adoptions.remove(&key);
+                        continue;
+                    }
+                    let token = self.adoptions[&key].element_id;
+                    match Element::remote(key.pid, token, 0.2)
+                        .and_then(|e| e.context("Discovered AX element disappeared"))
+                    {
+                        Ok(element) => {
+                            self.reading = Some((Source::Discovery(key), WindowRead::Role(element)))
+                        }
+                        Err(error) => changed |= self.adopt_discovered(key, now, Err(error)),
+                    }
+                }
             }
         }
-        if self.reconciliation.is_empty() {
+        if !self.is_reconciling() {
             self.recovering = false;
         }
         changed
     }
 
+    fn continue_read(&mut self, source: Source, read: WindowRead, now: Instant) -> bool {
+        let Some(app) = self.apps.get(&source.pid()) else {
+            return false;
+        };
+        let result = match read.step(&app.info) {
+            Ok(std::ops::ControlFlow::Continue(next)) => {
+                self.reading = Some((source, next));
+                return false;
+            }
+            Ok(std::ops::ControlFlow::Break(window)) => Ok(window),
+            Err(error) => Err(error),
+        };
+        match source {
+            Source::Enumeration(pid) => {
+                let Some(app) = self.apps.get_mut(&pid) else {
+                    return false;
+                };
+                let Some(task) = &mut app.task else {
+                    return false;
+                };
+                match result {
+                    Ok(window) if task.seen.insert(window.key) => {
+                        let key = window.key;
+                        if self.closed_windows.contains(&key) {
+                            return false;
+                        }
+                        app.adopt(vec![window]);
+                        self.subscribe_new(key);
+                        self.apps[&pid].info.browser.is_some()
+                    }
+                    Ok(_) => false,
+                    Err(error) => {
+                        task.failed = true;
+                        eprintln!("tiny-switcher: window in {}: {error:#}", app.info.name);
+                        false
+                    }
+                }
+            }
+            Source::Discovery(key) => self.adopt_discovered(key, now, result),
+            Source::Metadata(key, change) => {
+                self.refresh_changed_window(key, change, now, result.map(Some))
+            }
+        }
+    }
+
     fn next_work(&mut self, now: Instant) -> Option<Work> {
         // Advance before dispatch: one slow operation can consume the whole slice.
-        const LANES: usize = 4;
+        const LANES: usize = 5;
         for _ in 0..LANES {
             let lane = self.next_lane;
             self.next_lane = (lane + 1) % LANES;
@@ -338,7 +524,8 @@ impl Tracker {
                 2 => self
                     .due_metadata(now)
                     .map(|(key, change)| Work::Metadata(key, change)),
-                _ => self.next_adoption(now).map(Work::Adopt),
+                3 => self.next_adoption(now).map(Work::Adopt),
+                _ => self.applications.pop_front().map(Work::Application),
             };
             if work.is_some() {
                 return work;
@@ -360,11 +547,13 @@ impl Tracker {
         }
         let window = app.windows.by_key_mut(key)?;
         match stage {
-            Check::Subscriptions => {
-                if let Some(observer) = &app.observer {
-                    observer.retry_window(window);
+            Check::Subscriptions | Check::SubscribeNew => {
+                if let Some(observer) = &app.observer
+                    && observer.retry_window(window)
+                {
+                    return Some(stage);
                 }
-                Some(Check::Minimized)
+                (stage == Check::Subscriptions).then_some(Check::Minimized)
             }
             Check::Minimized => {
                 match window.element.flag("AXMinimized") {
@@ -388,7 +577,7 @@ impl Tracker {
         key: WindowKey,
         mut change: Change,
         now: Instant,
-        read: impl FnOnce(&Window, &AppInfo) -> Result<Option<Window>>,
+        read: Result<Option<Window>>,
     ) -> bool {
         let mut changed = false;
         if let Some((_, Change::Document)) = self.metadata_retries.remove(&key) {
@@ -398,7 +587,7 @@ impl Tracker {
             return false;
         };
         let outcome = retain_live_window(&mut app.windows, key, self.recovering, |cached| {
-            let Some(update) = read(cached, &app.info)? else {
+            let Some(update) = read? else {
                 return Ok(false);
             };
             ensure!(update.key == key, "Changed AX window identity");
@@ -433,7 +622,7 @@ impl Tracker {
     }
 
     pub fn is_reconciling(&self) -> bool {
-        !self.reconciliation.is_empty()
+        !self.reconciliation.is_empty() || !self.applications.is_empty()
     }
 
     pub fn reconciling_pid(&self, pid: i32) -> bool {
@@ -459,7 +648,10 @@ impl Tracker {
         observers::reset_changes();
         self.metadata_retries.clear();
         self.adoptions.clear();
+        self.reading = None;
+        self.applications.clear();
         for app in self.apps.values_mut() {
+            app.task = None;
             if app.retry_at.is_some() {
                 app.retry_at = Some(Instant::now());
             }
@@ -568,12 +760,7 @@ impl Tracker {
             .map(|(key, _)| *key)
     }
 
-    fn adopt_discovered(
-        &mut self,
-        key: WindowKey,
-        now: Instant,
-        read: impl FnOnce(WindowKey, u64, &AppInfo) -> Result<Window>,
-    ) -> bool {
+    fn adopt_discovered(&mut self, key: WindowKey, now: Instant, read: Result<Window>) -> bool {
         let Some(mut item) = self.adoptions.remove(&key) else {
             return false;
         };
@@ -583,11 +770,16 @@ impl Tracker {
         let Some(app) = self.apps.get_mut(&key.pid) else {
             return false;
         };
-        match read(key, item.element_id, &app.info) {
+        match read.and_then(|update| {
+            ensure!(update.key == key, "Discovered AX identity changed");
+            Ok(update)
+        }) {
             Ok(mut window) => {
                 window.remote_id = Some(item.element_id);
                 app.adopt(vec![window]);
-                app.info.browser.is_some()
+                let changed = app.info.browser.is_some();
+                self.subscribe_new(key);
+                changed
             }
             Err(error) => {
                 item.attempts_left -= 1;
@@ -604,9 +796,29 @@ impl Tracker {
         }
     }
 
+    fn subscribe_new(&mut self, key: WindowKey) {
+        let Some(app) = self.apps.get(&key.pid) else {
+            return;
+        };
+        if app.observer.is_some()
+            && app
+                .windows
+                .by_key(key)
+                .is_some_and(|w| w.subscriptions.is_none())
+            && !self.reconciliation.iter().any(|(target, _)| *target == key)
+        {
+            self.reconciliation.push_back((key, Check::SubscribeNew));
+        }
+    }
+
     pub fn refresh(&mut self, pid: i32) -> Result<()> {
+        self.cancel_app_task(pid);
         if let Some(app) = self.apps.get_mut(&pid) {
             app.refresh()?;
+            let keys: Vec<_> = app.windows.iter().map(|window| window.key).collect();
+            for key in keys {
+                self.subscribe_new(key);
+            }
         }
         Ok(())
     }
@@ -625,18 +837,6 @@ impl Tracker {
             .and_then(|a| a.windows.by_key(key))
             .with_context(|| format!("Selected window {} has closed", key.id))
     }
-}
-
-fn read_discovered(key: WindowKey, element_id: u64, info: &AppInfo) -> Result<Window> {
-    let element =
-        Element::remote(key.pid, element_id, 0.2)?.context("Discovered AX element disappeared")?;
-    ensure!(
-        element.text("AXRole")? == "AXWindow",
-        "Discovered element is not a window root"
-    );
-    let update = window(element, info)?;
-    ensure!(update.key == key, "Discovered AX identity changed");
-    Ok(update)
 }
 
 fn next_document<'a>(
@@ -665,49 +865,8 @@ impl TrackedApp {
             windows_readable: false,
             observer: None,
             retry_at: None,
+            task: None,
         }
-    }
-
-    fn initialize(
-        &mut self,
-        now: Instant,
-        application: impl FnOnce(i32) -> Result<Element>,
-        observe: impl FnOnce(i32, &Element, bool) -> Result<Observer>,
-        enumerate: impl FnOnce(&Element, &AppInfo) -> Result<super::Enumeration>,
-    ) -> Result<()> {
-        let pid = self.info.pid;
-        if let (Some(observer), Some(app)) = (&mut self.observer, &self.app) {
-            observer.retry(pid, app);
-            if self.windows_readable {
-                return Ok(());
-            }
-        }
-        if self.retry_at.is_some_and(|due| now < due) {
-            return Ok(());
-        }
-        let retrying = self.retry_at.is_some();
-        self.retry_at = Some(now + Duration::from_secs(2));
-        if self.app.is_none() {
-            self.app = Some(application(pid)?);
-        }
-        let app = self.app.as_ref().context("Missing AX application")?;
-        if self.observer.is_none() {
-            match observe(pid, app, retrying) {
-                Ok(observer) => self.observer = Some(observer),
-                Err(error) => {
-                    eprintln!("tiny-switcher: PID {pid}: {error:#}; will retry");
-                    if self.windows_readable {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        let result = enumerate(app, &self.info);
-        self.apply_enumeration(result)?;
-        if self.observer.is_some() && self.windows_readable {
-            self.retry_at = None;
-        }
-        Ok(())
     }
 
     fn refresh(&mut self) -> Result<()> {
@@ -723,13 +882,86 @@ impl TrackedApp {
     }
 
     fn adopt(&mut self, windows: Vec<Window>) {
-        let first_new = self.windows.len();
         merge_windows(&mut self.windows, windows);
-        if let Some(observer) = &self.observer {
-            for window in &mut self.windows.items[first_new..] {
-                observer.retry_window(window);
+    }
+}
+
+impl AppTask {
+    fn step(
+        &mut self,
+        tracked: &mut TrackedApp,
+        now: Instant,
+        application: impl FnOnce(i32) -> Result<Element>,
+        observe: impl FnOnce(i32, bool) -> Result<Observer>,
+    ) -> Result<std::ops::ControlFlow<(), Option<Element>>> {
+        use std::ops::ControlFlow::{Break, Continue};
+        let pid = tracked.info.pid;
+        match self.stage {
+            AppStage::Start => {
+                if tracked.retry_at.is_some_and(|due| now < due) {
+                    if !self.refresh || tracked.app.is_none() {
+                        return Ok(Break(()));
+                    }
+                    self.stage = AppStage::Enumerate;
+                    return Ok(Continue(None));
+                }
+                self.retrying = tracked.retry_at.is_some();
+                if tracked.app.is_none() {
+                    tracked.retry_at = Some(now + Duration::from_secs(2));
+                    tracked.app = Some(application(pid)?);
+                }
+                self.stage = AppStage::Observer;
+            }
+            AppStage::Observer => {
+                if tracked.observer.is_none() {
+                    match observe(pid, self.retrying) {
+                        Ok(observer) => tracked.observer = Some(observer),
+                        Err(error) => {
+                            tracked.retry_at = Some(now + Duration::from_secs(2));
+                            eprintln!("tiny-switcher: PID {pid}: {error:#}; will retry");
+                        }
+                    }
+                }
+                self.stage = AppStage::Subscriptions;
+            }
+            AppStage::Subscriptions => {
+                if let Some(observer) = &mut tracked.observer {
+                    if observer.retry(pid, tracked.app.as_ref().context("Missing AX application")?)
+                    {
+                        return Ok(Continue(None));
+                    }
+                    tracked.retry_at = None;
+                }
+                self.stage = AppStage::Focus;
+            }
+            AppStage::Focus | AppStage::FocusId(_) => {
+                if let AppStage::FocusId(window) = &self.stage {
+                    Observer::report_recovered_focus(pid, window);
+                } else if let Some(observer) = &mut tracked.observer
+                    && let Some(window) = observer
+                        .recover_focus(pid, tracked.app.as_ref().context("Missing AX application")?)
+                {
+                    self.stage = AppStage::FocusId(window);
+                    return Ok(Continue(None));
+                }
+                if !self.refresh && tracked.windows_readable {
+                    return Ok(Break(()));
+                }
+                self.stage = AppStage::Enumerate;
+            }
+            AppStage::Enumerate => {
+                if let WindowElements::Done(complete) = self.cursor {
+                    tracked.windows_readable = complete && !self.failed;
+                    if !tracked.windows_readable {
+                        tracked.retry_at = Some(now + Duration::from_secs(2));
+                    }
+                    return Ok(Break(()));
+                }
+                let app = tracked.app.as_ref().context("Missing AX application")?;
+                return Ok(Continue(self.cursor.step(app)?));
             }
         }
+        Ok(Continue(None))
     }
 }
 

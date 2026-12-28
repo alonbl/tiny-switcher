@@ -229,60 +229,103 @@ fn failed_application_keeps_unknown_placeholder_and_retries_even_if_observer_fai
     let app = tracked_app();
     let pid = app.info.pid;
     tracker.apps.insert(pid, app);
+    let mut task = AppTask::default();
     assert!(
-        tracker
-            .apps
-            .get_mut(&pid)
-            .unwrap()
-            .initialize(
-                now,
-                |_| bail!("timeout"),
-                |_, _, _| unreachable!(),
-                |_, _| unreachable!()
-            )
-            .is_err()
+        task.step(
+            tracker.apps.get_mut(&pid).unwrap(),
+            now,
+            |_| bail!("timeout"),
+            |_, _| unreachable!()
+        )
+        .is_err()
     );
     assert!(!tracker.app_windows_closed(pid));
     let tracked = tracker.apps.get_mut(&pid).unwrap();
-    tracked
-        .initialize(
+    assert!(
+        task.step(
+            tracked,
             now + Duration::from_secs(1),
             |_| unreachable!(),
-            |_, _, _| unreachable!(),
-            |_, _| unreachable!(),
+            |_, _| unreachable!()
         )
-        .unwrap();
-    tracked
-        .initialize(
-            now + Duration::from_secs(2),
-            Element::application,
-            |_, _, retry| {
+        .unwrap()
+        .is_break()
+    );
+    let due = now + Duration::from_secs(2);
+    assert!(
+        task.step(tracked, due, Element::application, |_, _| unreachable!())
+            .unwrap()
+            .is_continue()
+    );
+    assert!(
+        task.step(
+            tracked,
+            due,
+            |_| unreachable!(),
+            |_, retry| {
                 assert!(retry);
                 bail!("observer unavailable")
-            },
-            |_, _| {
-                Ok(super::super::Enumeration {
-                    items: vec![cached_window(42, "Available")],
-                    complete: true,
-                })
-            },
+            }
         )
-        .unwrap();
-    assert_eq!(tracked.windows[0].key.id, 42);
-    let mut retried = false;
-    tracked
-        .initialize(
-            now + Duration::from_secs(4),
-            |_| unreachable!(),
-            |_, _, _| {
-                retried = true;
-                bail!("observer unavailable")
-            },
-            |_, _| unreachable!(),
-        )
-        .unwrap();
-    assert!(retried);
+        .unwrap()
+        .is_continue()
+    );
+    assert!(
+        task.step(tracked, due, |_| unreachable!(), |_, _| unreachable!())
+            .unwrap()
+            .is_continue()
+    );
+    assert!(matches!(task.stage, AppStage::Focus));
+    assert!(
+        task.step(tracked, due, |_| unreachable!(), |_, _| unreachable!())
+            .unwrap()
+            .is_continue()
+    );
+    assert!(matches!(task.stage, AppStage::Enumerate));
+    tracked.adopt(vec![cached_window(42, "Available")]);
+    task.cursor = WindowElements::Done(true);
+    assert!(
+        task.step(tracked, due, |_| unreachable!(), |_, _| unreachable!())
+            .unwrap()
+            .is_break()
+    );
+    assert!(tracked.windows_readable);
+    assert_eq!(tracked.retry_at, Some(due + Duration::from_secs(2)));
     assert_eq!(tracked.windows.len(), 1);
+}
+
+#[test]
+fn queued_refresh_coalesces_and_yields_between_apps_and_resume_drops_partial_reads() {
+    let mut tracker = Tracker::default();
+    for pid in [1, 2] {
+        let mut app = tracked_app();
+        app.info.pid = pid;
+        app.app = Some(Element::application(std::process::id() as i32).unwrap());
+        tracker.apps.insert(pid, app);
+        tracker.queue_app(pid, false);
+        tracker.queue_refresh(pid);
+        tracker.queue_refresh(pid);
+    }
+    let now = Instant::now();
+    for expected in [1, 2] {
+        let Some(Work::Application(pid)) = tracker.next_work(now) else {
+            panic!("missing application")
+        };
+        assert_eq!(pid, expected);
+        tracker.step_app(pid, now);
+        let task = tracker.apps[&pid].task.as_ref().unwrap();
+        assert!(matches!(task.stage, AppStage::Observer));
+        assert!(task.refresh);
+    }
+    assert_eq!(tracker.applications.len(), 2);
+    tracker.reading = Some((
+        Source::Enumeration(1),
+        WindowRead::Fullscreen(cached_window(10, "Stale")),
+    ));
+    tracker.resume();
+    assert!(!tracker.is_reconciling());
+    assert!(tracker.reading.is_none());
+    assert!(tracker.apps.values().all(|app| app.task.is_none()));
 }
 
 fn cache(windows: Vec<Window>) -> WindowCache {
@@ -444,23 +487,20 @@ fn discovered_tokens_retry_without_rescanning_and_retire_on_failure_or_resume() 
     };
     tracker.discovered(remote()).unwrap();
     let now = Instant::now();
-    tracker.adopt_discovered(key, now, |_, _, _| bail!("timeout"));
+    tracker.adopt_discovered(key, now, Err(anyhow::anyhow!("timeout")));
     tracker.discovered(remote()).unwrap();
     assert!(tracker.discovery_targets().is_empty());
     assert_eq!(tracker.next_adoption(now + Duration::from_secs(1)), None);
     let retry = now + Duration::from_secs(2);
     assert_eq!(tracker.next_adoption(retry), Some(key));
-    tracker.adopt_discovered(key, retry, |_, token, _| {
-        assert_eq!(token, 42);
-        Ok(cached_window(10, "Recovered"))
-    });
+    tracker.adopt_discovered(key, retry, Ok(cached_window(10, "Recovered")));
     assert_eq!(tracker.apps[&pid].windows[0].remote_id, Some(42));
     tracker.apps.get_mut(&pid).unwrap().windows.remove(key);
     tracker.discovered(remote()).unwrap();
     for i in 1..=3 {
         let due = retry + Duration::from_secs(i * 2);
         assert_eq!(tracker.next_adoption(due), Some(key));
-        tracker.adopt_discovered(key, due, |_, _, _| bail!("timeout"));
+        tracker.adopt_discovered(key, due, Err(anyhow::anyhow!("timeout")));
     }
     assert!(tracker.adoptions.is_empty());
     assert!(!tracker.app_windows_closed(pid));
@@ -481,14 +521,14 @@ fn failed_title_update_retries_without_another_notification() {
     tracker
         .metadata_retries
         .insert(key, (now, Change::Document));
-    tracker.refresh_changed_window(key, Change::Document, now, |_, _| bail!("timeout"));
+    tracker.refresh_changed_window(key, Change::Document, now, Err(anyhow::anyhow!("timeout")));
     assert!(tracker.next_work(now + Duration::from_secs(1)).is_none());
     assert_eq!(tracker.apps[&key.pid].windows[0].title, "Before");
     let due = now + Duration::from_secs(2);
     let Some(Work::Metadata(key, change)) = tracker.next_work(due) else {
         panic!("missing retry")
     };
-    tracker.refresh_changed_window(key, change, due, |_, _| Ok(Some(cached_window(1, "After"))));
+    tracker.refresh_changed_window(key, change, due, Ok(Some(cached_window(1, "After"))));
     assert_eq!(tracker.apps[&key.pid].windows[0].title, "After");
     assert!(tracker.metadata_retries.is_empty());
 }

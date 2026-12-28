@@ -83,65 +83,141 @@ pub struct Window {
     subscriptions: Option<observers::Subscriptions>,
 }
 
-fn window(element: Element, info: &AppInfo) -> Result<Window> {
-    let id = element.window_id()?;
-    let title = element.optional_text("AXTitle")?;
-    let minimized = element.flag("AXMinimized")?;
-    let mut window = Window {
-        key: WindowKey { pid: info.pid, id },
-        title_available: title.is_some(),
-        title: match title {
-            None => format!("{} - Title unavailable ({id})", info.name),
-            Some(text) if text.trim().is_empty() => {
-                format!("{} - Untitled window ({id})", info.name)
+enum WindowRead {
+    Role(Element),
+    Identity(Element),
+    Title(Element, u32),
+    Minimized(Element, u32, Option<String>),
+    Fullscreen(Window),
+}
+
+impl WindowRead {
+    // One potentially blocking AX operation per step. Only publish complete reads.
+    fn step(self, info: &AppInfo) -> Result<std::ops::ControlFlow<Window, Self>> {
+        use std::ops::ControlFlow::{Break, Continue};
+        Ok(Continue(match self {
+            Self::Role(element) => {
+                ensure!(
+                    element.is_live_window()?,
+                    "Discovered element is not a window root"
+                );
+                Self::Identity(element)
             }
-            Some(text) => text,
-        },
-        minimized,
-        fullscreen: None,
-        document_url: None,
-        page_id: None,
-        document_revision: DocumentRevision(next_revision()),
-        remote_id: None,
-        document_retry_at: info.browser.map(|_| Instant::now()),
-        element,
-        subscriptions: None,
-    };
-    window.refresh_fullscreen();
-    Ok(window)
+            Self::Identity(element) => {
+                let id = element.window_id()?;
+                Self::Title(element, id)
+            }
+            Self::Title(element, id) => {
+                let title = element.optional_text("AXTitle")?;
+                Self::Minimized(element, id, title)
+            }
+            Self::Minimized(element, id, title) => {
+                let minimized = element.flag("AXMinimized")?;
+                Self::Fullscreen(Window {
+                    key: WindowKey { pid: info.pid, id },
+                    title_available: title.is_some(),
+                    title: match title {
+                        None => format!("{} - Title unavailable ({id})", info.name),
+                        Some(text) if text.trim().is_empty() => {
+                            format!("{} - Untitled window ({id})", info.name)
+                        }
+                        Some(text) => text,
+                    },
+                    minimized,
+                    fullscreen: None,
+                    document_url: None,
+                    page_id: None,
+                    document_revision: DocumentRevision(next_revision()),
+                    remote_id: None,
+                    document_retry_at: info.browser.map(|_| Instant::now()),
+                    element,
+                    subscriptions: None,
+                })
+            }
+            Self::Fullscreen(mut window) => {
+                window.refresh_fullscreen();
+                return Ok(Break(window));
+            }
+        }))
+    }
+}
+
+fn window(element: Element, info: &AppInfo) -> Result<Window> {
+    let mut read = WindowRead::Identity(element);
+    loop {
+        match read.step(info)? {
+            std::ops::ControlFlow::Break(window) => return Ok(window),
+            std::ops::ControlFlow::Continue(next) => read = next,
+        }
+    }
+}
+
+#[derive(Default)]
+enum WindowElements {
+    #[default]
+    List,
+    Array(OwnedCf, core_foundation_sys::base::CFIndex),
+    Focused(bool),
+    Main(bool),
+    Done(bool),
+}
+
+impl WindowElements {
+    fn step(&mut self, app: &Element) -> Result<Option<Element>> {
+        match self {
+            Self::List => {
+                if let Some(array) = app.attribute("AXWindows")? {
+                    ensure!(
+                        unsafe { CFGetTypeID(array.0) == CFArrayGetTypeID() },
+                        "AXWindows is not an array"
+                    );
+                    *self = Self::Array(array, 0);
+                } else {
+                    *self = Self::Focused(false);
+                }
+                Ok(None)
+            }
+            Self::Array(array, index) => {
+                if *index == unsafe { CFArrayGetCount(array.0.cast()) } {
+                    *self = Self::Focused(true);
+                    return Ok(None);
+                }
+                let raw = unsafe { CFArrayGetValueAtIndex(array.0.cast(), *index) };
+                *index += 1;
+                ensure!(
+                    !raw.is_null() && unsafe { CFGetTypeID(raw) == AXUIElementGetTypeID() },
+                    "AXWindows contains a non-element"
+                );
+                Element::new(OwnedCf(unsafe { CFRetain(raw) })).map(Some)
+            }
+            // Some applications omit the focused full-screen window from AXWindows.
+            Self::Focused(complete) => {
+                *self = Self::Main(*complete);
+                app.attribute("AXFocusedWindow")?
+                    .map(Element::new)
+                    .transpose()
+            }
+            Self::Main(complete) => {
+                *self = Self::Done(*complete);
+                app.attribute("AXMainWindow")?.map(Element::new).transpose()
+            }
+            Self::Done(_) => Ok(None),
+        }
+    }
 }
 
 fn window_elements(app: &Element, check: impl Fn() -> Result<()>) -> Result<(Vec<Element>, bool)> {
     let mut elements = Vec::new();
-    let array = app.attribute("AXWindows")?;
-    let complete = array.is_some();
-    if let Some(array) = array {
-        ensure!(
-            unsafe { CFGetTypeID(array.0) == CFArrayGetTypeID() },
-            "AXWindows is not an array"
-        );
-        for i in 0..unsafe { CFArrayGetCount(array.0.cast()) } {
-            check()?;
-            let raw = unsafe { CFArrayGetValueAtIndex(array.0.cast(), i) };
-            ensure!(
-                !raw.is_null() && unsafe { CFGetTypeID(raw) == AXUIElementGetTypeID() },
-                "AXWindows contains a non-element"
-            );
-            elements.push(Element::new(OwnedCf(unsafe { CFRetain(raw) }))?);
-        }
-    }
-    // Some applications omit the focused full-screen window from AXWindows.
-    for name in ["AXFocusedWindow", "AXMainWindow"] {
+    let mut cursor = WindowElements::default();
+    loop {
         check()?;
-        if let Some(value) = app.attribute(name)? {
-            ensure!(
-                unsafe { CFGetTypeID(value.0) == AXUIElementGetTypeID() },
-                "{name} is not an AX element"
-            );
-            elements.push(Element::new(value)?);
+        if let WindowElements::Done(complete) = cursor {
+            return Ok((elements, complete));
+        }
+        if let Some(value) = cursor.step(app)? {
+            elements.push(value);
         }
     }
-    Ok((elements, complete))
 }
 
 struct Enumeration {

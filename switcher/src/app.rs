@@ -160,13 +160,11 @@ impl App {
         if self.awaiting_workspace_activation || !matches!(self.scan, DiscoveryState::Running) {
             return;
         }
-        self.browser_icons.changed();
         for window in windows {
             if let Err(error) = self.tracker.discovered(window) {
                 eprintln!("tiny-switcher: adopt discovered window: {error:#}");
             }
         }
-        self.overlay_refresh = Instant::now();
     }
 
     fn discovery_finished(&mut self, more: bool) {
@@ -184,9 +182,7 @@ impl App {
         self.ui.reset_previews()?;
         let pids: Vec<_> = self.tracker.apps.keys().copied().collect();
         for pid in pids {
-            if let Err(error) = self.tracker.refresh(pid) {
-                eprintln!("tiny-switcher: workspace recovery PID {pid}: {error:#}");
-            }
+            self.tracker.queue_refresh(pid);
         }
         self.synchronize()?;
         self.overlay_refresh = Instant::now();
@@ -308,7 +304,7 @@ impl App {
             }
             Event::Terminated(pid) => {
                 self.history.forget(pid);
-                self.tracker.apps.remove(&pid);
+                self.tracker.remove_app(pid);
                 self.browser_icons.changed();
             }
             Event::UiClosed => return Ok(false),
@@ -352,20 +348,16 @@ impl App {
         }
         self.check_focus_transition()?;
         if !self.awaiting_workspace_activation {
+            for pid in batch.refresh {
+                self.tracker.queue_refresh(pid);
+            }
             let was_reconciling = self.tracker.is_reconciling();
             if self.tracker.reconcile() {
                 self.browser_icons.changed();
             }
             if was_reconciling && !self.tracker.is_reconciling() {
                 maintenance.reconciliation = Instant::now();
-                self.overlay_refresh = Instant::now() + OVERLAY_REFRESH;
                 self.discover()?;
-            }
-            for pid in batch.refresh {
-                self.browser_icons.changed();
-                if let Err(error) = self.tracker.refresh(pid) {
-                    eprintln!("tiny-switcher: refresh PID {pid}: {error:#}");
-                }
             }
         }
 

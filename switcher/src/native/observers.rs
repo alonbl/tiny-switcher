@@ -90,6 +90,7 @@ pub(super) fn queue_changed(key: WindowKey, change: Change) {
 pub(super) struct Subscriptions {
     pending: Vec<(&'static str, Option<AXError>)>,
     retry_at: Instant,
+    cursor: usize,
 }
 
 impl Subscriptions {
@@ -104,6 +105,7 @@ impl Subscriptions {
             .map(|name| (name, None))
             .collect(),
             retry_at: now,
+            cursor: 0,
         }
     }
 
@@ -119,44 +121,54 @@ impl Subscriptions {
             .map(|name| (name, None))
             .collect(),
             retry_at: now,
+            cursor: 0,
         }
     }
 
-    pub(super) fn retry(
+    fn step(
         &mut self,
         pid: i32,
         now: Instant,
-        mut subscribe: impl FnMut(&str) -> AXError,
-    ) -> bool {
+        subscribe: impl FnOnce(&str) -> AXError,
+    ) -> (bool, Option<Change>) {
         if self.pending.is_empty() || now < self.retry_at {
-            return false;
+            return (false, None);
         }
-        self.retry_at = now + Duration::from_secs(2);
-        let mut resync = false;
-        self.pending.retain_mut(|(name, last_error)| {
-            let status = subscribe(name);
-            if status == kAXErrorSuccess || status == kAXErrorNotificationAlreadyRegistered {
-                if last_error.is_some() {
-                    eprintln!("tiny-switcher: PID {pid} subscription recovered: {name}");
-                    resync |= !matches!(*name, "AXMainWindowChanged" | "AXWindowCreated");
-                }
-                return false;
+        let mut resync = None;
+        let (name, last_error) = &mut self.pending[self.cursor];
+        let status = subscribe(name);
+        if status == kAXErrorSuccess || status == kAXErrorNotificationAlreadyRegistered {
+            if last_error.is_some() {
+                eprintln!("tiny-switcher: PID {pid} subscription recovered: {name}");
+                resync = match *name {
+                    "AXMainWindowChanged" | "AXWindowCreated" => None,
+                    "AXWindowMiniaturized" | "AXWindowDeminiaturized" => Some(Change::State),
+                    _ => Some(Change::Document),
+                };
             }
+            self.pending.remove(self.cursor);
+        } else {
             if *last_error != Some(status) {
                 eprintln!(
                     "tiny-switcher: PID {pid} cannot subscribe: {name}: Accessibility error {status}; will retry"
                 );
                 *last_error = Some(status);
             }
-            true
-        });
-        resync
+            self.cursor += 1;
+        }
+        let more = self.cursor < self.pending.len();
+        if !more {
+            self.cursor = 0;
+            self.retry_at = now + Duration::from_secs(2);
+        }
+        (more, resync)
     }
 }
 
 pub(super) struct Observer {
     raw: AXObserverRef,
     subscriptions: Subscriptions,
+    resync: bool,
 }
 
 impl Observer {
@@ -172,39 +184,59 @@ impl Observer {
         }
     }
 
-    pub(super) fn retry_window(&self, window: &mut super::Window) {
+    pub(super) fn retry_window(&self, window: &mut super::Window) -> bool {
         let now = Instant::now();
-        if window
+        let (more, change) = window
             .subscriptions
             .get_or_insert_with(|| Subscriptions::window(now))
-            .retry(window.key.pid, now, |name| {
+            .step(window.key.pid, now, |name| {
                 Self::subscribe(self.raw, &window.element, name, window_context(window.key))
-            })
-        {
-            queue_changed(window.key, Change::Document);
+            });
+        if let Some(change) = change {
+            queue_changed(window.key, change);
         }
+        more
     }
 
-    pub(super) fn retry(&mut self, pid: i32, app: &Element) {
-        let recovered = self.subscriptions.retry(pid, Instant::now(), |name| {
+    pub(super) fn retry(&mut self, pid: i32, app: &Element) -> bool {
+        let (more, recovered) = self.subscriptions.step(pid, Instant::now(), |name| {
             Self::subscribe(self.raw, app, name, ptr::null_mut())
         });
-        if recovered {
-            Self::resync_focus(pid);
+        self.resync |= recovered.is_some();
+        more
+    }
+
+    pub(super) fn recover_focus(&mut self, pid: i32, app: &Element) -> Option<Element> {
+        if std::mem::take(&mut self.resync) && Self::is_frontmost(pid) {
+            match app
+                .attribute("AXFocusedWindow")
+                .and_then(|value| value.map(Element::new).transpose())
+            {
+                Ok(Some(window)) => return Some(window),
+                Ok(None) => emit(Event::Focus(pid, None)),
+                Err(error) => {
+                    eprintln!("tiny-switcher: focus after observer recovery PID {pid}: {error:#}")
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn report_recovered_focus(pid: i32, window: &Element) {
+        if Self::is_frontmost(pid) {
+            emit(Event::Focus(
+                pid,
+                focused_window_id(pid, window.window_id()),
+            ));
         }
     }
 
-    fn resync_focus(pid: i32) {
+    fn is_frontmost(pid: i32) -> bool {
         match frontmost() {
-            Ok(Some(front)) if front == pid => match focused(pid) {
-                Ok(window) => emit(Event::Focus(pid, window)),
-                Err(error) => {
-                    eprintln!("tiny-switcher: focus after observer recovery PID {pid}: {error:#}");
-                }
-            },
-            Ok(_) => {}
+            Ok(front) => front == Some(pid),
             Err(error) => {
                 eprintln!("tiny-switcher: frontmost app after observer recovery: {error:#}");
+                false
             }
         }
     }
@@ -276,16 +308,17 @@ fn report_focus(pid: i32, regular: bool) {
     });
 }
 
-pub(super) fn observer(pid: i32, app: &Element, recovering: bool) -> Result<Observer> {
+pub(super) fn observer(pid: i32, recovering: bool) -> Result<Observer> {
     let mut raw = ptr::null_mut();
     ax_result(
         unsafe { AXObserverCreate(pid, ax_notification, &mut raw) },
         "create AX observer",
     )?;
     ensure!(!raw.is_null(), "AXObserverCreate returned null");
-    let mut observer = Observer {
+    let observer = Observer {
         raw,
         subscriptions: Subscriptions::new(Instant::now()),
+        resync: recovering,
     };
     unsafe {
         CFRunLoopAddSource(
@@ -294,10 +327,6 @@ pub(super) fn observer(pid: i32, app: &Element, recovering: bool) -> Result<Obse
             kCFRunLoopCommonModes,
         )
     };
-    observer.retry(pid, app);
-    if recovering {
-        Observer::resync_focus(pid);
-    }
     Ok(observer)
 }
 

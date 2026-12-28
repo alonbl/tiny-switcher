@@ -1,5 +1,49 @@
 use super::*;
 
+impl Subscriptions {
+    pub(crate) fn retry(
+        &mut self,
+        pid: i32,
+        now: Instant,
+        mut subscribe: impl FnMut(&str) -> AXError,
+    ) -> bool {
+        let mut recovered = false;
+        loop {
+            let (more, change) = self.step(pid, now, &mut subscribe);
+            recovered |= change.is_some();
+            if !more {
+                return recovered;
+            }
+        }
+    }
+}
+
+#[test]
+fn subscriptions_can_yield_after_each_attempt_and_resume_at_the_next_name() {
+    let now = Instant::now();
+    let mut subscriptions = Subscriptions::window(now);
+    let mut names = Vec::new();
+    for index in 0..4 {
+        let (more, _) = subscriptions.step(42, now, |name| {
+            names.push(name.to_owned());
+            if index == 2 {
+                kAXErrorCannotComplete
+            } else {
+                kAXErrorSuccess
+            }
+        });
+        assert_eq!(more, index < 3);
+        assert_eq!(names.len(), index + 1);
+    }
+    assert_eq!(
+        subscriptions.step(42, now + Duration::from_secs(2), |name| {
+            assert_eq!(name, "AXWindowMiniaturized");
+            kAXErrorSuccess
+        }),
+        (false, Some(Change::State))
+    );
+}
+
 #[test]
 fn window_callbacks_coalesce_before_dispatch_and_recovery_discards_old_notifications() {
     let first = WindowKey {
