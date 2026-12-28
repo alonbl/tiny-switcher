@@ -206,6 +206,32 @@ fn unexpected_ui_exit_reports_closure_and_status() {
 }
 
 #[test]
+fn protocol_failure_and_child_exit_are_both_reported() -> Result<()> {
+    let mut fixture = Fixture::new();
+    fixture.start(
+        "bad-response-and-exit",
+        Duration::from_secs(3),
+        Duration::from_secs(2),
+    )?;
+    assert!(matches!(
+        fixture
+            .events
+            .as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))?,
+        Event::UiClosed
+    ));
+    let ui = fixture.ui.as_mut().unwrap();
+    let diagnostic = format!("{:#}", ui.shutdown().unwrap_err());
+    assert!(
+        diagnostic.contains("23") && diagnostic.contains("Invalid UI response"),
+        "{diagnostic}"
+    );
+    assert!(ui.writer.is_none() && ui.reader.is_none());
+    Ok(())
+}
+
+#[test]
 fn only_explicit_quit_is_a_successful_unsolicited_shutdown() -> Result<()> {
     for (mode, expected) in [
         ("quit", None),

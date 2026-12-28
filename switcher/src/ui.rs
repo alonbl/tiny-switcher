@@ -726,7 +726,10 @@ impl Ui {
                 )
             })?
         };
-        ensure!(status.success(), "UI exited: {status}");
+        if !status.success() {
+            transport.with_context(|| format!("UI exited: {status}"))?;
+            bail!("UI exited: {status}");
+        }
         transport
     }
 }

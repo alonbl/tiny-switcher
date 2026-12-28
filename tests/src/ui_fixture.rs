@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "early-exit" => std::process::exit(23),
         "clean-eof" => b"READY\n".to_vec(),
         "quit" => b"READY\nQUIT\n".to_vec(),
-        "bad-response" => b"READY\ninvalid\n".to_vec(),
+        "bad-response" | "bad-response-and-exit" => b"READY\ninvalid\n".to_vec(),
         "duplicate-ready" => b"READY\nREADY\n".to_vec(),
         "fragmented" | "blocked-pipes" | "hold-after-eof" | "exit-after-release" => {
             b"READY\n".to_vec()
@@ -66,6 +66,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(error) => return Err(error.into()),
         }
         std::thread::sleep(Duration::from_millis(1));
+    }
+    if mode == "bad-response-and-exit" {
+        std::process::exit(23);
     }
     if matches!(mode, "truncated" | "clean-eof" | "quit") {
         return Ok(());
