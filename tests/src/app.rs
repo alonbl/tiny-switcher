@@ -110,6 +110,45 @@ fn first_shortcut_prepares_and_reveals_the_previous_window_in_swift() {
 }
 
 #[test]
+fn swift_receives_replacement_snapshots_before_and_after_reveal() {
+    let (_directory, events, mut app) = make_fixture(true);
+    for mode in [Mode::AllWindows, Mode::AppWindows, Mode::AllWindows] {
+        app.action(Action::Cycle(mode, false)).unwrap();
+        expect_layout(&mut app, &events);
+        if mode == Mode::AppWindows {
+            app.ui
+                .reveal(
+                    app.session.as_ref().unwrap(),
+                    Instant::now() + Duration::from_secs(1),
+                    true,
+                )
+                .unwrap();
+            expect_selection(&app, &events, 20);
+        }
+    }
+    expect_selection(&app, &events, 20);
+    app.action(Action::Cancel).unwrap();
+}
+
+#[test]
+fn release_before_first_layout_ignores_the_retired_reply() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.tracker.apps.clear();
+    assert!(app.action(Action::Commit).is_err());
+    let Event::Layout {
+        generation,
+        columns,
+    } = events.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("missing layout")
+    };
+    app.layout(generation, columns).unwrap();
+    assert!(app.session.is_none());
+    assert!(!app.ui.accepts(generation));
+}
+
+#[test]
 fn rapid_cycle_and_release_retire_a_blocked_document_read() {
     let (_directory, _events, mut app) = fixture();
     app.ui.show(app.session.as_ref().unwrap()).unwrap();

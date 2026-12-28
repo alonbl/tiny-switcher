@@ -19,9 +19,7 @@ impl App {
             })?;
             return self.ui.select(session);
         }
-        if self.session.take().is_some() {
-            self.ui.replace_session()?;
-        }
+        let replacing = self.session.take().is_some();
         if self.awaiting_workspace_activation {
             // After unlock, loginwindow may remain frontmost until an app activates.
             self.awaiting_workspace_activation = false;
@@ -54,7 +52,11 @@ impl App {
                 "tiny-switcher: selected PID {} window {:?}; current PID {front:?} window {focused:?}",
                 session.entries[session.selected].pid, session.entries[session.selected].window_id
             );
-            self.ui.show(session)?;
+            if replacing {
+                self.ui.replace_session(session)?;
+            } else {
+                self.ui.show(session)?;
+            }
         } else {
             self.ui.error(match mode {
                 Mode::AllWindows => "No accessible windows or running applications",

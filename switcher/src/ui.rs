@@ -558,11 +558,16 @@ impl Ui {
         self.send(message)
     }
 
-    pub fn replace_session(&mut self) -> Result<()> {
+    pub fn replace_session(&mut self, session: &Session) -> Result<()> {
+        ensure!(
+            self.presentation != Presentation::Idle,
+            "No session to replace"
+        );
         self.favicons.replace(None)?;
         self.generation = self.generation.next().context("UI generation exhausted")?;
         // Retire the UI snapshot without ending the held switching gesture.
-        self.send(Message::Hide)
+        self.send(Message::Hide)?;
+        self.show(session)
     }
 
     pub fn reset_previews(&mut self) -> Result<()> {

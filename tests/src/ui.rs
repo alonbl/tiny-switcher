@@ -249,13 +249,12 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     assert!(messages.try_recv().is_err());
     let preparing = ui.presentation;
     let old_generation = ui.generation();
-    ui.replace_session()?;
+    session.mode = Mode::AppWindows;
+    ui.replace_session(&session)?;
     assert_eq!(next()["command"], "hide");
     assert!(ui.accepts(ui.generation()));
     assert_eq!(ui.presentation, preparing);
     assert!(!ui.accepts(old_generation));
-    session.mode = Mode::AppWindows;
-    ui.update(&session, start + Duration::from_millis(175))?;
     let prepared = next();
     assert_eq!(prepared["command"], "prepare");
     for milliseconds in [199, 200] {
@@ -274,10 +273,9 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     session.step(false);
     ui.update(&session, start + Duration::from_millis(202))?;
     assert_eq!(next()["command"], "show");
-    ui.replace_session()?;
-    assert_eq!(next()["command"], "hide");
     session.mode = Mode::AllWindows;
-    ui.update(&session, start + Duration::from_millis(203))?;
+    ui.replace_session(&session)?;
+    assert_eq!(next()["command"], "hide");
     assert_eq!(next()["command"], "show");
     ui.hide()?;
     assert_eq!(next()["command"], "hide");
