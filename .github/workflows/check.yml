@@ -59,12 +59,16 @@ jobs:
           PROFILE: ${{ matrix.profile }}
         run: |
           snapshot() {
-            stat -f '%i %m %N' \
-              "build/cargo/${PROFILE}/tiny-switcher" \
-              "build/cargo/${PROFILE}/tiny-switcher-hotkey-guard" \
-              build/swift/tiny-switcher-ui build/switcher/app/app.stamp \
-              build/out/tiny-switcher.app/Contents/MacOS/* \
+            # Cargo can replace a hard link without recompiling the binary.
+            local files=(
+              "build/cargo/${PROFILE}/tiny-switcher"
+              "build/cargo/${PROFILE}/tiny-switcher-hotkey-guard"
+              build/swift/tiny-switcher-ui build/switcher/app/app.stamp
+              build/out/tiny-switcher.app/Contents/MacOS/*
               build/out/tiny-switcher.app/Contents/_CodeSignature/CodeResources
+            )
+            stat -f '%m %N' "${files[@]}"
+            shasum -a 256 "${files[@]}"
           }
           PROFILE=$(printf '%s' "$PROFILE" | tr '[:upper:]' '[:lower:]')
           snapshot > build/before.txt
