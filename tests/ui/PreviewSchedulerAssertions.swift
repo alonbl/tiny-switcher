@@ -132,9 +132,21 @@ extension SwitcherUI {
     fixture.paused = true
     ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 0)
     try await waitUntil { ui.overlay.previews.inFlight != nil }
+    let requests = fixture.requests.count
+    var renamed = entries
+    renamed[0] = Entry(
+      pid: getpid(), windowID: 1, title: "Updated", appName: "Test",
+      minimized: false, closed: false, fullscreen: nil)
+    ui.overlay.show(generation: 1, mode: .allWindows, entries: renamed, selected: 0)
+    guard ui.overlay.cards[0].title.stringValue == "Test: Updated" else {
+      throw UiError("An in-flight preview blocked a title change")
+    }
     ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 2)
     fixture.paused = false
     try await waitUntil { !ui.overlay.previews.capturing }
+    guard !fixture.requests.dropFirst(requests).contains(1) else {
+      throw UiError("A title-only change restarted an in-flight preview")
+    }
     guard ui.overlay.cards.allSatisfy({ $0.preview.image != nil }) else {
       throw UiError("Changing selection discarded other tiles' captures")
     }

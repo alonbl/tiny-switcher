@@ -94,7 +94,9 @@ final class WindowCard: NSView {
 
   func update(_ entry: Entry) {
     precondition(self.entry.identity == entry.identity)
-    if self.entry != entry {
+    if self.entry.minimized != entry.minimized || self.entry.fullscreen != entry.fullscreen
+      || self.entry.closed != entry.closed
+    {
       previewRevision &+= 1
       lastAttempt = nil
     }
