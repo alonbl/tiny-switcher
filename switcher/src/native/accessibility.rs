@@ -99,14 +99,20 @@ impl Element {
     }
 
     pub(super) fn text(&self, name: &str) -> Result<String> {
+        Ok(self.optional_text(name)?.unwrap_or_default())
+    }
+
+    pub(super) fn optional_text(&self, name: &str) -> Result<Option<String>> {
         let Some(value) = self.attribute(name)? else {
-            return Ok(String::new());
+            return Ok(None);
         };
         ensure!(
             unsafe { CFGetTypeID(value.0) == CFStringGetTypeID() },
             "{name} is not a string"
         );
-        Ok(unsafe { CFString::wrap_under_get_rule(value.0.cast()) }.to_string())
+        Ok(Some(
+            unsafe { CFString::wrap_under_get_rule(value.0.cast()) }.to_string(),
+        ))
     }
 
     pub(super) fn document_url(&self, check: impl Fn() -> Result<()>) -> Result<Option<String>> {

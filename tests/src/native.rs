@@ -333,11 +333,23 @@ fn refreshed_or_reused_browser_windows_reject_stale_url_results() {
     assert!(!reopened.finish_document(current, Ok(Some("stale".into())), now));
 }
 
+#[test]
+fn unavailable_titles_preserve_the_last_readable_title() {
+    let mut original = cached_window(1, "Document");
+    let mut update = cached_window(1, "Title unavailable");
+    update.title_available = false;
+    replace_window(&mut original, update);
+    assert_eq!(original.title, "Document");
+    replace_window(&mut original, cached_window(1, "Untitled window"));
+    assert_eq!(original.title, "Untitled window");
+}
+
 fn cached_window(id: u32, title: &str) -> Window {
     let pid = std::process::id() as i32;
     Window {
         key: WindowKey { pid, id },
         title: title.into(),
+        title_available: true,
         minimized: false,
         fullscreen: None,
         document_url: None,

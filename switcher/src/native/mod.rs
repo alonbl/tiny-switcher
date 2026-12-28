@@ -70,6 +70,7 @@ fn focused_window_id(pid: i32, identity: Result<u32>) -> Option<u32> {
 pub struct Window {
     pub key: WindowKey,
     pub title: String,
+    title_available: bool,
     pub minimized: bool,
     pub fullscreen: Option<bool>,
     pub document_url: Option<String>,
@@ -83,14 +84,17 @@ pub struct Window {
 
 fn window(element: Element, info: &AppInfo) -> Result<Window> {
     let id = element.window_id()?;
-    let title = element.text("AXTitle")?;
+    let title = element.optional_text("AXTitle")?;
     let minimized = element.flag("AXMinimized")?;
     let mut window = Window {
         key: WindowKey { pid: info.pid, id },
-        title: if title.trim().is_empty() {
-            format!("{} - Untitled window ({id})", info.name)
-        } else {
-            title
+        title_available: title.is_some(),
+        title: match title {
+            None => format!("{} - Title unavailable ({id})", info.name),
+            Some(text) if text.trim().is_empty() => {
+                format!("{} - Untitled window ({id})", info.name)
+            }
+            Some(text) => text,
         },
         minimized,
         fullscreen: None,

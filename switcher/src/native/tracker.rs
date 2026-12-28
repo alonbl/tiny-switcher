@@ -54,6 +54,10 @@ impl WindowCache {
 }
 
 fn replace_window(existing: &mut Window, mut update: Window) {
+    if !update.title_available && existing.title_available {
+        update.title.clone_from(&existing.title);
+        update.title_available = true;
+    }
     update.remote_id = update.remote_id.or(existing.remote_id);
     if unsafe { CFEqual(existing.element.raw().cast(), update.element.raw().cast()) } != 0 {
         update.subscriptions = existing.subscriptions.take();
