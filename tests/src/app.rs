@@ -524,6 +524,25 @@ fn cancellation_retires_arrows_waiting_for_layout() {
 }
 
 #[test]
+fn expired_layout_rejects_release_and_confirmation_without_queued_navigation() {
+    for action in [Action::Commit, Action::Confirm] {
+        let (_directory, _events, mut app) = fixture();
+        app.ui
+            .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
+            .unwrap();
+        let generation = app.ui.generation();
+        app.apply_input_at(
+            Input::new(action).unwrap(),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .unwrap();
+        assert!(!app.switching.active());
+        assert!(!app.ui.accepts(generation));
+        assert!(app.history.pending_focus().is_none());
+    }
+}
+
+#[test]
 fn expired_layout_cannot_dispatch_a_deferred_commit_before_maintenance() {
     let (_directory, _events, mut app) = fixture();
     app.ui

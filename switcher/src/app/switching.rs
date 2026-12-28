@@ -230,7 +230,14 @@ impl App {
     }
 
     pub(super) fn apply_input(&mut self, input: Input) -> Result<()> {
+        self.apply_input_at(input, Instant::now())
+    }
+
+    pub(super) fn apply_input_at(&mut self, input: Input, now: Instant) -> Result<()> {
         let action = input.action;
+        if matches!(action, Action::Commit | Action::Confirm) && self.check_gesture_timeout(now)? {
+            return Ok(());
+        }
         if !self.switching.admit(input)? {
             return Ok(());
         }
