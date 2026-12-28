@@ -38,16 +38,19 @@ pub(super) enum EnumerationReason {
 }
 
 impl Tracker {
-    pub(super) fn cancel_app_task(&mut self, pid: i32) {
-        if self.startup_priority == Some(pid) {
+    pub(super) fn cancel_app_tasks(&mut self, removed: &HashSet<i32>) {
+        if self
+            .startup_priority
+            .is_some_and(|pid| removed.contains(&pid))
+        {
             self.startup_priority = None;
         }
-        self.applications.retain(|&queued| queued != pid);
-        if let Some(app) = self.apps.get_mut(&pid) {
-            app.task = None;
-        }
+        self.applications.retain(|pid| !removed.contains(pid));
         for read in &mut self.reads {
-            if read.as_ref().is_some_and(|(source, _)| source.pid() == pid) {
+            if read
+                .as_ref()
+                .is_some_and(|(source, _)| removed.contains(&source.pid()))
+            {
                 *read = None;
             }
         }

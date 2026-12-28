@@ -40,11 +40,43 @@ impl Tracker {
 
     pub(crate) fn fixture_windows(&mut self) {
         let mut app = tracked_app();
-        self.cancel_app_task(app.info.pid);
+        self.cancel_app_tasks(&HashSet::from([app.info.pid]));
         app.initializing = false;
         app.adopt(vec![cached_window(10, "A"), cached_window(20, "B")]);
         self.apps.insert(app.info.pid, app);
     }
+}
+
+#[test]
+fn membership_sync_retires_departed_apps_and_preserves_queued_survivors() {
+    let mut tracker = Tracker::default();
+    let info = |pid| AppInfo {
+        pid,
+        ..tracked_app().info
+    };
+    assert!(
+        tracker
+            .synchronize_apps(vec![info(1), info(2), info(3)])
+            .is_empty()
+    );
+    tracker.prioritize_startup(3);
+    for pid in 1..=3 {
+        let key = WindowKey { pid, id: 10 };
+        tracker.reconciliation.push_back((key, Check::Live));
+        tracker
+            .metadata_retries
+            .insert(key, (Instant::now(), Change::State));
+    }
+    let removed = tracker.synchronize_apps(vec![info(4), info(2), info(5)]);
+    assert_eq!(HashSet::from_iter(removed), HashSet::from([1, 3]));
+    assert_eq!(tracker.applications, [2, 4, 5]);
+    assert!(tracker.startup_priority.is_none());
+    let surviving = WindowKey { pid: 2, id: 10 };
+    assert_eq!(tracker.reconciliation, [(surviving, Check::Live)]);
+    assert_eq!(
+        tracker.metadata_retries.keys().copied().collect::<Vec<_>>(),
+        [surviving]
+    );
 }
 
 #[test]

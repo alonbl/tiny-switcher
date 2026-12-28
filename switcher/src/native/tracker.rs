@@ -70,15 +70,19 @@ impl Tracker {
 
     pub fn synchronize(&mut self) -> Result<Vec<i32>> {
         self.replace_inventory(inventory()?);
-        let infos = apps()?;
-        let removed = self
+        Ok(self.synchronize_apps(apps()?))
+    }
+
+    fn synchronize_apps(&mut self, infos: Vec<AppInfo>) -> Vec<i32> {
+        let running: HashSet<_> = infos.iter().map(|info| info.pid).collect();
+        let removed: HashSet<_> = self
             .apps
             .keys()
-            .filter(|pid| !infos.iter().any(|a| a.pid == **pid))
             .copied()
-            .collect::<Vec<_>>();
-        for pid in &removed {
-            self.remove_app(*pid);
+            .filter(|pid| !running.contains(pid))
+            .collect();
+        if !removed.is_empty() {
+            self.remove_apps(&removed);
         }
         for info in infos {
             let pid = info.pid;
@@ -117,7 +121,7 @@ impl Tracker {
                 .flat_map(|app| app.windows.iter().map(|window| (window.key, Check::Live)))
                 .collect();
         }
-        Ok(removed)
+        removed.into_iter().collect()
     }
 
     fn replace_inventory(&mut self, inventory: Inventory) {
@@ -138,13 +142,22 @@ impl Tracker {
     }
 
     pub fn remove_app(&mut self, pid: i32) {
-        self.cancel_app_task(pid);
-        self.revision += u64::from(self.apps.remove(&pid).is_some());
-        self.reconciliation.retain(|(key, _)| key.pid != pid);
-        self.metadata_retries.retain(|key, _| key.pid != pid);
-        self.adoptions.retain(|key, _| key.pid != pid);
-        self.rescans.retain(|key, _| key.pid != pid);
-        self.closed_windows.retain(|key| key.pid != pid);
+        self.remove_apps(&HashSet::from([pid]));
+    }
+
+    fn remove_apps(&mut self, removed: &HashSet<i32>) {
+        self.cancel_app_tasks(removed);
+        for pid in removed {
+            self.revision += u64::from(self.apps.remove(pid).is_some());
+        }
+        self.reconciliation
+            .retain(|(key, _)| !removed.contains(&key.pid));
+        self.metadata_retries
+            .retain(|key, _| !removed.contains(&key.pid));
+        self.adoptions.retain(|key, _| !removed.contains(&key.pid));
+        self.rescans.retain(|key, _| !removed.contains(&key.pid));
+        self.closed_windows
+            .retain(|key| !removed.contains(&key.pid));
     }
 
     pub fn refresh_inventory(&mut self) -> Result<()> {
