@@ -137,6 +137,7 @@ pub struct Tracker {
     recovering: bool,
     closed_windows: HashSet<WindowKey>,
     reconciliation: VecDeque<WindowKey>,
+    metadata_retries: HashMap<WindowKey, Instant>,
 }
 
 impl Tracker {
@@ -261,40 +262,67 @@ impl Tracker {
                 ));
             }
         });
-        let changed = self.refresh_changed_windows();
+        let changed = self.refresh_changed_windows(Instant::now(), |cached, info| {
+            if !cached.is_live()? {
+                return Ok(None);
+            }
+            window(cached.element.clone(), info).map(Some)
+        });
         if self.reconciliation.is_empty() {
             self.recovering = false;
         }
         changed
     }
 
-    fn refresh_changed_windows(&mut self) -> bool {
+    fn refresh_changed_windows(
+        &mut self,
+        now: Instant,
+        mut read: impl FnMut(&Window, &AppInfo) -> Result<Option<Window>>,
+    ) -> bool {
         let mut changed = false;
         let started = Instant::now();
         while started.elapsed() < Duration::from_millis(10) {
-            let Some(key) = observers::next_changed() else {
+            let Some(key) = observers::next_changed().or_else(|| self.due_metadata(now)) else {
                 break;
             };
+            self.metadata_retries.remove(&key);
             let Some(app) = self.apps.get_mut(&key.pid) else {
                 continue;
             };
-            changed |= app.info.browser.is_some();
+            let mut failed = false;
             self.closed_windows.extend(retain_live_window(
                 &mut app.windows,
                 key,
                 self.recovering,
                 |cached| {
-                    if !cached.is_live()? {
+                    failed = true;
+                    let Some(update) = read(cached, &app.info)? else {
+                        failed = false;
+                        changed |= app.info.browser.is_some();
                         return Ok(false);
-                    }
-                    let update = window(cached.element.clone(), &app.info)?;
+                    };
                     ensure!(update.key == key, "Changed AX window identity");
                     replace_window(cached, update);
+                    failed = false;
+                    changed |= app.info.browser.is_some();
                     Ok(true)
                 },
             ));
+            if failed {
+                // At most one deferred read per tracked window.
+                self.metadata_retries
+                    .insert(key, now + Duration::from_secs(2));
+            }
         }
         changed
+    }
+
+    fn due_metadata(&self, now: Instant) -> Option<WindowKey> {
+        self.metadata_retries
+            .iter()
+            .filter(|(_, due)| **due <= now)
+            .min_by_key(|(_, due)| **due)
+            .map(|(key, _)| *key)
     }
 
     pub fn is_reconciling(&self) -> bool {
@@ -303,6 +331,7 @@ impl Tracker {
 
     pub fn resume(&mut self) {
         observers::reset_changes();
+        self.metadata_retries.clear();
         for app in self.apps.values_mut() {
             if app.retry_at.is_some() {
                 app.retry_at = Some(Instant::now());

@@ -334,6 +334,26 @@ fn refreshed_or_reused_browser_windows_reject_stale_url_results() {
 }
 
 #[test]
+fn failed_title_update_retries_without_another_notification() {
+    let now = Instant::now();
+    let mut tracker = Tracker::default();
+    let mut app = tracked_app();
+    let old = cached_window(1, "Before");
+    let key = old.key;
+    app.adopt(vec![old]);
+    tracker.apps.insert(key.pid, app);
+    tracker.metadata_retries.insert(key, now);
+    tracker.refresh_changed_windows(now, |_, _| bail!("timeout"));
+    tracker.refresh_changed_windows(now + Duration::from_secs(1), |_, _| panic!("early retry"));
+    assert_eq!(tracker.apps[&key.pid].windows[0].title, "Before");
+    tracker.refresh_changed_windows(now + Duration::from_secs(2), |_, _| {
+        Ok(Some(cached_window(1, "After")))
+    });
+    assert_eq!(tracker.apps[&key.pid].windows[0].title, "After");
+    assert!(tracker.metadata_retries.is_empty());
+}
+
+#[test]
 fn unavailable_titles_preserve_the_last_readable_title() {
     let mut original = cached_window(1, "Document");
     let mut update = cached_window(1, "Title unavailable");
@@ -385,10 +405,10 @@ fn window_retry_follows_the_handle_until_closure_or_sleep_recovery() {
         panic!("early retry")
     });
     let mut calls = Vec::new();
-    pending.retry(pid, now + Duration::from_secs(2), |name| {
+    assert!(pending.retry(pid, now + Duration::from_secs(2), |name| {
         calls.push(name.to_owned());
         kAXErrorNotificationAlreadyRegistered
-    });
+    }));
     assert_eq!(calls, ["AXTitleChanged"]);
     pending.retry(pid, now + Duration::from_secs(4), |_| {
         panic!("duplicate retry")

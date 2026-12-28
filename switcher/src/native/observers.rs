@@ -116,13 +116,13 @@ impl Subscriptions {
             return false;
         }
         self.retry_at = now + Duration::from_secs(2);
-        let mut focus_recovered = false;
+        let mut resync = false;
         self.pending.retain_mut(|(name, last_error)| {
             let status = subscribe(name);
             if status == kAXErrorSuccess || status == kAXErrorNotificationAlreadyRegistered {
                 if last_error.is_some() {
                     eprintln!("tiny-switcher: PID {pid} subscription recovered: {name}");
-                    focus_recovered |= *name == "AXFocusedWindowChanged";
+                    resync |= !matches!(*name, "AXMainWindowChanged" | "AXWindowCreated");
                 }
                 return false;
             }
@@ -134,7 +134,7 @@ impl Subscriptions {
             }
             true
         });
-        focus_recovered
+        resync
     }
 }
 
@@ -158,12 +158,15 @@ impl Observer {
 
     pub(super) fn retry_window(&self, window: &mut super::Window) {
         let now = Instant::now();
-        window
+        if window
             .subscriptions
             .get_or_insert_with(|| Subscriptions::window(now))
             .retry(window.key.pid, now, |name| {
                 Self::subscribe(self.raw, &window.element, name, window_context(window.key))
-            });
+            })
+        {
+            mark_changed(window_context(window.key));
+        }
     }
 
     pub(super) fn retry(&mut self, pid: i32, app: &Element) {
