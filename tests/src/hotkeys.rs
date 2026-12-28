@@ -134,15 +134,37 @@ fn next_input(events: &std::sync::mpsc::Receiver<Event>) -> Input {
 }
 
 #[test]
+fn registered_repeats_follow_shift_without_changing_the_held_shortcut() {
+    for (id, mode) in [(1, Mode::AllWindows), (3, Mode::AppWindows)] {
+        let (mut state, events) = registered_fixture();
+        let now = Instant::now();
+        state.press(id, now);
+        let press = next_input(&events);
+        let due = now + state.delay;
+        state.poll_at(CMD | SHIFT, due, InputSequence(0));
+        let reverse = next_input(&events);
+        assert_eq!(reverse.action, Action::Cycle(mode, true));
+        assert_eq!(reverse.sequence, press.sequence);
+        state.poll_at(CMD, due + state.interval, InputSequence(0));
+        let forward = next_input(&events);
+        assert_eq!(forward.action, Action::Cycle(mode, false));
+        assert_eq!(forward.sequence, press.sequence);
+        state.hold.release(id);
+        state.poll_at(CMD | SHIFT, due + state.interval * 2, InputSequence(0));
+        assert!(events.try_recv().is_err());
+    }
+}
+
+#[test]
 fn key_release_stops_repeat_but_command_release_commits() {
     let mut hold = Hold::default();
     let now = Instant::now();
     let interval = Duration::from_millis(30);
     hold.press(4, now, interval);
     assert_eq!(hold.poll(CMD, now, interval), None);
-    assert_eq!(hold.poll(CMD, now + interval, interval), action(4));
+    assert_eq!(hold.poll(CMD | SHIFT, now + interval, interval), action(4));
     hold.release(3);
-    assert_eq!(hold.poll(CMD, now + interval * 2, interval), action(4));
+    assert_eq!(hold.poll(CMD, now + interval * 2, interval), action(3));
     hold.release(4);
     assert_eq!(hold.poll(CMD, now + interval * 3, interval), None);
     assert_eq!(

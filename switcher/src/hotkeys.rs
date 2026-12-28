@@ -10,14 +10,13 @@ use objc::{class, msg_send, sel, sel_impl};
 
 use crate::{
     Event, STOP,
-    input::{Action, Input, key},
+    input::{Action, CMD, Input, SHIFT, key},
     model::{Direction, Mode},
 };
 use std::sync::atomic::Ordering;
 
 type Handle = *mut c_void;
 const SIGNATURE: u32 = u32::from_be_bytes(*b"tiny");
-const CMD: u64 = 1 << 20;
 const CARBON_CMD: u32 = 1 << 8;
 const CARBON_SHIFT: u32 = 1 << 9;
 const NOT_HANDLED: i32 = -9874;
@@ -141,7 +140,10 @@ impl Hold {
             && now >= due
         {
             self.repeating = Some((id, now + interval));
-            return action(id);
+            return action(id).map(|action| match action {
+                Action::Cycle(mode, _) => Action::Cycle(mode, flags & SHIFT != 0),
+                other => other,
+            });
         }
         None
     }

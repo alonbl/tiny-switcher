@@ -53,8 +53,8 @@ pub fn next_sequence() -> Result<InputSequence> {
         .map_err(|_| anyhow!("Input sequence exhausted"))
 }
 
-const CMD: u64 = 1 << 20;
-const SHIFT: u64 = 1 << 17;
+pub(crate) const CMD: u64 = 1 << 20;
+pub(crate) const SHIFT: u64 = 1 << 17;
 const OTHER_MODIFIERS: u64 = (1 << 18) | (1 << 19);
 const LEFT_DOWN: u32 = 1;
 const RIGHT_DOWN: u32 = 3;
