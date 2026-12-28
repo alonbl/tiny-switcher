@@ -2,7 +2,12 @@ get_target_property(ui_sources swift-ui TINY_SWITCHER_UI_SOURCES)
 set(
 	unit_sources
 		"${CMAKE_CURRENT_SOURCE_DIR}/ui/Main.swift"
-		"${CMAKE_CURRENT_SOURCE_DIR}/ui/Assertions.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/ui/ControllerAssertions.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/ui/FaviconAssertions.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/ui/MenuBarAssertions.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/ui/OverlayAssertions.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/ui/PreviewSchedulerAssertions.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/ui/WindowCardAssertions.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/ui/ProtocolAssertions.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/ui/TransportAssertions.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/ui/Fixtures.swift"

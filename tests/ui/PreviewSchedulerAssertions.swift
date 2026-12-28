@@ -1,0 +1,183 @@
+import AppKit
+
+extension SwitcherUI {
+  private func waitUntil(_ condition: () -> Bool) async throws {
+    let deadline = ProcessInfo.processInfo.systemUptime + 3
+    while !condition() {
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        throw UiError("Preview scheduler did not reach the expected state")
+      }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+  }
+
+  func testPreviewScheduling() async throws {
+    let fixture = FixtureCapture()
+    let ui = SwitcherUI(capture: fixture)
+    let entries = (1...3).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    let images = try await ui.testCapturedGrid(entries: entries)
+    guard images.count == 3, Set(fixture.requests) == Set([1, 2, 3]), fixture.maximumActive == 1
+    else {
+      throw UiError("Unselected tiles were not captured serially")
+    }
+    fixture.paused = true
+    ui.show(mode: .allWindows, entries: entries, selected: 0)
+    try await waitUntil { ui.inFlight != nil }
+    ui.show(mode: .allWindows, entries: entries, selected: 2)
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards.allSatisfy({ $0.preview.image != nil }) else {
+      throw UiError("Changing selection discarded other tiles' captures")
+    }
+    let previousImages = ui.cards.map(\.preview.image)
+    fixture.paused = true
+    fixture.failIDs = [2]
+    for card in ui.cards { card.lastAttempt = nil }
+    ui.requestPreviews()
+    try await waitUntil { ui.inFlight != nil }
+    guard
+      zip(ui.cards, previousImages).allSatisfy({
+        $0.preview.image === $1 && $0.previewMessage.isHidden
+      })
+    else {
+      throw UiError("Refreshing disturbed an existing preview")
+    }
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[1].preview.image === previousImages[1],
+      ui.cards[1].previewMessage.stringValue == "Previous capture\nFixture capture unavailable"
+    else {
+      throw UiError("A refresh failure discarded the previous image or hid its error")
+    }
+    fixture.paused = true
+    fixture.failIDs = []
+    for card in ui.cards { card.lastAttempt = nil }
+    ui.selectedIndex = 1
+    ui.requestPreviews()
+    try await waitUntil { ui.inFlight != nil }
+    guard ui.cards[1].preview.image === previousImages[1],
+      ui.cards[1].previewMessage.stringValue == "Previous capture\nFixture capture unavailable"
+    else {
+      throw UiError("Retrying a failed refresh toggled its existing preview message")
+    }
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards.allSatisfy({ $0.previewMessage.isHidden && $0.lastError == nil }) else {
+      throw UiError("Successful refresh retained an obsolete error")
+    }
+    ui.hide()
+    fixture.paused = true
+    ui.show(mode: .allWindows, entries: entries, selected: 1)
+    try await waitUntil { ui.inFlight != nil }
+    ui.hide()
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards.allSatisfy({ $0.preview.image == nil }), ui.pending.isEmpty, !ui.capturing else {
+      throw UiError("A retired capture repopulated the hidden grid")
+    }
+    fixture.failIDs = [2]
+    ui.show(mode: .allWindows, entries: entries, selected: 1)
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[0].preview.image != nil, ui.cards[2].preview.image != nil,
+      ui.cards[1].preview.image == nil, ui.cards[1].lastError != nil
+    else {
+      throw UiError("One failed capture blocked or misrepresented other tiles")
+    }
+    ui.hide()
+
+    let closed = Entry(
+      pid: getpid(), windowID: nil, title: "Closed app", appName: "Test",
+      minimized: false, closed: true, fullscreen: nil)
+    let unresolved = Entry(
+      pid: getpid() + 1, windowID: nil, title: "Unresolved app", appName: "Test",
+      minimized: false, closed: false, fullscreen: nil)
+    fixture.failIDs = [1]
+    let requestCount = fixture.requests.count
+    ui.show(mode: .allWindows, entries: [closed, unresolved, entries[0]], selected: 0)
+    try await waitUntil { !ui.capturing }
+    for card in ui.cards { card.layoutSubtreeIfNeeded() }
+    guard ui.cards[0].previewMessage.stringValue == "[Closed]",
+      ui.cards[1].previewMessage.stringValue == "[Application]",
+      ui.cards[2].previewMessage.stringValue == "Preview unavailable\nFixture capture unavailable",
+      ui.cards[2].previewMessage.toolTip?.contains("Fixture capture unavailable") == true,
+      ui.cards.allSatisfy({ $0.preview.frame.contains($0.previewMessage.frame) }),
+      Array(fixture.requests.dropFirst(requestCount)) == [1]
+    else {
+      throw UiError(
+        "Closed, unresolved and failed previews were not distinguished inside the preview")
+    }
+    ui.show(mode: .allWindows, entries: [closed, unresolved], selected: 0)
+    fixture.failIDs = []
+    ui.show(mode: .allWindows, entries: [entries[0], unresolved], selected: 0)
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[0].preview.image != nil, ui.cards[0].previewMessage.isHidden else {
+      throw UiError("Reopened window retained its closed marker")
+    }
+    let reset = try JSONDecoder().decode(
+      Message.self, from: Data(#"{"command":"resetpreviews"}"#.utf8))
+    let previousImage = ui.cards[0].preview.image
+    let previousGeneration = ui.generation
+    let previousSession = ui.sessionGeneration
+    let previousClears = fixture.clears
+    fixture.paused = true
+    try ui.receive(reset)
+    try await waitUntil { ui.inFlight != nil }
+    try ui.receive(reset)
+    guard ui.visible, ui.sessionGeneration == previousSession,
+      ui.generation != previousGeneration, fixture.clears == previousClears + 2,
+      ui.cards[0].preview.image === previousImage
+    else {
+      throw UiError("Workspace recovery failed to retire capture state or disturbed the overlay")
+    }
+    fixture.paused = false
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[0].preview.image === previousImage else {
+      throw UiError("A pre-recovery capture replaced a valid preview")
+    }
+    ui.requestPreviews()
+    try await waitUntil { !ui.capturing }
+    guard ui.cards[0].preview.image != nil, ui.cards[0].preview.image !== previousImage,
+      fixture.maximumActive == 1
+    else {
+      throw UiError("Workspace recovery did not refresh previews serially")
+    }
+    ui.hide()
+  }
+
+  func testHiddenPreparation() async throws {
+    let capture = FixtureCapture()
+    var output: [Data] = []
+    let ui = SwitcherUI(capture: capture, responseOutput: { output.append($0) })
+    defer { ui.hide() }
+    let entries = (1...2).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    try ui.receive(.prepare(mode: .allWindows, selected: 0, entries: entries, generation: 1))
+    try ui.receive(.prepare(mode: .allWindows, selected: 1, entries: entries, generation: 1))
+    await Task.yield()
+    guard !ui.visible, !ui.panel.isVisible, capture.requests.isEmpty, output.count == 1,
+      ui.selectedIndex == 1,
+      let layout = try JSONSerialization.jsonObject(with: output[0]) as? [String: Any],
+      layout["command"] as? String == "layout", layout["generation"] as? Int == 1
+    else {
+      throw UiError("Preparing the grid showed the overlay, captured, or lost layout feedback")
+    }
+    try ui.receive(.hide)
+    await Task.yield()
+    guard !ui.panel.isVisible, capture.requests.isEmpty else {
+      throw UiError("A quick release displayed or captured the hidden grid")
+    }
+    try ui.receive(.prepare(mode: .allWindows, selected: 1, entries: entries, generation: 2))
+    try ui.receive(.show(mode: .allWindows, selected: 1, entries: entries, generation: 2))
+    guard ui.visible, ui.panel.isVisible, ui.selectedIndex == 1 else {
+      throw UiError("Delayed presentation lost the prepared selection")
+    }
+    try await waitUntil { !capture.requests.isEmpty }
+  }
+}

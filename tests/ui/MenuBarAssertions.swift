@@ -1,0 +1,246 @@
+import AppKit
+import ServiceManagement
+
+extension SwitcherUI {
+  func testProjectPage() throws {
+    var opened: [URL] = []
+    var succeeds = true
+    let ui = SwitcherUI(
+      capture: FixtureCapture(),
+      openURL: { url in
+        opened.append(url)
+        return succeeds
+      })
+    guard let menu = ui.status.menu,
+      let item = menu.item(withTitle: "Project on GitHub..."), item.isEnabled
+    else { throw UiError("Project page is not available in the menu") }
+    menu.performActionForItem(at: menu.index(of: item))
+    guard opened.map(\.absoluteString) == ["https://github.com/alonbl/tiny-switcher"] else {
+      throw UiError("Project menu action did not open the repository URL")
+    }
+    succeeds = false
+    menu.performActionForItem(at: menu.index(of: item))
+    guard ui.notice.toolTip == "Cannot open the GitHub project page." else {
+      throw UiError("Project page failure was not reported")
+    }
+  }
+
+  func testStatusTooltipLifecycle() throws {
+    let ui = SwitcherUI(capture: FixtureCapture(), responseOutput: { _ in })
+    defer { ui.hide() }
+    guard let button = ui.status.button else {
+      throw UiError("Menu-bar button is missing")
+    }
+    let entry = Entry(
+      pid: getpid(), windowID: 1, title: "Fixture", appName: "Test",
+      minimized: false, closed: false, fullscreen: nil)
+    let message = "Fixture focus confirmation failed"
+    for generation: UInt64 in 1...2 {
+      for command in [
+        Message.prepare(mode: .allWindows, selected: 0, entries: [entry], generation: generation),
+        .show(mode: .allWindows, selected: 0, entries: [entry], generation: generation),
+      ] {
+        try ui.receive(command)
+        guard button.toolTip == nil, ui.notice.isHidden else {
+          throw UiError("Preparing or showing the switcher armed a menu-bar tooltip")
+        }
+      }
+      for command in [Message.notice(message), .error(message)] {
+        try ui.receive(command)
+        guard button.toolTip == nil, !ui.notice.isHidden,
+          ui.notice.title == message, ui.notice.toolTip == message
+        else {
+          throw UiError("Notice created a menu-bar tooltip or lost its menu message")
+        }
+      }
+      guard !ui.panel.isVisible else { throw UiError("Error left the overlay visible") }
+      try ui.receive(.hide)
+      guard button.toolTip == nil, ui.notice.isHidden,
+        button.accessibilityLabel() == "tiny-switcher"
+      else {
+        throw UiError("Dismissal armed a tooltip or lost the accessible menu-bar name")
+      }
+    }
+  }
+
+  func testCopyVersionInformation() async throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    guard pasteboard.setString("<p>Previous clipboard contents</p>", forType: .html) else {
+      throw UiError("Cannot prepare the version clipboard fixture")
+    }
+    let ui = SwitcherUI(capture: FixtureCapture(), pasteboard: pasteboard)
+    guard let menu = ui.status.menu,
+      let item = menu.item(withTitle: ui.versionDescription), item.isEnabled,
+      item.image != nil, menu.item(withTitle: "Copy Version Information") == nil,
+      ui.notice.isHidden
+    else { throw UiError("Version row is not the copy action with an inline icon") }
+    menu.performActionForItem(at: menu.index(of: item))
+    guard pasteboard.string(forType: .string) == menu.items.first?.title,
+      pasteboard.string(forType: .html) == nil,
+      ui.notice.toolTip == "Version information copied.", !ui.notice.isHidden
+    else { throw UiError("Menu action did not copy the displayed version as plain text") }
+    guard let firstDismissal = ui.noticeDismissalTask else {
+      throw UiError("Copy confirmation has no timeout")
+    }
+    menu.performActionForItem(at: menu.index(of: item))
+    await firstDismissal.value
+    guard !ui.notice.isHidden, let dismissal = ui.noticeDismissalTask else {
+      throw UiError("An earlier copy timeout cleared a newer confirmation")
+    }
+    await dismissal.value
+    guard ui.notice.isHidden, ui.notice.toolTip == nil,
+      ui.status.button?.toolTip == nil,
+      pasteboard.string(forType: .string) == ui.versionDescription
+    else { throw UiError("Copy confirmation did not expire or cleared the copied text") }
+    menu.performActionForItem(at: menu.index(of: item))
+    guard let retiredDismissal = ui.noticeDismissalTask else {
+      throw UiError("Repeated copy confirmation has no timeout")
+    }
+    ui.showNotice("Fixture permission notice")
+    await retiredDismissal.value
+    guard !ui.notice.isHidden, ui.notice.toolTip == "Fixture permission notice" else {
+      throw UiError("Copy timeout cleared a newer permission notice")
+    }
+    ui.hide()
+  }
+
+  func testPermissionMenu() throws {
+    guard inputPermission.isHidden else {
+      throw UiError("Input Monitoring is shown before the core reports it is required")
+    }
+    for required in [false, true, false, true] {
+      let data = Data(
+        "{\"command\":\"permissions\",\"input_monitoring_required\":\(required)}".utf8)
+      try receive(JSONDecoder().decode(Message.self, from: data))
+      hide()
+      guard inputPermission.isHidden == !required, !panel.isVisible else {
+        throw UiError("Permission update did not preserve conditional menu visibility")
+      }
+    }
+    do {
+      _ = try JSONDecoder().decode(
+        Message.self, from: Data(#"{"command":"permissions"}"#.utf8))
+      throw UiError("Missing permission state accepted")
+    } catch DecodingError.keyNotFound {
+    }
+  }
+
+  func testPreviewPermissionRequest() async throws {
+    let fixture = FixtureCapture()
+    fixture.allowed = false
+    var settings: [URL] = []
+    var openedBeforeRequestCompleted = false
+    let ui = SwitcherUI(
+      capture: fixture,
+      openURL: { url in
+        openedBeforeRequestCompleted =
+          openedBeforeRequestCompleted || !fixture.accessRequestCompleted
+        settings.append(url)
+        return true
+      })
+    ui.enablePreviews()
+    ui.enablePreviews()
+    await ui.previewPermissionTask?.value
+    guard fixture.accessRequests == 1, settings.count == 1,
+      settings[0].query == "Privacy_ScreenCapture", !openedBeforeRequestCompleted,
+      ui.notice.toolTip?.contains("then restart") == true
+    else { throw UiError("Preview settings opened before a single completed access request") }
+
+    fixture.accessRequestFails = true
+    ui.enablePreviews()
+    await ui.previewPermissionTask?.value
+    guard settings.count == 2, !openedBeforeRequestCompleted,
+      ui.notice.toolTip?.contains("Fixture Screen Recording denied") == true
+    else { throw UiError("Denied preview access was hidden or prevented opening settings") }
+
+    fixture.accessRequestFails = false
+    fixture.allowed = true
+    ui.enablePreviews()
+    await ui.previewPermissionTask?.value
+    guard settings.count == 3, fixture.requests.isEmpty,
+      ui.notice.toolTip == "Screen Recording access is available."
+    else { throw UiError("Preview permission setup captured content or misreported access") }
+  }
+
+  func testLoginItem() throws {
+    let fixture = FixtureLoginItem()
+    try fixture.disable()
+    let ui = SwitcherUI(capture: FixtureCapture(), loginItem: fixture)
+    guard fixture.registrations == 0, fixture.removals == 0,
+      ui.launchAtLogin.state == .off, ui.loginSettings.isHidden
+    else { throw UiError("Launch at login was changed without opting in") }
+    ui.toggleLaunchAtLogin()
+    guard fixture.registrations == 1, ui.launchAtLogin.state == .on,
+      ui.loginSettings.isHidden
+    else {
+      throw UiError("Opting in did not enable launch at login")
+    }
+    fixture.fail = true
+    ui.toggleLaunchAtLogin()
+    guard ui.launchAtLogin.state == .on,
+      ui.notice.toolTip?.contains("Fixture login-item error") == true
+    else { throw UiError("Failed unregistration was presented as success") }
+    fixture.fail = false
+    ui.toggleLaunchAtLogin()
+    guard fixture.removals == 1, ui.launchAtLogin.state == .off else {
+      throw UiError("Opting out did not disable launch at login")
+    }
+    fixture.registrationStatus = .requiresApproval
+    ui.toggleLaunchAtLogin()
+    guard ui.launchAtLogin.state == .mixed, fixture.settingsOpened == 1,
+      !ui.loginSettings.isHidden
+    else {
+      throw UiError("Pending approval was presented as enabled")
+    }
+    ui.toggleLaunchAtLogin()
+    guard ui.launchAtLogin.state == .off, fixture.removals == 2,
+      ui.loginSettings.isHidden
+    else {
+      throw UiError("Pending login registration could not be disabled")
+    }
+    fixture.fail = true
+    ui.toggleLaunchAtLogin()
+    guard ui.launchAtLogin.state == .off,
+      ui.notice.toolTip?.contains("Fixture login-item error") == true
+    else { throw UiError("Failed registration was presented as success") }
+    fixture.status = .requiresApproval
+    ui.menuWillOpen(NSMenu())
+    guard ui.launchAtLogin.state == .mixed, !ui.loginSettings.isHidden else {
+      throw UiError("Menu did not expose settings for external pending approval")
+    }
+    fixture.status = .enabled
+    ui.menuWillOpen(NSMenu())
+    guard ui.launchAtLogin.state == .on, ui.loginSettings.isHidden else {
+      throw UiError("Menu did not reflect an external login-item change")
+    }
+    fixture.status = .notFound
+    ui.menuWillOpen(NSMenu())
+    guard ui.launchAtLogin.isEnabled, ui.launchAtLogin.state == .off,
+      ui.loginSettings.isHidden
+    else {
+      throw UiError("Missing login-item registration prevented opting in")
+    }
+    fixture.fail = false
+    fixture.registrationStatus = .enabled
+    ui.toggleLaunchAtLogin()
+    guard ui.launchAtLogin.state == .on else {
+      throw UiError("First login-item registration failed")
+    }
+    fixture.status = .notFound
+    fixture.fail = true
+    try fixture.disable()
+    guard fixture.removals == 2 else {
+      throw UiError("Cleanup tried to unregister a nonexistent login item")
+    }
+    fixture.status = .enabled
+    fixture.fail = false
+    fixture.refuseRemoval = true
+    do {
+      try fixture.disable()
+      throw UiError("Unconfirmed login-item removal was accepted")
+    } catch let error as UiError
+      where error.description == "macOS has not disabled launch at login."
+    {}
+  }
+}
