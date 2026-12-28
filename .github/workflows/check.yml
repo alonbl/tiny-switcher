@@ -20,6 +20,8 @@ jobs:
           persist-credentials: false
       - name: Test release ordering
         run: ruby .github/scripts/check-release-test.rb
+      - name: Validate GitHub Actions workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
   check:
     name: macOS PR checks (${{ matrix.profile }})
