@@ -7,11 +7,12 @@ fn window_callbacks_coalesce_before_dispatch_and_recovery_discards_old_notificat
         id: u32::MAX,
     };
     let second = WindowKey { pid: 43, ..first };
+    let name = CFString::new("AXWindowMiniaturized");
     let notify = |key| unsafe {
         ax_notification(
             ptr::null_mut(),
             ptr::null_mut(),
-            ptr::null(),
+            name.as_concrete_TypeRef(),
             window_context(key),
         )
     };
@@ -19,11 +20,13 @@ fn window_callbacks_coalesce_before_dispatch_and_recovery_discards_old_notificat
         notify(first);
     }
     notify(second);
-    assert_eq!(next_changed(), Some(first));
-    assert_eq!(next_changed(), Some(second));
+    mark_changed(window_context(second), "AXTitleChanged");
+    mark_changed(window_context(second), "AXWindowDeminiaturized");
+    assert_eq!(next_changed(), Some((first, Change::State)));
+    assert_eq!(next_changed(), Some((second, Change::Document)));
     assert_eq!(next_changed(), None);
     notify(first);
-    assert_eq!(next_changed(), Some(first));
+    assert_eq!(next_changed(), Some((first, Change::State)));
     notify(second);
     super::super::Tracker::default().resume();
     assert_eq!(next_changed(), None);

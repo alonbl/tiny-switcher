@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::Ordering;
@@ -22,9 +22,15 @@ use super::{
 };
 use crate::{Event, STOP, emit, model::WindowKey};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Change {
+    State,
+    Document,
+}
+
 #[derive(Default)]
 struct ChangedWindows {
-    pending: HashSet<WindowKey>,
+    pending: HashMap<WindowKey, Change>,
     queue: VecDeque<WindowKey>,
 }
 
@@ -33,11 +39,10 @@ thread_local! {
     static CHANGED: RefCell<ChangedWindows> = RefCell::default();
 }
 
-pub(super) fn next_changed() -> Option<WindowKey> {
+pub(super) fn next_changed() -> Option<(WindowKey, Change)> {
     CHANGED.with_borrow_mut(|changes| {
         let key = changes.queue.pop_front()?;
-        changes.pending.remove(&key);
-        Some(key)
+        Some((key, changes.pending.remove(&key)?))
     })
 }
 
@@ -51,17 +56,24 @@ fn window_context(key: WindowKey) -> *mut c_void {
     ptr::without_provenance_mut(((key.pid as usize) << 32) | key.id as usize)
 }
 
-fn mark_changed(context: *mut c_void) {
+fn mark_changed(context: *mut c_void, name: &str) {
     let key = WindowKey {
         pid: (context.addr() >> 32) as i32,
         id: context.addr() as u32,
     };
-    queue_changed(key);
+    let change = match name {
+        "AXWindowMiniaturized" | "AXWindowDeminiaturized" => Change::State,
+        _ => Change::Document,
+    };
+    queue_changed(key, change);
 }
 
-pub(super) fn queue_changed(key: WindowKey) {
+pub(super) fn queue_changed(key: WindowKey, change: Change) {
     CHANGED.with_borrow_mut(|changes| {
-        if changes.pending.contains(&key) {
+        if let Some(pending) = changes.pending.get_mut(&key) {
+            if change == Change::Document {
+                *pending = change;
+            }
             return;
         }
         if changes.queue.len() >= 1024 {
@@ -69,7 +81,7 @@ pub(super) fn queue_changed(key: WindowKey) {
             STOP.store(true, Ordering::Relaxed);
             return;
         }
-        changes.pending.insert(key);
+        changes.pending.insert(key, change);
         changes.queue.push_back(key);
     });
 }
@@ -169,7 +181,7 @@ impl Observer {
                 Self::subscribe(self.raw, &window.element, name, window_context(window.key))
             })
         {
-            mark_changed(window_context(window.key));
+            queue_changed(window.key, Change::Document);
         }
     }
 
@@ -217,8 +229,9 @@ unsafe extern "C" fn ax_notification(
     notification: CFStringRef,
     context: *mut c_void,
 ) {
+    let name = unsafe { CFString::wrap_under_get_rule(notification) }.to_string();
     if !context.is_null() {
-        mark_changed(context);
+        mark_changed(context, &name);
         return;
     }
     let mut pid = 0;
@@ -229,7 +242,6 @@ unsafe extern "C" fn ax_notification(
         eprintln!("tiny-switcher: {error:#}");
         return;
     }
-    let name = unsafe { CFString::wrap_under_get_rule(notification) }.to_string();
     if name == "AXFocusedWindowChanged" {
         match frontmost() {
             Ok(Some(front)) if front == pid => {

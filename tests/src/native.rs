@@ -376,7 +376,7 @@ fn known_focus_coalesces_but_new_windows_require_enumeration() {
     assert!(!tracker.queue_focused(key.pid, Some(2)));
     assert!(tracker.queue_focused(key.pid, Some(1)));
     assert!(tracker.queue_focused(key.pid, Some(1)));
-    assert_eq!(observers::next_changed(), Some(key));
+    assert_eq!(observers::next_changed(), Some((key, Change::Document)));
     assert_eq!(observers::next_changed(), None);
 }
 
@@ -421,7 +421,9 @@ fn failed_title_update_retries_without_another_notification() {
     let key = old.key;
     app.adopt(vec![old]);
     tracker.apps.insert(key.pid, app);
-    tracker.metadata_retries.insert(key, now);
+    tracker
+        .metadata_retries
+        .insert(key, (now, Change::Document));
     let deadline = now + Duration::from_secs(10);
     tracker.refresh_changed_windows(now, deadline, |_, _| bail!("timeout"));
     tracker.refresh_changed_windows(now + Duration::from_secs(1), deadline, |_, _| {
@@ -440,10 +442,35 @@ fn unavailable_titles_preserve_the_last_readable_title() {
     let mut original = cached_window(1, "Document");
     let mut update = cached_window(1, "Title unavailable");
     update.title_available = false;
-    replace_window(&mut original, update);
+    replace_window(&mut original, update, Change::Document);
     assert_eq!(original.title, "Document");
-    replace_window(&mut original, cached_window(1, "Untitled window"));
+    replace_window(
+        &mut original,
+        cached_window(1, "Untitled window"),
+        Change::Document,
+    );
     assert_eq!(original.title, "Untitled window");
+}
+
+#[test]
+fn minimize_preserves_pending_document_but_same_title_notification_revalidates() {
+    let now = Instant::now();
+    let mut window = cached_window(1, "A");
+    window.update_document(Ok(Some("https://example.test/".into())), now);
+    let revision = window.document_revision;
+    let page = window.page_id;
+    let mut update = cached_window(1, "A");
+    update.minimized = true;
+    update.document_retry_at = Some(now);
+    assert!(!replace_window(&mut window, update.clone(), Change::State));
+    assert!(window.minimized);
+    assert_eq!(window.document_revision, revision);
+    assert_eq!(window.page_id, page);
+    assert!(!window.document_url_pending());
+    assert!(replace_window(&mut window, update, Change::Document));
+    assert_ne!(window.document_revision, revision);
+    assert!(window.document_url_pending());
+    assert_eq!(window.page_id, page);
 }
 
 fn cached_window(id: u32, title: &str) -> Window {

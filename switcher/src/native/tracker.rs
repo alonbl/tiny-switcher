@@ -2,7 +2,7 @@ use super::{
     AppInfo, DocumentTarget, Element, Window,
     applications::apps,
     inventory::{Inventory, inventory},
-    observers::{self, Observer, observer},
+    observers::{self, Change, Observer, observer},
     window, windows,
 };
 use crate::{discovery, model::WindowKey};
@@ -53,16 +53,24 @@ impl WindowCache {
     }
 }
 
-fn replace_window(existing: &mut Window, mut update: Window) {
+fn replace_window(existing: &mut Window, mut update: Window, change: Change) -> bool {
     if !update.title_available && existing.title_available {
         update.title.clone_from(&existing.title);
         update.title_available = true;
     }
     update.remote_id = update.remote_id.or(existing.remote_id);
-    if unsafe { CFEqual(existing.element.raw().cast(), update.element.raw().cast()) } != 0 {
+    let same_handle =
+        unsafe { CFEqual(existing.element.raw().cast(), update.element.raw().cast()) } != 0;
+    if same_handle {
         update.subscriptions = existing.subscriptions.take();
     }
-    if update.document_retry_at.is_some() && update.title == existing.title {
+    let invalidate = change == Change::Document || !same_handle || update.title != existing.title;
+    if !invalidate {
+        update.document_revision = existing.document_revision;
+        update.document_url = existing.document_url.take();
+        update.page_id = existing.page_id;
+        update.document_retry_at = existing.document_retry_at;
+    } else if update.document_retry_at.is_some() && update.title == existing.title {
         update.document_url.clone_from(&existing.document_url);
         update.page_id = existing.page_id;
         if existing.document_retry_at.is_some() {
@@ -70,12 +78,13 @@ fn replace_window(existing: &mut Window, mut update: Window) {
         }
     }
     *existing = update;
+    invalidate
 }
 
 fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) {
     for update in updates {
         if let Some(existing) = cached.by_key_mut(update.key) {
-            replace_window(existing, update);
+            replace_window(existing, update, Change::Document);
         } else {
             cached.positions.insert(update.key, cached.items.len());
             cached.items.push(update);
@@ -160,7 +169,7 @@ pub struct Tracker {
     recovering: bool,
     closed_windows: HashSet<WindowKey>,
     reconciliation: VecDeque<(WindowKey, Check)>,
-    metadata_retries: HashMap<WindowKey, Instant>,
+    metadata_retries: HashMap<WindowKey, (Instant, Change)>,
 }
 
 impl Tracker {
@@ -175,7 +184,7 @@ impl Tracker {
         {
             return false;
         }
-        observers::queue_changed(key);
+        observers::queue_changed(key, Change::Document);
         true
     }
 
@@ -341,10 +350,14 @@ impl Tracker {
     ) -> bool {
         let mut changed = false;
         while Instant::now() < deadline {
-            let Some(key) = observers::next_changed().or_else(|| self.due_metadata(now)) else {
+            let Some((key, mut change)) =
+                observers::next_changed().or_else(|| self.due_metadata(now))
+            else {
                 break;
             };
-            self.metadata_retries.remove(&key);
+            if let Some((_, Change::Document)) = self.metadata_retries.remove(&key) {
+                change = Change::Document;
+            }
             let Some(app) = self.apps.get_mut(&key.pid) else {
                 continue;
             };
@@ -353,32 +366,35 @@ impl Tracker {
                     return Ok(false);
                 };
                 ensure!(update.key == key, "Changed AX window identity");
-                replace_window(cached, update);
+                if replace_window(cached, update, change) {
+                    change = Change::Document;
+                }
                 Ok(true)
             });
             match outcome {
                 RefreshOutcome::Failed => {
                     self.metadata_retries
-                        .insert(key, now + Duration::from_secs(2));
+                        .insert(key, (now + Duration::from_secs(2), change));
                 }
                 RefreshOutcome::Missing => {}
                 RefreshOutcome::Closed | RefreshOutcome::Retired | RefreshOutcome::Live => {
                     if outcome == RefreshOutcome::Closed {
                         self.closed_windows.insert(key);
                     }
-                    changed |= app.info.browser.is_some();
+                    changed |= app.info.browser.is_some()
+                        && (change == Change::Document || outcome != RefreshOutcome::Live);
                 }
             }
         }
         changed
     }
 
-    fn due_metadata(&self, now: Instant) -> Option<WindowKey> {
+    fn due_metadata(&self, now: Instant) -> Option<(WindowKey, Change)> {
         self.metadata_retries
             .iter()
-            .filter(|(_, due)| **due <= now)
-            .min_by_key(|(_, due)| **due)
-            .map(|(key, _)| *key)
+            .filter(|(_, (due, _))| *due <= now)
+            .min_by_key(|(_, (due, _))| *due)
+            .map(|(key, (_, change))| (*key, *change))
     }
 
     pub fn is_reconciling(&self) -> bool {
