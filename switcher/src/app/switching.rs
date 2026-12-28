@@ -172,8 +172,8 @@ impl App {
                 self.activation_read = Some(native::ActivationRead::new(pid));
             }
             let missing_window = self.focused_window_missing(pid);
-            if missing_window && !self.tracker.enumerating(pid) {
-                self.tracker.queue_refresh(pid);
+            if missing_window {
+                self.tracker.ensure_window_enumeration(pid);
             }
             if needs_focus || missing_window || self.tracker.initializing(pid) {
                 self.tracker.prioritize_startup(pid);

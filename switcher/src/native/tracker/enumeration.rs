@@ -60,6 +60,14 @@ impl Tracker {
         self.queue_app(pid, EnumerationReason::Notification);
     }
 
+    pub fn ensure_window_enumeration(&mut self, pid: i32) {
+        if let Some(task) = self.apps.get_mut(&pid).and_then(|app| app.task.as_mut()) {
+            task.recover_inventory();
+        } else {
+            self.queue_app(pid, EnumerationReason::Recovery);
+        }
+    }
+
     pub fn initializing(&self, pid: i32) -> bool {
         self.apps.get(&pid).is_some_and(|app| app.initializing)
     }

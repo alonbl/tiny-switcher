@@ -80,6 +80,30 @@ fn membership_sync_retires_departed_apps_and_preserves_queued_survivors() {
 }
 
 #[test]
+fn missing_foreground_window_promotes_a_periodic_pass_without_restarting_it() {
+    let mut tracker = Tracker::default();
+    tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    tracker.queue_periodic(pid);
+    let app = tracker.apps.get_mut(&pid).unwrap();
+    app.windows_readable = true;
+    app.task.as_mut().unwrap().stage = AppStage::Focus;
+
+    tracker.ensure_window_enumeration(pid);
+    assert_eq!(tracker.applications.pop_front(), Some(pid));
+    tracker.step_app(pid, Instant::now());
+    assert!(tracker.is_reconciling());
+    let task = tracker.apps.get_mut(&pid).unwrap().task.as_mut().unwrap();
+    assert!(matches!(task.stage, AppStage::Enumerate));
+    task.cursor = WindowElements::Done(true);
+    tracker.ensure_window_enumeration(pid);
+    assert_eq!(tracker.applications.pop_front(), Some(pid));
+    tracker.step_app(pid, Instant::now());
+    assert!(!tracker.enumerating(pid));
+    assert!(!tracker.is_reconciling());
+}
+
+#[test]
 fn startup_priority_ends_on_the_first_completion_even_if_incomplete() {
     for complete in [true, false] {
         let mut tracker = Tracker::default();
