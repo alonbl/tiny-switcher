@@ -229,7 +229,11 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
             .unwrap()
     };
     let start = Instant::now();
-    ui.update(&session, start)?;
+    assert!(ui.select(&session).is_err());
+    assert!(ui.update_snapshot(&session).is_err());
+    assert!(ui.replace_session(&session).is_err());
+    ui.begin_session(&session, start)?;
+    assert!(ui.begin_session(&session, start).is_err());
     let prepared = next();
     assert_eq!(prepared["command"], "prepare");
     session.step(false);
@@ -247,13 +251,11 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     assert_eq!(next()["command"], "notice");
     assert_eq!(next()["command"], "select");
     assert!(messages.try_recv().is_err());
-    let preparing = ui.presentation;
     let old_generation = ui.generation();
     session.mode = Mode::AppWindows;
     ui.replace_session(&session)?;
     assert_eq!(next()["command"], "hide");
     assert!(ui.accepts(ui.generation()));
-    assert_eq!(ui.presentation, preparing);
     assert!(!ui.accepts(old_generation));
     let prepared = next();
     assert_eq!(prepared["command"], "prepare");
@@ -271,7 +273,7 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     ui.reveal(&session, start + Duration::from_secs(1), true)?;
     assert!(messages.try_recv().is_err());
     session.step(false);
-    ui.update(&session, start + Duration::from_millis(202))?;
+    ui.update_snapshot(&session)?;
     assert_eq!(next()["command"], "show");
     session.mode = Mode::AllWindows;
     ui.replace_session(&session)?;
@@ -282,7 +284,7 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
 
     for cancel_with_error in [false, true] {
         let start = start + Duration::from_secs(2);
-        ui.update(&session, start)?;
+        ui.begin_session(&session, start)?;
         assert_eq!(next()["command"], "prepare");
         if cancel_with_error {
             ui.error("Fixture cancellation")?;
@@ -296,7 +298,7 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
         ui.reveal(&session, start + Duration::from_secs(1), true)?;
         assert!(messages.try_recv().is_err());
     }
-    ui.update(&session, start + Duration::from_secs(4))?;
+    ui.begin_session(&session, start + Duration::from_secs(4))?;
     assert_eq!(next()["command"], "prepare");
     session.navigate(crate::model::Direction::Down)?;
     assert!(session.defer_commit());

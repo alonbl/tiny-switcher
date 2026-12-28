@@ -57,7 +57,7 @@ impl App {
             if replacing {
                 self.ui.replace_session(session)?;
             } else {
-                self.ui.show(session)?;
+                self.ui.begin_session(session, Instant::now())?;
             }
         } else {
             self.ui.error(match mode {
@@ -298,7 +298,7 @@ impl App {
             && session.refresh(entries)
         {
             self.browser_icons.changed();
-            self.ui.show(session)?;
+            self.ui.update_snapshot(session)?;
         }
         self.overlay_refresh = Instant::now() + super::OVERLAY_REFRESH;
         Ok(())

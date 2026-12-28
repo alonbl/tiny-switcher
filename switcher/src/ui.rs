@@ -316,9 +316,9 @@ impl Response {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Presentation {
-    Idle,
-    Preparing(Instant),
-    Visible,
+    Idle(SessionGeneration),
+    Preparing(SessionGeneration, Instant),
+    Visible(SessionGeneration),
 }
 
 pub struct Ui {
@@ -329,7 +329,6 @@ pub struct Ui {
     reader: Option<JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
     shutdown_timeout: Duration,
-    generation: SessionGeneration,
     presentation: Presentation,
     favicons: Arc<FaviconQueue>,
 }
@@ -375,8 +374,7 @@ impl Ui {
             reader: None,
             cancelled: Arc::new(AtomicBool::new(false)),
             shutdown_timeout,
-            generation: SessionGeneration(0),
-            presentation: Presentation::Idle,
+            presentation: Presentation::Idle(SessionGeneration(0)),
             favicons: Arc::new(FaviconQueue::default()),
         };
         let mut stdin = ui.child.stdin.take().context("UI stdin pipe missing")?;
@@ -497,52 +495,55 @@ impl Ui {
         Ok(())
     }
 
-    pub fn show(&mut self, session: &Session) -> Result<()> {
-        self.update(session, Instant::now())
+    pub fn begin_session(&mut self, session: &Session, now: Instant) -> Result<()> {
+        let Presentation::Idle(last) = self.presentation else {
+            anyhow::bail!("UI session already active");
+        };
+        let generation = last.next().context("UI generation exhausted")?;
+        self.favicons.replace(None)?;
+        self.presentation = Presentation::Preparing(generation, now + SHOW_DELAY);
+        crate::input::set_overlay_open(true);
+        self.update_snapshot(session)
     }
 
     pub fn select(&mut self, session: &Session) -> Result<()> {
-        if session.entries.is_empty() {
-            return Ok(());
-        }
+        ensure!(self.accepts(self.generation()), "No active UI session");
+        ensure!(
+            session.selected < session.entries.len(),
+            "Invalid selection"
+        );
         self.send(Message::Select {
-            generation: self.generation,
+            generation: self.generation(),
             selected: session.selected,
         })
     }
 
-    fn update(&mut self, session: &Session, now: Instant) -> Result<()> {
-        if self.presentation == Presentation::Idle {
-            self.favicons.replace(None)?;
-            self.generation = self.generation.next().context("UI generation exhausted")?;
-            self.presentation = Presentation::Preparing(now + SHOW_DELAY);
-            crate::input::set_overlay_open(true);
-        }
-        self.send(if matches!(self.presentation, Presentation::Preparing(_)) {
-            Message::Prepare {
-                generation: self.generation,
+    pub fn update_snapshot(&mut self, session: &Session) -> Result<()> {
+        self.send(match self.presentation {
+            Presentation::Idle(_) => anyhow::bail!("No active UI session"),
+            Presentation::Preparing(generation, _) => Message::Prepare {
+                generation,
                 mode: session.mode,
                 selected: session.selected,
                 entries: &session.entries,
-            }
-        } else {
-            Message::Show {
-                generation: self.generation,
+            },
+            Presentation::Visible(generation) => Message::Show {
+                generation,
                 mode: session.mode,
                 selected: session.selected,
                 entries: &session.entries,
-            }
+            },
         })
     }
 
     pub fn reveal(&mut self, session: &Session, now: Instant, command_down: bool) -> Result<()> {
         if command_down
             && !session.is_committing()
-            && let Presentation::Preparing(due) = self.presentation
+            && let Presentation::Preparing(generation, due) = self.presentation
             && now > due
         {
-            self.presentation = Presentation::Visible;
-            self.update(session, now)?;
+            self.presentation = Presentation::Visible(generation);
+            self.update_snapshot(session)?;
         }
         Ok(())
     }
@@ -552,22 +553,26 @@ impl Ui {
     }
 
     fn retire(&mut self, message: Message<'_>) -> Result<()> {
-        self.presentation = Presentation::Idle;
+        self.presentation = Presentation::Idle(self.generation());
         crate::input::set_overlay_open(false);
         self.favicons.replace(None)?;
         self.send(message)
     }
 
     pub fn replace_session(&mut self, session: &Session) -> Result<()> {
-        ensure!(
-            self.presentation != Presentation::Idle,
-            "No session to replace"
-        );
+        let next = self
+            .generation()
+            .next()
+            .context("UI generation exhausted")?;
+        self.presentation = match self.presentation {
+            Presentation::Idle(_) => anyhow::bail!("No session to replace"),
+            Presentation::Preparing(_, due) => Presentation::Preparing(next, due),
+            Presentation::Visible(_) => Presentation::Visible(next),
+        };
         self.favicons.replace(None)?;
-        self.generation = self.generation.next().context("UI generation exhausted")?;
         // Retire the UI snapshot without ending the held switching gesture.
         self.send(Message::Hide)?;
-        self.show(session)
+        self.update_snapshot(session)
     }
 
     pub fn reset_previews(&mut self) -> Result<()> {
@@ -588,11 +593,13 @@ impl Ui {
     }
 
     pub fn accepts(&self, generation: SessionGeneration) -> bool {
-        self.presentation != Presentation::Idle && self.generation == generation
+        !matches!(self.presentation, Presentation::Idle(_)) && self.generation() == generation
     }
 
     pub fn generation(&self) -> SessionGeneration {
-        self.generation
+        match self.presentation {
+            Presentation::Idle(g) | Presentation::Preparing(g, _) | Presentation::Visible(g) => g,
+        }
     }
 
     pub fn favicons(
