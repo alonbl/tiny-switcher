@@ -35,6 +35,7 @@ pub struct Tracker {
     pub apps: HashMap<i32, TrackedApp>,
     inventory: Inventory,
     recovering: bool,
+    sweep_active: bool,
     closed_windows: HashSet<WindowKey>,
     reconciliation: VecDeque<(WindowKey, Check)>,
     metadata_retries: HashMap<WindowKey, (Instant, Change)>,
@@ -74,6 +75,7 @@ impl Tracker {
     }
 
     fn synchronize_apps(&mut self, infos: Vec<AppInfo>) -> Vec<i32> {
+        self.sweep_active = true;
         let running: HashSet<_> = infos.iter().map(|info| info.pid).collect();
         let removed: HashSet<_> = self
             .apps
@@ -114,7 +116,11 @@ impl Tracker {
                     .get(&key.pid)
                     .is_some_and(|app| app.windows.by_key(*key).is_none())
         });
-        if self.reconciliation.is_empty() {
+        if self
+            .reconciliation
+            .iter()
+            .all(|(_, check)| *check == Check::SubscribeNew)
+        {
             self.reconciliation = self
                 .apps
                 .values()
@@ -185,6 +191,7 @@ impl Tracker {
         self.revision += u64::from(!self.closed_windows.is_empty());
         self.closed_windows.clear();
         self.reconciliation.clear();
+        self.sweep_active = false;
         self.recovering = true;
     }
 

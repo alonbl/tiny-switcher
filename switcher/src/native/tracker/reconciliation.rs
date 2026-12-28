@@ -48,7 +48,6 @@ pub struct ReconciliationResult {
 
 impl Tracker {
     pub fn reconcile(&mut self) -> ReconciliationResult {
-        let was_reconciling = self.is_reconciling();
         let deadline = Instant::now() + Duration::from_millis(10);
         let mut changed = false;
         while Instant::now() < deadline {
@@ -104,7 +103,7 @@ impl Tracker {
         }
         ReconciliationResult {
             browser_metadata_changed: changed,
-            sweep_completed: was_reconciling && idle,
+            sweep_completed: idle && std::mem::take(&mut self.sweep_active),
         }
     }
 
@@ -306,7 +305,9 @@ impl Tracker {
     }
 
     pub fn is_reconciling(&self) -> bool {
-        !self.reconciliation.is_empty()
+        self.reconciliation
+            .iter()
+            .any(|(_, check)| *check != Check::SubscribeNew)
             || self.applications.iter().any(|pid| {
                 self.apps[pid]
                     .task

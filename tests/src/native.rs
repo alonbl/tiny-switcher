@@ -609,12 +609,24 @@ fn inventory_recovery_enumerates_even_a_previously_readable_application() {
 #[test]
 fn reconciliation_reports_sweep_completion_once_without_browser_changes() {
     let mut tracker = Tracker::default();
+    tracker.synchronize_apps(Vec::new());
     tracker
         .reconciliation
         .push_back((WindowKey { pid: 1, id: 2 }, Check::Live));
     let result = tracker.reconcile();
     assert!(result.sweep_completed);
     assert!(!result.browser_metadata_changed);
+    assert!(!tracker.reconcile().sweep_completed);
+}
+
+#[test]
+fn targeted_checks_do_not_report_a_periodic_sweep() {
+    let mut tracker = Tracker::default();
+    let key = WindowKey { pid: 1, id: 2 };
+    tracker.reconciliation.push_back((key, Check::SubscribeNew));
+    assert!(!tracker.is_reconciling());
+    assert!(!tracker.reconcile().sweep_completed);
+    tracker.reconciliation.push_back((key, Check::Live));
     assert!(!tracker.reconcile().sweep_completed);
 }
 
