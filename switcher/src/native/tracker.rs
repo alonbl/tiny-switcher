@@ -13,7 +13,7 @@ use super::{
 use crate::model::WindowKey;
 use adoption::Adoption;
 use anyhow::{Context, Result};
-use enumeration::{AppTask, EnumerationReason};
+use enumeration::AppTask;
 use reconciliation::{Check, Source};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
@@ -92,7 +92,7 @@ impl Tracker {
                 .entry(info.pid)
                 .or_insert_with(|| TrackedApp::new(info.clone()));
             tracked.info = info;
-            self.queue_app(pid, EnumerationReason::Periodic);
+            self.queue_periodic(pid);
         }
         self.closed_windows.retain(|key| {
             self.inventory.live.contains(key)
@@ -258,7 +258,3 @@ fn confirmed_windowless(
             .flatten()
             .all(|id| closed.contains(&WindowKey { pid, id: *id }))
 }
-
-#[cfg(test)]
-#[path = "../../../tests/src/native.rs"]
-mod tests;

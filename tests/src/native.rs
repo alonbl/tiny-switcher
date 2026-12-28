@@ -1,10 +1,10 @@
-use super::*;
-use super::{
+use super::super::*;
+use super::super::{
     document_tracking::next_document,
-    enumeration::AppStage,
     reconciliation::{ReadLane, Work},
     window_cache::{RefreshOutcome, replace_window, retain_live_window},
 };
+use super::{AppStage, EnumerationReason};
 use crate::model::{Entry, History, Mode, Session};
 use crate::native::{
     Browser, OwnedCf, PageNode, Permission, Permissions, find_page_url, focused_window_id,
@@ -124,6 +124,35 @@ fn only_a_complete_empty_list_confirms_closure() {
         tracker.step_app(pid, Instant::now());
         assert_eq!(tracker.app_windows_closed(pid), expected);
     }
+}
+
+#[test]
+fn fresh_metadata_retires_an_older_enumeration_read_of_the_same_handle() {
+    let mut tracker = Tracker::default();
+    let mut app = tracked_app();
+    let mut update = cached_window(10, "Older");
+    let key = update.key;
+    app.adopt(vec![update.clone()]);
+    app.task = Some(AppTask {
+        reading: Some(WindowRead::Fullscreen(update.clone())),
+        ..Default::default()
+    });
+    tracker.apps.insert(key.pid, app);
+    update.title = "Newer".into();
+    tracker.refresh_changed_window(key, Change::Document, Instant::now(), Ok(Some(update)));
+    let task = tracker
+        .apps
+        .get_mut(&key.pid)
+        .unwrap()
+        .task
+        .as_mut()
+        .unwrap();
+    assert!(task.reading.is_none());
+    let duplicate = WindowRead::Title(cached_window(10, "Duplicate").element, key.id);
+    task.accept_read(key.pid, Ok(std::ops::ControlFlow::Continue(duplicate)))
+        .unwrap();
+    assert!(task.reading.is_none());
+    assert_eq!(tracker.window(key).unwrap().title, "Newer");
 }
 
 #[test]

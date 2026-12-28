@@ -269,12 +269,8 @@ impl Tracker {
                     observers::queue_changed(key, change);
                     return false;
                 }
-                if let Some(task) = &mut app.task
-                    && let Some(read) = &task.reading
-                    && read.is_reading(&cached.element)
-                {
-                    task.reading = None;
-                    task.seen.insert(key);
+                if let Some(task) = &mut app.task {
+                    task.retire_partial_read(cached);
                 }
                 let delta = replace_window(cached, update, change);
                 self.revision += u64::from(delta.visible);
@@ -315,7 +311,7 @@ impl Tracker {
                 self.apps[pid]
                     .task
                     .as_ref()
-                    .is_some_and(|task| task.part_of_sweep)
+                    .is_some_and(|task| task.part_of_sweep())
             })
     }
 

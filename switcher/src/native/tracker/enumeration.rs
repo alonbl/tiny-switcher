@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-pub(super) enum AppStage {
+enum AppStage {
     #[default]
     Start,
     Observer,
@@ -17,19 +17,19 @@ pub(super) enum AppStage {
 
 #[derive(Default)]
 pub(super) struct AppTask {
-    pub(super) stage: AppStage,
-    pub(super) part_of_sweep: bool,
-    pub(super) reason: EnumerationReason,
-    pub(super) repeat: Option<EnumerationReason>,
-    pub(super) retrying: bool,
-    pub(super) cursor: WindowElements,
-    pub(super) reading: Option<WindowRead>,
-    pub(super) seen: HashSet<WindowKey>,
-    pub(super) failed: bool,
+    stage: AppStage,
+    part_of_sweep: bool,
+    reason: EnumerationReason,
+    repeat: Option<EnumerationReason>,
+    retrying: bool,
+    cursor: WindowElements,
+    reading: Option<WindowRead>,
+    seen: HashSet<WindowKey>,
+    failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum EnumerationReason {
+enum EnumerationReason {
     #[default]
     Periodic,
     Notification,
@@ -78,7 +78,11 @@ impl Tracker {
         }
     }
 
-    pub(super) fn queue_app(&mut self, pid: i32, reason: EnumerationReason) {
+    pub(super) fn queue_periodic(&mut self, pid: i32) {
+        self.queue_app(pid, EnumerationReason::Periodic);
+    }
+
+    fn queue_app(&mut self, pid: i32, reason: EnumerationReason) {
         let Some(app) = self.apps.get_mut(&pid) else {
             return;
         };
@@ -160,7 +164,7 @@ impl Tracker {
         false
     }
 
-    pub(super) fn requeue_app(&mut self, pid: i32) {
+    fn requeue_app(&mut self, pid: i32) {
         self.applications.push_back(pid);
         // Give the initial foreground pass every other application turn.
         if let Some(priority) = self.startup_priority
@@ -183,7 +187,22 @@ impl Tracker {
 }
 
 impl AppTask {
-    pub(super) fn accept_read(
+    pub(super) fn part_of_sweep(&self) -> bool {
+        self.part_of_sweep
+    }
+
+    pub(super) fn retire_partial_read(&mut self, window: &Window) {
+        if self
+            .reading
+            .as_ref()
+            .is_some_and(|read| read.is_reading(&window.element))
+        {
+            self.reading = None;
+            self.seen.insert(window.key);
+        }
+    }
+
+    fn accept_read(
         &mut self,
         pid: i32,
         result: Result<std::ops::ControlFlow<Window, WindowRead>>,
@@ -211,13 +230,13 @@ impl AppTask {
         }
     }
 
-    pub(super) fn recover_inventory(&mut self) {
+    fn recover_inventory(&mut self) {
         if self.reason == EnumerationReason::Periodic {
             self.reason = EnumerationReason::Recovery;
         }
     }
 
-    pub(super) fn step(
+    fn step(
         &mut self,
         tracked: &mut TrackedApp,
         now: Instant,
@@ -303,3 +322,7 @@ impl AppTask {
         Ok(Continue(None))
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/src/native.rs"]
+mod tests;
