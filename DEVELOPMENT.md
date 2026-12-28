@@ -254,7 +254,8 @@ are restored before this sequence.
 
 WindowServer IDs, owning PIDs and retained AX elements identify windows.
 New switching sessions open from cached candidates without a full liveness
-sweep. Reconciliation retains a window cursor and yields after a 10 ms work
+sweep. Reconciliation indexes retained windows by PID and WindowServer ID
+so each cursor step checks only its target. It yields after a 10 ms work
 budget between windows; an individual window's AX reads can exceed that budget,
 but each read has a 200 ms timeout. Input is processed between batches.
 Periodic and post-close overlay sweeps are scheduled after completion, not from

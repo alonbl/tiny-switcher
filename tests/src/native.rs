@@ -213,6 +213,49 @@ fn failed_application_keeps_unknown_placeholder_and_retries_even_if_observer_fai
     assert_eq!(tracked.windows.len(), 1);
 }
 
+fn cache(windows: Vec<Window>) -> WindowCache {
+    let mut cached = WindowCache::default();
+    merge_windows(&mut cached, windows);
+    cached
+}
+
+fn retain_live_windows(
+    cached: &mut WindowCache,
+    recovering: bool,
+    mut check: impl FnMut(&mut Window) -> Result<bool>,
+) -> Vec<WindowKey> {
+    let keys: Vec<_> = cached.iter().map(|w| w.key).collect();
+    keys.into_iter()
+        .filter_map(|key| retain_live_window(cached, key, recovering, &mut check))
+        .collect()
+}
+
+#[test]
+fn keyed_cursor_survives_removals_rediscovery_and_missing_targets() {
+    let mut windows = cache(vec![
+        cached_window(1, "A"),
+        cached_window(2, "B"),
+        cached_window(3, "C"),
+    ]);
+    let first = windows[0].key;
+    let last = windows[2].key;
+    assert_eq!(
+        retain_live_window(&mut windows, first, false, |_| Ok(false)),
+        Some(first)
+    );
+    assert!(retain_live_window(&mut windows, first, false, |_| unreachable!()).is_none());
+    merge_windows(
+        &mut windows,
+        vec![cached_window(3, "Moved"), cached_window(1, "New")],
+    );
+    assert_eq!(windows.len(), 3);
+    assert_eq!(windows.by_key(first).unwrap().title, "New");
+    assert_eq!(windows.by_key(last).unwrap().title, "Moved");
+    assert!(retain_live_window(&mut windows, last, true, |_| Ok(false)).is_none());
+    assert!(windows.by_key(last).is_none());
+    assert_eq!(windows.by_key(first).unwrap().title, "New");
+}
+
 fn cached_window(id: u32, title: &str) -> Window {
     let pid = std::process::id() as i32;
     Window {
@@ -245,7 +288,7 @@ fn window_retry_follows_the_handle_until_closure_or_sleep_recovery() {
     first.subscriptions = Some(subscriptions);
     app.adopt(vec![first]);
     app.adopt(vec![cached_window(10, "After")]);
-    let pending = app.windows[0].subscriptions.as_mut().unwrap();
+    let pending = app.windows.items[0].subscriptions.as_mut().unwrap();
     pending.retry(pid, now + Duration::from_millis(1999), |_| {
         panic!("early retry")
     });
@@ -263,7 +306,7 @@ fn window_retry_follows_the_handle_until_closure_or_sleep_recovery() {
     tracker.resume();
     let app = tracker.apps.get_mut(&pid).unwrap();
     assert!(app.windows[0].subscriptions.is_none());
-    app.windows[0].subscriptions = Some(observers::Subscriptions::window(now));
+    app.windows.items[0].subscriptions = Some(observers::Subscriptions::window(now));
     retain_live_windows(&mut app.windows, true, |_| Ok(false));
     app.adopt(vec![cached_window(10, "Rediscovered")]);
     assert!(app.windows[0].subscriptions.is_none());
@@ -271,7 +314,7 @@ fn window_retry_follows_the_handle_until_closure_or_sleep_recovery() {
 
 #[test]
 fn closed_marker_requires_confirmed_absence_not_discovery_or_access_failure() {
-    let mut windows = vec![cached_window(10, "Closed")];
+    let mut windows = cache(vec![cached_window(10, "Closed")]);
     let key = windows[0].key;
     let candidates = HashSet::from([10, 11]);
     let closed: HashSet<_> = retain_live_windows(&mut windows, false, |_| Ok(false))
@@ -298,7 +341,7 @@ fn closed_marker_requires_confirmed_absence_not_discovery_or_access_failure() {
 
     let mut minimized = cached_window(12, "Minimized");
     minimized.minimized = true;
-    let mut windows = vec![minimized];
+    let mut windows = cache(vec![minimized]);
     assert!(retain_live_windows(&mut windows, false, |_| Ok(true)).is_empty());
     assert!(!confirmed_windowless(
         &windows, true, key.pid, None, &closed
@@ -308,19 +351,21 @@ fn closed_marker_requires_confirmed_absence_not_discovery_or_access_failure() {
 #[test]
 fn changed_safari_page_precedes_revalidation_of_other_cached_pages() {
     let now = Instant::now();
-    let mut windows: Vec<_> = (1..=19)
-        .map(|id| {
-            let mut window = cached_window(id, "Cached page");
-            window.document_url = Some("https://example.test/cached".into());
-            window.document_retry_at = Some(now);
-            window
-        })
-        .collect();
+    let mut windows = cache(
+        (1..=19)
+            .map(|id| {
+                let mut window = cached_window(id, "Cached page");
+                window.document_url = Some("https://example.test/cached".into());
+                window.document_retry_at = Some(now);
+                window
+            })
+            .collect(),
+    );
     let mut changed = cached_window(19, "New tab");
     changed.document_retry_at = Some(now + Duration::from_millis(1));
     merge_windows(&mut windows, vec![changed]);
     retry_document(
-        windows.iter_mut(),
+        windows.items.iter_mut(),
         now + Duration::from_millis(1),
         |window| {
             assert_eq!(window.key.id, 19);
@@ -336,7 +381,7 @@ fn changed_safari_page_precedes_revalidation_of_other_cached_pages() {
     restored.document_retry_at = Some(now + Duration::from_millis(2));
     merge_windows(&mut windows, vec![restored]);
     retry_document(
-        windows.iter_mut(),
+        windows.items.iter_mut(),
         now + Duration::from_millis(2),
         |window| {
             assert_eq!(window.key.id, 19);
@@ -420,11 +465,14 @@ fn background_browser_url_reads_retain_known_pages_but_not_changed_tabs() {
     assert!(!windows[0].document_url_pending());
 
     let mut changed = cached_window(10, "Different tab");
+    let mut windows = cache(windows);
     changed.document_retry_at = Some(now + Duration::from_secs(5));
     merge_windows(&mut windows, vec![changed]);
-    retry_document(windows.iter_mut(), now + Duration::from_secs(5), |_| {
-        Ok(None)
-    });
+    retry_document(
+        windows.items.iter_mut(),
+        now + Duration::from_secs(5),
+        |_| Ok(None),
+    );
     assert!(windows[0].document_url.is_none());
     assert!(windows[0].document_url_pending());
 }
@@ -432,8 +480,8 @@ fn background_browser_url_reads_retain_known_pages_but_not_changed_tabs() {
 #[test]
 fn window_refresh_preserves_cached_urls_until_lazy_refresh_and_clears_changed_titles() {
     let now = Instant::now();
-    let mut cached = vec![cached_window(10, "Same page")];
-    cached[0].update_document(Ok(Some("https://example.test/old".into())), now);
+    let mut cached = cache(vec![cached_window(10, "Same page")]);
+    cached.items[0].update_document(Ok(Some("https://example.test/old".into())), now);
     let mut update = cached_window(10, "Same page");
     update.document_retry_at = Some(now);
     merge_windows(&mut cached, vec![update]);
@@ -443,7 +491,7 @@ fn window_refresh_preserves_cached_urls_until_lazy_refresh_and_clears_changed_ti
     );
     assert_eq!(cached[0].document_retry_at, Some(now));
 
-    retry_document(cached.iter_mut(), now, |_| {
+    retry_document(cached.items.iter_mut(), now, |_| {
         Err(anyhow::anyhow!("Fixture timeout"))
     });
     let deadline = cached[0].document_retry_at;
@@ -452,12 +500,12 @@ fn window_refresh_preserves_cached_urls_until_lazy_refresh_and_clears_changed_ti
     merge_windows(&mut cached, vec![update]);
     assert_eq!(cached[0].document_retry_at, deadline);
 
-    cached[0].update_document(Ok(Some("https://example.test/old".into())), now);
+    cached.items[0].update_document(Ok(Some("https://example.test/old".into())), now);
     let mut update = cached_window(10, "New page");
     update.document_retry_at = Some(now);
     merge_windows(&mut cached, vec![update]);
     assert!(cached[0].document_url.is_none());
-    retry_document(cached.iter_mut(), now, |_| {
+    retry_document(cached.items.iter_mut(), now, |_| {
         Ok(Some("https://example.test/new".into()))
     });
     assert_eq!(
@@ -515,7 +563,7 @@ fn safari_page_search_rejects_ambiguous_and_unbounded_trees() {
 
 #[test]
 fn partial_space_refresh_preserves_other_windows_and_updates_existing_ones() {
-    let mut cached = vec![cached_window(10, "A"), cached_window(11, "B")];
+    let mut cached = cache(vec![cached_window(10, "A"), cached_window(11, "B")]);
     merge_windows(&mut cached, vec![cached_window(11, "Renamed")]);
     assert_eq!(cached.len(), 2);
     assert_eq!(cached[0].title, "A");
@@ -535,11 +583,11 @@ fn partial_space_refresh_preserves_other_windows_and_updates_existing_ones() {
 }
 #[test]
 fn absent_surface_does_not_remove_a_live_minimized_window_or_its_metadata() {
-    let mut cached = vec![
+    let mut cached = cache(vec![
         cached_window(10, "A"),
         cached_window(11, "B"),
         cached_window(12, "C"),
-    ];
+    ]);
     retain_live_windows(&mut cached, false, |window| {
         window.minimized = window.key.id == 11;
         Ok(window.key.id != 12)
@@ -557,7 +605,7 @@ fn absent_surface_does_not_remove_a_live_minimized_window_or_its_metadata() {
 
 #[test]
 fn closed_ax_window_is_removed_even_when_windowserver_retains_its_surface() {
-    let mut cached = vec![cached_window(10, "Closed"), cached_window(11, "Open")];
+    let mut cached = cache(vec![cached_window(10, "Closed"), cached_window(11, "Open")]);
     retain_live_windows(&mut cached, false, |window| Ok(window.key.id != 10));
     assert_eq!(cached.len(), 1);
     assert_eq!(cached[0].key.id, 11);
@@ -565,7 +613,7 @@ fn closed_ax_window_is_removed_even_when_windowserver_retains_its_surface() {
 
 #[test]
 fn unresponsive_window_is_not_mistaken_for_a_closed_window() {
-    let mut cached = vec![cached_window(10, "Busy")];
+    let mut cached = cache(vec![cached_window(10, "Busy")]);
     retain_live_windows(&mut cached, false, |_| {
         bail!("Accessibility request timed out")
     });
@@ -576,10 +624,10 @@ fn unresponsive_window_is_not_mistaken_for_a_closed_window() {
 #[test]
 fn workspace_recovery_retires_stale_handles_without_excluding_their_surfaces() {
     let mut tracker = Tracker::default();
-    let mut cached = vec![
+    let mut cached = cache(vec![
         cached_window(10, "Other Space"),
         cached_window(11, "Current"),
-    ];
+    ]);
     let previous = cached[0].key;
     tracker.closed_windows.insert(previous);
     tracker.resume();

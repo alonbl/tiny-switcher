@@ -214,10 +214,11 @@ fn windows(app: &Element, info: &AppInfo) -> Result<Vec<Window>> {
             elements.push(Element::new(value)?);
         }
     }
-    let mut result: Vec<Window> = Vec::new();
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
     for element in elements {
         match window(element, info) {
-            Ok(window) if !result.iter().any(|w| w.key == window.key) => result.push(window),
+            Ok(window) if seen.insert(window.key) => result.push(window),
             Ok(_) => {}
             Err(error) => eprintln!("tiny-switcher: window in {}: {error:#}", info.name),
         }
@@ -302,9 +303,51 @@ pub fn scan_windows(
     Ok((cursor, found))
 }
 
-fn merge_windows(cached: &mut Vec<Window>, updates: Vec<Window>) {
+#[derive(Default)]
+pub struct WindowCache {
+    items: Vec<Window>,
+    positions: HashMap<WindowKey, usize>,
+}
+
+impl std::ops::Deref for WindowCache {
+    type Target = [Window];
+
+    fn deref(&self) -> &[Window] {
+        &self.items
+    }
+}
+
+impl<'a> IntoIterator for &'a WindowCache {
+    type Item = &'a Window;
+    type IntoIter = std::slice::Iter<'a, Window>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+impl WindowCache {
+    pub fn by_key(&self, key: WindowKey) -> Option<&Window> {
+        self.items.get(*self.positions.get(&key)?)
+    }
+
+    fn by_key_mut(&mut self, key: WindowKey) -> Option<&mut Window> {
+        self.items.get_mut(*self.positions.get(&key)?)
+    }
+
+    fn remove(&mut self, key: WindowKey) {
+        if let Some(index) = self.positions.remove(&key) {
+            self.items.swap_remove(index);
+            if let Some(moved) = self.items.get(index) {
+                self.positions.insert(moved.key, index);
+            }
+        }
+    }
+}
+
+fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) {
     for mut update in updates {
-        if let Some(existing) = cached.iter_mut().find(|window| window.key == update.key) {
+        if let Some(existing) = cached.by_key_mut(update.key) {
             if unsafe { CFEqual(existing.element.raw().cast(), update.element.raw().cast()) } != 0 {
                 update.subscriptions = existing.subscriptions.take();
             }
@@ -316,40 +359,34 @@ fn merge_windows(cached: &mut Vec<Window>, updates: Vec<Window>) {
             }
             *existing = update;
         } else {
-            cached.push(update);
+            cached.positions.insert(update.key, cached.items.len());
+            cached.items.push(update);
         }
     }
 }
 
-fn retain_live_windows(
-    cached: &mut Vec<Window>,
+fn retain_live_window(
+    cached: &mut WindowCache,
+    key: WindowKey,
     recovering: bool,
-    mut check: impl FnMut(&mut Window) -> Result<bool>,
-) -> Vec<WindowKey> {
-    let mut closed = Vec::new();
-    cached.retain_mut(|window| match check(window) {
-        Ok(alive) => {
-            if !alive {
-                if recovering {
-                    eprintln!(
-                        "tiny-switcher: invalidated AX handle for {:?}; closure unconfirmed after workspace change",
-                        window.key
-                    );
-                } else {
-                    closed.push(window.key);
-                }
+    check: impl FnOnce(&mut Window) -> Result<bool>,
+) -> Option<WindowKey> {
+    match check(cached.by_key_mut(key)?) {
+        Ok(true) => None,
+        Ok(false) => {
+            cached.remove(key);
+            if recovering {
+                eprintln!(
+                    "tiny-switcher: invalidated AX handle for {key:?}; closure unconfirmed after workspace change"
+                );
             }
-            alive
+            (!recovering).then_some(key)
         }
         Err(error) => {
-            eprintln!(
-                "tiny-switcher: cannot confirm closure of {:?}: {error:#}",
-                window.key
-            );
-            true
+            eprintln!("tiny-switcher: cannot confirm closure of {key:?}: {error:#}");
+            None
         }
-    });
-    closed
+    }
 }
 
 fn reconcile_batch(
@@ -563,7 +600,7 @@ impl Window {
 
 pub struct TrackedApp {
     pub info: AppInfo,
-    pub windows: Vec<Window>,
+    pub windows: WindowCache,
     app: Option<Element>,
     windows_readable: bool,
     observer: Option<Observer>,
@@ -587,7 +624,7 @@ impl Tracker {
             .values_mut()
             .filter(|app| app.info.browser.is_some() && scope.is_none_or(|pid| pid == app.info.pid))
         {
-            for window in &mut app.windows {
+            for window in &mut app.windows.items {
                 window.document_retry_at.get_or_insert(now);
             }
         }
@@ -609,7 +646,7 @@ impl Tracker {
                 .filter(|app| {
                     app.info.browser.is_some() && scope.is_none_or(|pid| pid == app.info.pid)
                 })
-                .flat_map(|app| &mut app.windows),
+                .flat_map(|app| &mut app.windows.items),
             now,
             |window| {
                 if let Some(app) = firefox_apps.get(&window.key.pid) {
@@ -656,7 +693,7 @@ impl Tracker {
                 && self
                     .apps
                     .get(&key.pid)
-                    .is_some_and(|app| !app.windows.iter().any(|window| window.key == *key))
+                    .is_some_and(|app| app.windows.by_key(*key).is_none())
         });
         if self.reconciliation.is_empty() {
             self.reconciliation = self
@@ -671,13 +708,11 @@ impl Tracker {
     pub fn reconcile(&mut self) {
         reconcile_batch(&mut self.reconciliation, Duration::from_millis(10), |key| {
             if let Some(app) = self.apps.get_mut(&key.pid) {
-                self.closed_windows.extend(retain_live_windows(
+                self.closed_windows.extend(retain_live_window(
                     &mut app.windows,
+                    key,
                     self.recovering,
                     |window| {
-                        if window.key != key {
-                            return Ok(true);
-                        }
                         if !window.element.is_live_window()? {
                             return Ok(false);
                         }
@@ -705,7 +740,7 @@ impl Tracker {
             if app.retry_at.is_some() {
                 app.retry_at = Some(Instant::now());
             }
-            for window in &mut app.windows {
+            for window in &mut app.windows.items {
                 window.subscriptions = None;
             }
         }
@@ -742,7 +777,14 @@ impl Tracker {
                             id: *id,
                         })
                     })
-                    .filter(|id| !app.windows.iter().any(|window| window.key.id == *id))
+                    .filter(|id| {
+                        app.windows
+                            .by_key(WindowKey {
+                                pid: app.info.pid,
+                                id: *id,
+                            })
+                            .is_none()
+                    })
                     .collect();
                 (!ids.is_empty()).then_some(discovery::Target {
                     pid: app.info.pid,
@@ -815,7 +857,7 @@ impl Tracker {
     fn window(&self, key: WindowKey) -> Result<&Window> {
         self.apps
             .get(&key.pid)
-            .and_then(|a| a.windows.iter().find(|w| w.key == key))
+            .and_then(|a| a.windows.by_key(key))
             .with_context(|| format!("Selected window {} has closed", key.id))
     }
 }
@@ -839,7 +881,7 @@ impl TrackedApp {
     fn new(info: AppInfo) -> Self {
         Self {
             info,
-            windows: Vec::new(),
+            windows: WindowCache::default(),
             app: None,
             windows_readable: false,
             observer: None,
@@ -903,7 +945,7 @@ impl TrackedApp {
         let first_new = self.windows.len();
         merge_windows(&mut self.windows, windows);
         if let Some(observer) = &self.observer {
-            for window in &mut self.windows[first_new..] {
+            for window in &mut self.windows.items[first_new..] {
                 observer.retry_window(window);
             }
         }
