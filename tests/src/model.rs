@@ -155,6 +155,23 @@ fn last_window_close_does_not_reopen_an_app_without_explicit_selection() {
 }
 
 #[test]
+fn discovery_does_not_turn_a_fallback_highlight_into_a_switch() {
+    let mut session = Session::new(Mode::AllWindows, vec![entry(1, 10)], false, false).unwrap();
+    let mut placeholder = entry(1, 10);
+    placeholder.window_id = None;
+    session.refresh(vec![placeholder.clone()]);
+    session.refresh(vec![entry(2, 20), placeholder]);
+    assert_eq!(session.entries[session.selected].pid, 1);
+    assert!(session.commit_target().is_none());
+
+    session.refresh(vec![entry(2, 20)]);
+    session.refresh(vec![entry(2, 20), entry(3, 30)]);
+    assert!(session.commit_target().is_none());
+    session.step(false);
+    assert_eq!(session.commit_target().unwrap().pid, 3);
+}
+
+#[test]
 fn arrows_follow_grid_rows_and_wrap_across_partial_edges() {
     let mut session = Session::new(
         Mode::AllWindows,

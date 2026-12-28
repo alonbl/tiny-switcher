@@ -252,7 +252,7 @@ pub struct Session {
     pub mode: Mode,
     pub entries: Vec<Entry>,
     pub selected: usize,
-    implicit_placeholder: bool,
+    implicit_selection: bool,
     close_request: Option<CloseRequest>,
     pub scope_pid: Option<i32>,
     commit_pending: bool,
@@ -276,7 +276,7 @@ impl Session {
             scope_pid: (mode == Mode::AppWindows).then(|| entries[0].pid),
             entries,
             selected: 0,
-            implicit_placeholder: false,
+            implicit_selection: false,
             close_request: None,
             commit_pending: false,
             layout_deadline: Some(Instant::now() + LAYOUT_TIMEOUT),
@@ -294,7 +294,7 @@ impl Session {
         if count == 0 {
             return;
         }
-        self.implicit_placeholder = false;
+        self.implicit_selection = false;
         self.selected = if reverse {
             (self.selected + count - 1) % count
         } else {
@@ -335,7 +335,7 @@ impl Session {
     }
 
     pub fn select(&mut self, index: usize) {
-        self.implicit_placeholder = false;
+        self.implicit_selection = false;
         self.selected = index;
         self.pending_navigation.clear();
         self.commit_pending = false;
@@ -344,7 +344,7 @@ impl Session {
     pub fn commit_target(&self) -> Option<&Entry> {
         self.entries
             .get(self.selected)
-            .filter(|_| !self.implicit_placeholder)
+            .filter(|_| !self.implicit_selection)
     }
 
     pub fn is_committing(&self) -> bool {
@@ -379,7 +379,7 @@ impl Session {
             Direction::Left => self.step(true),
             Direction::Right => self.step(false),
             Direction::Up | Direction::Down => {
-                self.implicit_placeholder = false;
+                self.implicit_selection = false;
                 let columns = columns.get();
                 let rows = self.entries.len().div_ceil(columns);
                 let row = self.selected / columns;
@@ -448,13 +448,13 @@ impl Session {
         }
         let survivors = next.len();
         next.extend(additions);
-        if !retained || self.implicit_placeholder {
-            // A fallback highlight is not a request to reopen a windowless app.
+        if !retained && !self.implicit_selection {
+            // Once no window remains, discovery alone cannot authorize a switch.
             let window = (self.selected..survivors)
                 .chain((0..self.selected).rev())
                 .chain(survivors..next.len())
                 .find(|&index| next[index].window_id.is_some());
-            self.implicit_placeholder = window.is_none();
+            self.implicit_selection = window.is_none();
             if let Some(index) = window {
                 self.selected = index;
             }
