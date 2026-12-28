@@ -96,8 +96,12 @@ fn retry_backoff_coalesces_and_caps_delays() {
                 .schedule(now + Duration::from_millis(50)),
             deadline
         );
-        assert!(!schedule.due(deadline - Duration::from_millis(1)));
-        assert!(schedule.due(deadline));
+        assert!(
+            !schedule
+                .due(deadline - Duration::from_millis(1), None)
+                .icons
+        );
+        assert!(schedule.due(deadline, None).icons);
         assert!(
             schedule
                 .decode
@@ -195,13 +199,35 @@ fn decode_retry_only_reloads_the_failed_page() {
 fn stable_sessions_sleep_until_metadata_changes_or_a_deadline_arrives() {
     let now = Instant::now();
     let mut schedule = Schedule::default();
-    assert!(!schedule.due(now + Duration::from_secs(600)));
+    assert_eq!(
+        schedule.due(now + Duration::from_secs(600), None),
+        Due::default()
+    );
     schedule.changed = true;
-    assert!(schedule.due(now));
+    assert_eq!(
+        schedule.due(now, None),
+        Due {
+            documents: true,
+            icons: true
+        }
+    );
+    schedule.pause_until = Some(now + Duration::from_secs(1));
+    let icons_only = Due {
+        documents: false,
+        icons: true,
+    };
+    assert_eq!(schedule.due(now, None), icons_only);
     schedule.changed = false;
     schedule.documents_at = Some(now + Duration::from_secs(2));
-    assert!(!schedule.due(now));
-    assert!(schedule.due(now + Duration::from_secs(2)));
+    assert_eq!(schedule.due(now, None), Due::default());
+    assert_eq!(schedule.due(now, Some(now)), icons_only);
+    assert_eq!(
+        schedule.due(now + Duration::from_secs(2), None),
+        Due {
+            documents: true,
+            icons: false
+        }
+    );
     schedule.decode.entry(PageId(1)).or_default().at = Some(now + Duration::from_secs(1));
-    assert!(schedule.due(now + Duration::from_secs(1)));
+    assert_eq!(schedule.due(now + Duration::from_secs(1), None), icons_only);
 }

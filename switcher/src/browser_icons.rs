@@ -236,14 +236,25 @@ struct Schedule {
     decode: HashMap<PageId, Retry>,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Due {
+    documents: bool,
+    icons: bool,
+}
+
 impl Schedule {
-    fn due(&self, now: Instant) -> bool {
-        self.changed
-            || self.documents_at.is_some_and(|at| at <= now)
-            || self
-                .decode
-                .values()
-                .any(|retry| retry.at.is_some_and(|at| at <= now))
+    fn due(&self, now: Instant, cache_retry: Option<Instant>) -> Due {
+        let elapsed = |at| at <= now;
+        Due {
+            documents: self.pause_until.is_none_or(elapsed)
+                && (self.changed || self.documents_at.is_some_and(elapsed)),
+            icons: self.changed
+                || cache_retry.is_some_and(elapsed)
+                || self
+                    .decode
+                    .values()
+                    .any(|retry| retry.at.is_some_and(elapsed)),
+        }
     }
 }
 
@@ -385,31 +396,18 @@ impl BrowserIcons {
         let Some(session) = session else {
             return Ok(());
         };
-        let retry_due = self.batches.next_retry.is_some_and(|due| now >= due);
-        if self.schedule.due(now) || retry_due {
-            if self.reader.active.is_none()
-                && self.schedule.pause_until.is_none_or(|due| now >= due)
-                && (self.schedule.changed
-                    || self.schedule.documents_at.is_some_and(|due| now >= due))
-            {
-                let (target, due) = tracker.next_browser_document(now, session.scope_pid);
-                if let Some(target) = target {
-                    self.reader.submit(ui.generation(), target)?;
-                    self.schedule.documents_at = None;
-                } else {
-                    self.schedule.documents_at = due;
-                }
+        let due = self.schedule.due(now, self.batches.next_retry);
+        if due.documents && self.reader.active.is_none() {
+            let (target, due) = tracker.next_browser_document(now, session.scope_pid);
+            if let Some(target) = target {
+                self.reader.submit(ui.generation(), target)?;
+                self.schedule.documents_at = None;
+            } else {
+                self.schedule.documents_at = due;
             }
-            if self.schedule.changed
-                || retry_due
-                || self
-                    .schedule
-                    .decode
-                    .values()
-                    .any(|retry| retry.at.is_some_and(|due| now >= due))
-            {
-                self.refresh(tracker, session, now);
-            }
+        }
+        if due.icons {
+            self.refresh(tracker, session, now);
         }
         if let Some(loaded) = self.loaded.take() {
             let icons = self.batches.accept(loaded, now);
