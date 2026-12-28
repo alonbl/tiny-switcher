@@ -23,14 +23,26 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn check_focus_transition(&mut self, now: Instant) -> Result<()> {
+    pub(super) fn check_focus_transition(
+        &mut self,
+        now: Instant,
+        mut frontmost: impl FnMut() -> Result<Option<i32>>,
+        focused_window: impl FnOnce(i32) -> Result<Option<u32>>,
+    ) -> Result<()> {
         let Some((target, generation)) = self.history.focus_due(now) else {
             return Ok(());
         };
         let observed = (|| -> Result<_> {
-            let front = native::frontmost()?;
-            let focused = front.map(native::focused).transpose()?.flatten();
-            Ok((front, focused))
+            let Some(pid) = frontmost()? else {
+                return Ok((None, None));
+            };
+            let focused = focused_window(pid);
+            let front = frontmost()?;
+            if front != Some(pid) {
+                self.activation_read = front.map(native::ActivationRead::new);
+                return Ok((front, None));
+            }
+            Ok((front, focused?))
         })();
         let message = match observed {
             Ok((front, focused)) => {

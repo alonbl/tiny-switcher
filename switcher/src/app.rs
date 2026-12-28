@@ -391,7 +391,7 @@ impl App {
         if matches!(self.scan, DiscoveryState::Ready {retry_at: Some(due), ..} if now >= due) {
             self.discover()?;
         }
-        self.check_focus_transition(now)?;
+        self.check_focus_transition(now, native::frontmost, native::focused)?;
         if !self.awaiting_workspace_activation {
             self.advance_activation(&mut batch)?;
             for pid in batch.refresh {

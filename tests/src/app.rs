@@ -560,6 +560,32 @@ fn sleep_retires_inflight_discovery_even_if_results_arrive_after_unlock() {
 }
 
 #[test]
+fn focus_verification_discards_a_window_from_an_app_that_lost_foreground() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let target = app.history.pending_focus().unwrap();
+    let now = Instant::now();
+    let next = target.pid + 1;
+    app.history = History::default();
+    app.history
+        .expect_focus(target, SessionGeneration::INITIAL, now);
+    let front = std::cell::Cell::new(target.pid);
+    app.check_focus_transition(
+        now + Duration::from_secs(3),
+        || Ok(Some(front.get())),
+        |pid| {
+            assert_eq!(pid, target.pid);
+            front.set(next);
+            Ok(Some(target.id))
+        },
+    )
+    .unwrap();
+    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.history.current_focus(), Some((next, None)));
+    assert_eq!(app.history.window_rank(target.pid, target.id), 0);
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, next);
+}
+
+#[test]
 fn unreadable_front_window_preserves_app_focus_until_ax_recovers() {
     let (_directory, _events, mut app) = fixture();
     app.history.observe(17, Some(9));
