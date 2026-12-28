@@ -52,7 +52,38 @@ extension SwitcherUI {
     }
   }
 
+  private func testCaptureGeometry() throws {
+    let key = Entry.Identity(pid: 1, windowID: 10)
+    let other = Entry.Identity(pid: 2, windowID: 10)
+    var inventory = CaptureInventory<CGSize>()
+    let initial = CGSize(width: 120, height: 80)
+    let resized = CGSize(width: 400, height: 800)
+    let fullscreen = CGSize(width: 1920, height: 1080)
+    inventory.replace([key: initial, other: resized], now: 0)
+    guard inventory.take(key, now: 0) == initial,
+      inventory.take(key, now: 0.1) == nil, inventory.take(other, now: 0.1) == resized
+    else {
+      throw UiError("A capture reused its old geometry or consumed a different PID's frame")
+    }
+    for (frame, width, height) in [
+      (resized, 160, 320), (fullscreen, 512, 288), (initial, 240, 160),
+    ] {
+      inventory.replace([key: frame, other: initial], now: 1)
+      guard let size = inventory.take(key, now: 1),
+        inventory.take(key, now: 1.1) == nil, inventory.take(other, now: 4) == nil
+      else { throw UiError("A refresh or newly visible tile kept stale window geometry") }
+      let dimensions = try CaptureDimensions(size: size)
+      guard dimensions.width == width, dimensions.height == height else {
+        throw UiError("Preview dimensions did not follow resizing or full-screen transitions")
+      }
+    }
+    guard (try? CaptureDimensions(size: .zero)) == nil else {
+      throw UiError("An empty capture frame was accepted")
+    }
+  }
+
   func testPreviewScheduling() async throws {
+    try testCaptureGeometry()
     let fixture = FixtureCapture()
     let ui = SwitcherUI(capture: fixture)
     let entries = (1...3).map {

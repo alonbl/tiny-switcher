@@ -409,8 +409,9 @@ visibility before starting and before delivering its result.
 ScreenCaptureKit captures visible tiles serially, prioritizing uncaptured tiles
 and the selection, at up to 512 by 320 pixels. Images are released when tiles
 scroll out of view or the overlay closes; retired results are rejected.
-If the cached shareable-content snapshot omits a requested window, the next
-capture attempt reloads it instead of repeatedly using an incomplete inventory.
+The shareable-content inventory is indexed by PID and window ID. Each cached
+window is consumed once so the next capture can pick up resized frames. Unused
+entries expire after three seconds; a miss reloads the inventory immediately.
 Within an overlay session, cards are reconciled by PID/window ID. Metadata
 updates and additions retain other cards' previews and favicons; removed cards
 release their images. Per-card revisions reject captures started before a

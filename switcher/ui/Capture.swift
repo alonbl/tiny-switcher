@@ -12,9 +12,40 @@ protocol WindowCapturing: AnyObject {
   func image(pid: Int32, id: UInt32, fullscreen: Bool?) async throws -> CGImage
 }
 
+// A shareable-content snapshot can serve a batch of distinct windows, but
+// must not supply the same cached frame for that window's next refresh.
+struct CaptureInventory<Window> {
+  private var windows: [Entry.Identity: Window] = [:]
+  private var expiresAt: TimeInterval = 0
+
+  mutating func replace(_ windows: [Entry.Identity: Window], now: TimeInterval) {
+    self.windows = windows
+    expiresAt = now + 3
+  }
+
+  mutating func take(_ identity: Entry.Identity, now: TimeInterval) -> Window? {
+    guard now < expiresAt else { return nil }
+    return windows.removeValue(forKey: identity)
+  }
+}
+
+struct CaptureDimensions {
+  let width: Int
+  let height: Int
+
+  init(size: CGSize) throws {
+    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+      throw UiError("Window has no drawable area.")
+    }
+    let scale = min(2, 512 / size.width, 320 / size.height)
+    width = max(1, Int(size.width * scale))
+    height = max(1, Int(size.height * scale))
+  }
+}
+
 @MainActor
 final class Capture: WindowCapturing {
-  private var windows: [Entry.Identity: SCWindow]?
+  private var inventory = CaptureInventory<SCWindow>()
   var generation: UInt64 = 0
 
   var allowed: Bool { CGPreflightScreenCaptureAccess() }
@@ -27,40 +58,43 @@ final class Capture: WindowCapturing {
 
   func clear() {
     generation &+= 1
-    windows = nil
+    inventory = CaptureInventory()
+  }
+
+  private func window(for identity: Entry.Identity) async throws -> SCWindow {
+    if let window = inventory.take(identity, now: ProcessInfo.processInfo.systemUptime) {
+      return window
+    }
+    let token = generation
+    let content = try await SCShareableContent.excludingDesktopWindows(
+      true, onScreenWindowsOnly: false)
+    guard generation == token else { throw CancellationError() }
+    var windows: [Entry.Identity: SCWindow] = [:]
+    for window in content.windows {
+      guard let owner = window.owningApplication else { continue }
+      windows[Entry.Identity(pid: owner.processID, windowID: window.windowID)] = window
+    }
+    let now = ProcessInfo.processInfo.systemUptime
+    inventory.replace(windows, now: now)
+    guard let window = inventory.take(identity, now: now) else {
+      inventory = CaptureInventory()
+      throw UiError("This window is not currently available to ScreenCaptureKit.")
+    }
+    return window
   }
 
   func image(pid: Int32, id: UInt32, fullscreen: Bool?) async throws -> CGImage {
     guard CGPreflightScreenCaptureAccess() else {
       throw UiError("Screen Recording permission is required for window previews.")
     }
-    if windows == nil {
-      let token = generation
-      let content = try await SCShareableContent.excludingDesktopWindows(
-        true, onScreenWindowsOnly: false)
-      guard generation == token else { throw CancellationError() }
-      var inventory: [Entry.Identity: SCWindow] = [:]
-      for window in content.windows {
-        guard let owner = window.owningApplication else { continue }
-        inventory[Entry.Identity(pid: owner.processID, windowID: window.windowID)] = window
-      }
-      windows = inventory
-    }
-    guard let window = windows?[Entry.Identity(pid: pid, windowID: id)] else {
-      windows = nil
-      throw UiError("This window is not currently available to ScreenCaptureKit.")
-    }
+    let window = try await window(for: Entry.Identity(pid: pid, windowID: id))
     let filter = SCContentFilter(desktopIndependentWindow: window)
-    let size = window.frame.size
-    guard size.width > 0, size.height > 0 else { throw UiError("Window has no drawable area.") }
-    let scale = min(2, 512 / size.width, 320 / size.height)
-    let width = max(1, Int(size.width * scale))
-    let height = max(1, Int(size.height * scale))
+    let dimensions = try CaptureDimensions(size: window.frame.size)
     // The newer screenshot API fails with -3811 for inactive full-screen Spaces.
     if #available(macOS 26.0, *), fullscreen != true {
       let configuration = SCScreenshotConfiguration()
-      configuration.width = width
-      configuration.height = height
+      configuration.width = dimensions.width
+      configuration.height = dimensions.height
       configuration.showsCursor = false
       configuration.dynamicRange = .sdr
       let result = try await SCScreenshotManager.captureScreenshot(
@@ -71,8 +105,8 @@ final class Capture: WindowCapturing {
       return image
     } else {
       let configuration = SCStreamConfiguration()
-      configuration.width = width
-      configuration.height = height
+      configuration.width = dimensions.width
+      configuration.height = dimensions.height
       configuration.showsCursor = false
       if fullscreen == true {
         let sample = try await SCScreenshotManager.captureSampleBuffer(
