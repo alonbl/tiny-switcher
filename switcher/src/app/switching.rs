@@ -23,6 +23,13 @@ struct PendingStartup {
     deadline: Instant,
 }
 
+enum SessionRefresh {
+    Inactive,
+    RevisionUnchanged,
+    EntriesUnchanged,
+    SnapshotChanged,
+}
+
 #[derive(Default)]
 enum Phase {
     #[default]
@@ -555,16 +562,26 @@ impl App {
         Ok(())
     }
 
-    fn refresh_session(&mut self) -> Option<bool> {
-        let session = self.switching.session()?;
+    fn refresh_session(&mut self) -> SessionRefresh {
+        let Some(session) = self.switching.session() else {
+            return SessionRefresh::Inactive;
+        };
         let revision = self.tracker.revision();
         if revision == self.switching.overlay_revision {
-            return None;
+            return SessionRefresh::RevisionUnchanged;
         }
         let mut entries = self.entries(session.mode, session.scope_pid);
         self.history.order(&mut entries, None);
         self.switching.overlay_revision = revision;
-        Some(self.switching.session_mut()?.refresh(entries))
+        if self
+            .switching
+            .session_mut()
+            .is_some_and(|session| session.refresh(entries))
+        {
+            SessionRefresh::SnapshotChanged
+        } else {
+            SessionRefresh::EntriesUnchanged
+        }
     }
 
     pub(super) fn refresh_overlay(&mut self, now: Instant) -> Result<()> {
@@ -582,15 +599,20 @@ impl App {
     }
 
     fn refresh_snapshot(&mut self, now: Instant) -> Result<()> {
-        let Some(changed) = self.refresh_session() else {
-            return Ok(());
-        };
-        if changed && let Some(session) = self.switching.session() {
-            if let Err(error) = self.ui.update_snapshot(session) {
-                // Subsequent index-only selections require this exact snapshot.
-                return self.cancel_session(Some(&format!("Cannot update switcher: {error:#}")));
+        match self.refresh_session() {
+            SessionRefresh::Inactive | SessionRefresh::RevisionUnchanged => return Ok(()),
+            SessionRefresh::EntriesUnchanged => {}
+            SessionRefresh::SnapshotChanged => {
+                let Some(session) = self.switching.session() else {
+                    return Ok(());
+                };
+                if let Err(error) = self.ui.update_snapshot(session) {
+                    // Subsequent index-only selections require this exact snapshot.
+                    return self
+                        .cancel_session(Some(&format!("Cannot update switcher: {error:#}")));
+                }
+                self.browser_icons.changed();
             }
-            self.browser_icons.changed();
         }
         self.switching.overlay_refresh = now + super::OVERLAY_REFRESH;
         Ok(())
