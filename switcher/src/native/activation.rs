@@ -2,6 +2,14 @@ use anyhow::{Result, ensure};
 
 use crate::model::WindowKey;
 
+const USER_GENERATED: u32 = 0x200;
+const RECORD_BYTES: usize = 0x100;
+const LENGTH: usize = 0x04;
+const EVENT_KIND: usize = 0x08;
+const COORDINATES: [usize; 4] = [0x10, 0x18, 0x20, 0x28];
+const WINDOW_FLAGS: usize = 0x3a;
+const WINDOW_ID: std::ops::Range<usize> = 0x3c..0x40;
+
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn GetProcessForPID(pid: i32, psn: *mut ProcessSerialNumber) -> i32;
@@ -45,7 +53,7 @@ pub(super) fn activate_window(key: WindowKey) -> Result<()> {
     );
     // A user-generated switch naming the window avoids activating an app's
     // previously active Space before raising the selected window.
-    let status = unsafe { set_front(&mut psn, key.id, 0x200) };
+    let status = unsafe { set_front(&mut psn, key.id, USER_GENERATED) };
     ensure!(
         status == 0,
         "Cannot activate PID {} window {}: WindowServer error {status}",
@@ -59,21 +67,21 @@ pub(super) fn activate_window(key: WindowKey) -> Result<()> {
 
 pub(super) fn make_key_window(
     key: WindowKey,
-    mut post: impl FnMut(&mut [u8; 0x100]) -> i32,
+    mut post: impl FnMut(&mut [u8; RECORD_BYTES]) -> i32,
 ) -> Result<()> {
     // Private CGSEventRecord: a 0xf8-byte record plus WindowServer read padding.
     // Both global and window-local coordinates stay outside window content.
-    let mut record = [0u8; 0x100];
-    record[0x04] = 0xf8;
-    record[0x3a] = 0x10;
-    record[0x3c..0x40].copy_from_slice(&key.id.to_ne_bytes());
-    for offset in [0x10, 0x18, 0x20, 0x28] {
+    let mut record = [0u8; RECORD_BYTES];
+    record[LENGTH] = 0xf8;
+    record[WINDOW_FLAGS] = 0x10;
+    record[WINDOW_ID].copy_from_slice(&key.id.to_ne_bytes());
+    for offset in COORDINATES {
         record[offset..offset + 8].copy_from_slice(&300_000f64.to_ne_bytes());
     }
-    record[0x08] = 1;
+    record[EVENT_KIND] = 1;
     let down = post(&mut record);
     // Always release the focus click, even if posting the down reported an error.
-    record[0x08] = 2;
+    record[EVENT_KIND] = 2;
     let up = post(&mut record);
     ensure!(
         down == 0 && up == 0,
