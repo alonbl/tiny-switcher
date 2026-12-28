@@ -21,10 +21,7 @@ add_subdirectory(tests)
 add_custom_target(
 	style
 	COMMAND
-		${ENV_COMMAND}
-			--unset=MAKEFLAGS
-			--unset=MFLAGS
-			--unset=CARGO_MAKEFLAGS
+		${CARGO_ENV_COMMAND}
 			--
 		"${CARGO}"
 			fmt --all

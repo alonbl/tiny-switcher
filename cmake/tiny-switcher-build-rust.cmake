@@ -1,6 +1,15 @@
 function(tiny_switcher_build_rust_setup)
 	find_program(CARGO cargo REQUIRED)
 	set(CARGO "${CARGO}" PARENT_SCOPE)
+	set(
+		CARGO_ENV_COMMAND
+		${ENV_COMMAND}
+			--unset=MAKEFLAGS
+			--unset=MFLAGS
+			--unset=CARGO_MAKEFLAGS
+			"MACOSX_DEPLOYMENT_TARGET=${TINY_SWITCHER_MACOS_MINIMUM}"
+		PARENT_SCOPE
+	)
 	set(CARGO_TARGET_DIRECTORY "${CMAKE_BINARY_DIR}/cargo" PARENT_SCOPE)
 	if(CMAKE_BUILD_TYPE STREQUAL "Release")
 		set(CARGO_PROFILE release PARENT_SCOPE)
@@ -25,11 +34,7 @@ function(tiny_switcher_build_rust)
 	add_custom_target(
 		${ARG_TARGET}
 		COMMAND
-			${ENV_COMMAND}
-				--unset=MAKEFLAGS
-				--unset=MFLAGS
-				--unset=CARGO_MAKEFLAGS
-				"MACOSX_DEPLOYMENT_TARGET=${TINY_SWITCHER_MACOS_MINIMUM}"
+			${CARGO_ENV_COMMAND}
 				--
 			"${CARGO}"
 				build
@@ -60,19 +65,12 @@ function(tiny_switcher_check_rust)
 	add_custom_target(
 		${ARG_TARGET}
 		COMMAND
-			${ENV_COMMAND}
-				--unset=MAKEFLAGS
-				--unset=MFLAGS
-				--unset=CARGO_MAKEFLAGS
+			${CARGO_ENV_COMMAND}
 				--
 			"${CARGO}"
 				fmt --all -- --check
 		COMMAND
-			${ENV_COMMAND}
-				--unset=MAKEFLAGS
-				--unset=MFLAGS
-				--unset=CARGO_MAKEFLAGS
-				"MACOSX_DEPLOYMENT_TARGET=${TINY_SWITCHER_MACOS_MINIMUM}"
+			${CARGO_ENV_COMMAND}
 				--
 			"${CARGO}"
 				check
@@ -81,11 +79,7 @@ function(tiny_switcher_check_rust)
 				--profile "${CARGO_PROFILE}"
 				--target-dir "${CARGO_TARGET_DIRECTORY}"
 		COMMAND
-			${ENV_COMMAND}
-				--unset=MAKEFLAGS
-				--unset=MFLAGS
-				--unset=CARGO_MAKEFLAGS
-				"MACOSX_DEPLOYMENT_TARGET=${TINY_SWITCHER_MACOS_MINIMUM}"
+			${CARGO_ENV_COMMAND}
 				--
 			"${CARGO}"
 				clippy
@@ -96,11 +90,7 @@ function(tiny_switcher_check_rust)
 				--target-dir "${CARGO_TARGET_DIRECTORY}"
 				-- -D warnings
 		COMMAND
-			${ENV_COMMAND}
-				--unset=MAKEFLAGS
-				--unset=MFLAGS
-				--unset=CARGO_MAKEFLAGS
-				"MACOSX_DEPLOYMENT_TARGET=${TINY_SWITCHER_MACOS_MINIMUM}"
+			${CARGO_ENV_COMMAND}
 				"TINY_SWITCHER_TEST_UI=$<TARGET_PROPERTY:app,TINY_SWITCHER_UI>"
 				"TINY_SWITCHER_TEST_GUARD=${CARGO_BINARY_DIRECTORY}/tiny-switcher-guard-fixture"
 				"TINY_SWITCHER_TEST_UI_FIXTURE=${CARGO_BINARY_DIRECTORY}/tiny-switcher-ui-fixture"
