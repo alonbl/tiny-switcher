@@ -420,7 +420,9 @@ The pipe writer prioritizes control messages between frames and serializes
 one icon per frame, once, off the core event-processing thread. Each frame stays
 below the 1 MiB protocol limit. Hiding the overlay discards pending icons; an
 already-started frame must finish before the next command to preserve framing.
-The core sends generation-scoped `pages` bindings before icon data. Swift
+The core sends generation-scoped `pages` bindings before publishing icon data.
+The writer checks the control queue under the icon publication lock and
+releases it before encoding or writing a frame. Swift
 rejects images for retired sessions and mismatched or unbound pages, and
 bounds its shared decoded-image cache
 to 128 entries.

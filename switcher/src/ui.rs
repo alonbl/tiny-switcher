@@ -167,12 +167,22 @@ impl FaviconQueue {
         Ok(())
     }
 
-    fn next_frame(&self) -> Result<Option<Vec<u8>>> {
+    fn next_frame(&self, messages: &Receiver<Frame>) -> Result<Option<Vec<u8>>> {
         let next = {
             let mut pending = self
                 .pending
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Favicon queue poisoned"))?;
+            // The producer sends page bindings before publishing icons under this lock.
+            // Check controls here so a new batch cannot slip between the two reads.
+            match messages.try_recv() {
+                Ok(frame) => {
+                    drop(pending);
+                    return frame.take().map(Some);
+                }
+                Err(TryRecvError::Disconnected) => return Ok(None),
+                Err(TryRecvError::Empty) => {}
+            }
             pending.as_mut().and_then(|batch| {
                 let icon = batch.icons.pop_front()?;
                 if batch.icons.is_empty() {
@@ -218,16 +228,12 @@ fn write_messages(
     cancelled: &AtomicBool,
 ) -> Result<()> {
     while !cancelled.load(Ordering::Relaxed) {
-        let bytes = match messages.try_recv() {
-            Ok(frame) => frame.take()?,
-            Err(TryRecvError::Disconnected) => break,
-            Err(TryRecvError::Empty) => match favicons.next_frame()? {
-                Some(bytes) => bytes,
-                None => match messages.recv_timeout(POLL_INTERVAL) {
-                    Ok(frame) => frame.take()?,
-                    Err(RecvTimeoutError::Timeout) => continue,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                },
+        let bytes = match favicons.next_frame(&messages)? {
+            Some(bytes) => bytes,
+            None => match messages.recv_timeout(POLL_INTERVAL) {
+                Ok(frame) => frame.take()?,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
             },
         };
         write_message(writer, &bytes, cancelled)?;
