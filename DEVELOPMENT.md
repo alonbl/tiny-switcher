@@ -100,7 +100,9 @@ Runtime Rust sources live in `switcher/src/`, including thin executable entry
 points and library implementation modules. `switcher/Cargo.toml` declares
 the binary entry points; `switcher/src/lib.rs` is the conventional library root.
 Build utilities follow the same flat source layout under `tools/src/`.
-Under `switcher/src/native/`, `tracker.rs` owns retained windows and reconciliation,
+Under `switcher/src/native/`, `tracker.rs` owns the inventory and work queues.
+Its `tracker/` modules handle window caching, enumeration, reconciliation,
+remote adoption and browser document tracking on the same thread.
 `inventory.rs` reads WindowServer surfaces, `applications.rs` handles AppKit
 application requests, and `activation.rs` isolates private window activation.
 Accessibility handles, observers, and permissions have separate modules.
@@ -200,6 +202,8 @@ release, cancellation and errors retire it. The main loop checks current
 Command state before sending the visible snapshot, so quick switches do not flash.
 Each initial or replacement session sends a full snapshot with a fresh nonzero
 generation. Only an active session accepts selection or snapshot updates.
+If a required snapshot cannot be queued, the core cancels the gesture rather
+than sending selection indices against a different list.
 `select` frames contain only the generation and selected index. Consecutive
 unsent selections share one queue slot; control frames and full snapshots
 are ordering barriers. Swift ignores retired generations and out-of-range indices.
@@ -263,6 +267,9 @@ queues a fresh read. Known focus targets use the same queue; unknown targets
 trigger app enumeration. Workspace recovery discards pre-sleep changes.
 When focus notifications recover, a fresh focused-window read resynchronizes
 the foreground app; missed historical focus order is not reconstructed.
+Recovering window-creation notifications also forces enumeration, even for
+an app with a previously readable list. Activating a known application does
+not by itself trigger a membership scan.
 The focus-transition guard also ignores intermediate activations of other apps
 (including Finder during Space changes). Rapid switching uses the last accepted
 focus, not a transient frontmost app. Mouse clicks and non-switcher key presses
@@ -284,21 +291,26 @@ so each cursor step checks only its target. Periodic checks yield between
 liveness, individual subscriptions, minimized state and full-screen state.
 Sweeps, new notifications, overdue retries, remote adoption and application
 enumeration take turns sharing a 10 ms budget. Reads resume between AX calls
-on the owning thread. Individual operations can exceed that
+on the owning thread, rotating between sources even during partial reads.
+The first foreground enumeration gets priority. While it is outstanding,
+the core queues the gesture, including early release, for up to two seconds.
+Individual operations can exceed that
 budget; AX reads have a 200 ms timeout. Input is processed between batches.
 The overlay skips rebuilding candidates when the tracker revision is unchanged.
 Successful tile close requests accelerate reconciliation until the target
 disappears, the session ends or two seconds elapse.
 Partial or unavailable `AXWindows` lists cannot establish closure. Cmd-W
-prioritizes the source PID and checks its list and current WindowServer inventory
-without waiting for unrelated PIDs to finish reconciliation.
+prioritizes the source PID and waits for a fresh queued enumeration before
+checking WindowServer inventory. Timeout or user interaction cancels the
+handoff without abandoning the tracker's work.
 Partial lists do not delete cached windows; AX liveness distinguishes
 closed handles from retained live windows, even when WindowServer temporarily
 omits their surfaces during a lock or Space transition. A bounded background worker
 resolves missing cross-Space handles and returns IDs to the core's main thread.
 The tracker queues up to 1024 unresolved identities, excludes them from
 duplicate scans and validates the window identity on each of up to three
-adoption attempts, two seconds apart.
+adoption attempts, two seconds apart. Exhaustion schedules one delayed rescan
+with its own cursor and budget for that surface.
 Unfinished scan batches resume after a 50 ms pause, independently of the
 two-second application reconciliation. Scans remain serial and bounded;
 unresponsive apps back off for two seconds rather than delaying healthy apps.
@@ -390,8 +402,9 @@ The pipe writer prioritizes control messages between frames and serializes
 one icon per frame, once, off the core event-processing thread. Each frame stays
 below the 1 MiB protocol limit. Hiding the overlay discards pending icons; an
 already-started frame must finish before the next command to preserve framing.
-Swift merges frames by window
-identity, rejects retired sessions, and bounds its shared decoded-image cache
+The core sends generation-scoped `pages` bindings before icon data. Swift
+rejects images for retired sessions and mismatched or unbound pages, and
+bounds its shared decoded-image cache
 to 128 entries.
 SVG-only records are not passed to the raster decoder. No intermediate icon
 files are created; temporary snapshots expire after five idle seconds or
@@ -399,12 +412,13 @@ on orderly worker shutdown. No network requests are made. Read failures
 retry per window, starting at 500 ms and doubling to eight seconds. Cache
 misses back off from two to 30 seconds. An inaccessible Safari database is
 rechecked after a minute or on an explicit access request. Unsupported URLs
-skip cache lookups. Decode retries identify the session and page; cards
+skip cache lookups. Rust schedules decode retries by session and page; cards
 retain a digest and skip decoding identical failed payloads.
 Notifications before a deadline do
 not advance or postpone it. Retired or hidden sessions cannot schedule retries.
 
-Favicon shutdown cancels the active batch before joining its worker. Cancellation
+Retiring a session cancels its cache work. Each batch shares a two-second
+deadline. Shutdown cancels the active batch before joining its worker. Cancellation
 is checked between windows and by SQLite's progress handler during queries.
 Each schema check or window lookup has a 250 ms execution budget; lock contention
 retains its separate 20 ms busy timeout. These bound SQLite work, not a stalled
@@ -413,6 +427,13 @@ per-window diagnostics report status changes, including changed errors and
 recovery, rather than repeating identical messages on every request.
 
 ## Previews
+
+With `TINY_SWITCHER_PERF=1`, the UI logs one aggregate per visible session on
+hide or replacement. Presentation and first selected preview timings start
+at the shortcut, using `CLOCK_UPTIME_RAW` in both processes. Presentation
+measures ordering the panel front, not display scanout. Reports include
+inventory reloads, capture count, total capture time, failures and peak
+retained previews, without titles, URLs or image data.
 
 The explicit **Enable window previews...** action awaits a ScreenCaptureKit
 shareable-content request before opening Screen Recording settings. It discards
@@ -566,9 +587,11 @@ or its credentials, and does not publish artifacts. New commits cancel an
 older check run for the same PR. These checks do not exercise live permission
 grants or replace interactive acceptance.
 
-PR checks run actionlint and exercise release ordering and signed artifact
-selection with Ruby fixtures. In both profiles, `incremental-check` edits Rust
-and Swift sources in a disposable local clone of HEAD, verifies the affected
+PR checks run ShellCheck and actionlint and exercise release ordering and signed
+artifact selection with Ruby fixtures. In both profiles, `incremental-check`
+applies staged and unstaged tracked changes to a disposable clone of HEAD
+(untracked files are excluded), injects markers into Rust and Swift entry
+points, verifies the affected
 packaged executables and checks that an unchanged rebuild preserves binaries
 and signatures. `package-check` extracts the configured ZIP in a private
 directory, compares it with the built bundle and verifies signatures,
@@ -586,8 +609,9 @@ Apple Silicon macOS 27 runners using Xcode 27.2. Pushes to `master` and manual
 default-branch runs build and sign the application once. It does not sign pull
 requests, other branches, or tags. The separate `.github/workflows/release.yml`
 workflow runs on release tags matching `vVERSION-BUILD`. Its Ubuntu publishing
-job downloads an existing signed artifact from a successful `build-artifacts.yml`
-default-branch run for the exact tagged commit.
+job checks all API pages for the newest successful `build-artifacts.yml`
+default-branch run for the exact tagged commit. Its latest attempt must have
+exactly one matching, unexpired artifact. There is no fallback to an older run.
 
 Create a GitHub environment named **`signing`** with deployment rules allowing
 the `master` branch and tags matching `v*`. Required reviewers, if configured,
