@@ -9,8 +9,41 @@ final class FlippedView: NSView {
   override var isFlipped: Bool { true }
 }
 
-extension SwitcherUI {
-  func configureOverlay() {
+@MainActor
+final class OverlayController: NSObject {
+  enum Presentation {
+    case idle, prepared, visible
+  }
+  let panel: OverlayPanel
+  let scroll = NSScrollView()
+  let rows = FlippedView()
+  let panelMessage = NSTextField(wrappingLabelWithString: "")
+  let previews: PreviewScheduler
+  var presentation: Presentation = .idle
+  var visible: Bool { presentation == .visible }
+  private var prepared: Bool { presentation != .idle }
+  private(set) var cards: [WindowCard] = []
+  var selectedIndex = 0
+  var sessionGeneration: UInt64 = 0
+  private var renderedSessionGeneration: UInt64 = 0
+  private var mode: SwitcherMode?
+  private let output: ResponseOutput
+  private let faviconImages = FaviconImages()
+  private var cardsByIdentity: [Entry.Identity: WindowCard] = [:]
+  private var columns = 1
+  private var gridSize: NSSize = .zero
+  private var requestedFrame: NSRect = .zero
+  private var reportedLayout: LayoutResponse?
+  private var rendering = false
+
+  init(capture: any WindowCapturing, output: ResponseOutput) {
+    self.output = output
+    previews = PreviewScheduler(capture: capture)
+    panel = OverlayPanel(
+      contentRect: NSRect(x: 0, y: 0, width: 820, height: 470),
+      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    super.init()
+    previews.overlay = self
     panel.title = "tiny-switcher"
     panel.isReleasedWhenClosed = false
     panel.isOpaque = true
@@ -42,13 +75,36 @@ extension SwitcherUI {
 
   @objc private func viewportChanged(_ notification: Notification) {
     // Layout can synchronously change the clip bounds before the grid is complete.
-    if !rendering { requestPreviews() }
+    if !rendering { previews.requestPreviews() }
+  }
+
+  func isVisible(_ card: WindowCard) -> Bool {
+    visible && cardsByIdentity[card.entry.identity] === card
+      && scroll.documentVisibleRect.intersects(card.frame)
+  }
+
+  func setNotice(_ message: String?) {
+    guard visible, let message else {
+      panelMessage.isHidden = true
+      return
+    }
+    panelMessage.stringValue = message
+    panelMessage.toolTip = message
+    panelMessage.isHidden = false
+  }
+
+  func applyFavicons(_ icons: [Favicon], generation: UInt64) {
+    guard prepared, generation == sessionGeneration else { return }
+    for icon in icons {
+      let identity = Entry.Identity(pid: icon.pid, windowID: icon.windowID)
+      cardsByIdentity[identity]?.favicon(icon, images: faviconImages)
+    }
   }
 
   private func sendMouseAction(_ command: MouseCommand, card: WindowCard, generation: UInt64) {
     guard visible, generation == sessionGeneration, cardsByIdentity[card.entry.identity] === card
     else { return }
-    send(
+    output.send(
       .mouse(
         MouseAction(
           command: command, generation: generation, pid: card.entry.pid,
@@ -101,9 +157,7 @@ extension SwitcherUI {
     requestedFrame = frame
     layoutPanel(frame)
     if newSession {
-      generation &+= 1
-      pending.removeAll()
-      capture.clear()
+      previews.stop()
       for card in cards {
         card.clearPreview()
         card.clearFavicon()
@@ -121,7 +175,7 @@ extension SwitcherUI {
         let card = WindowCard(entry: entry)
         card.onFaviconRetry = { [weak self] in
           guard let self, self.prepared, self.sessionGeneration == token else { return }
-          self.send(.retryFavicons(generation: token))
+          self.output.send(.retryFavicons(generation: token))
         }
         card.onSelect = { [weak self, weak card] in
           guard let card else { return }
@@ -141,7 +195,6 @@ extension SwitcherUI {
       card.removeFromSuperview()
     }
     cardsByIdentity = Dictionary(uniqueKeysWithValues: cards.map { ($0.entry.identity, $0) })
-    pending.removeAll { cardsByIdentity[$0.entry.identity] !== $0 }
     renderedSessionGeneration = sessionGeneration
     self.mode = mode
     selectedIndex = selected
@@ -174,34 +227,29 @@ extension SwitcherUI {
   }
 
   func prepare(mode: SwitcherMode, entries: [Entry], selected: Int) {
-    clearNotice()
     render(mode: mode, entries: entries, selected: selected)
     if !visible { presentation = .prepared }
     let layout = LayoutResponse(generation: sessionGeneration, columns: columns)
-    if layout != reportedLayout, send(.layout(layout)) { reportedLayout = layout }
+    if layout != reportedLayout, output.send(.layout(layout)) { reportedLayout = layout }
   }
 
   func show(mode: SwitcherMode, entries: [Entry], selected: Int) {
     prepare(mode: mode, entries: entries, selected: selected)
     presentation = .visible
     panel.orderFrontRegardless()
-    startPreviews()
+    previews.startPreviews()
   }
 
   func hide() {
     reportedLayout = nil
     presentation = .idle
     mode = nil
-    generation &+= 1
-    pending.removeAll()
-    refreshTimer?.invalidate()
-    refreshTimer = nil
+    previews.stop()
     for card in cards {
       card.clearPreview()
       card.clearFavicon()
     }
-    capture.clear()
     panel.orderOut(nil)
-    clearNotice()
+    panelMessage.isHidden = true
   }
 }

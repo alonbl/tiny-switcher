@@ -220,7 +220,7 @@ extension WindowCard {
 extension SwitcherUI {
   func testInlineFavicons(_ data: Data) async throws {
     let ui = SwitcherUI(capture: FixtureCapture())
-    defer { ui.hide() }
+    defer { ui.overlay.hide() }
     let entries = (1...2).map {
       Entry(
         pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
@@ -236,35 +236,39 @@ extension SwitcherUI {
       ui.receive(.favicons(generation: 1, icons: [icon]))
     }
     let deadline = ProcessInfo.processInfo.systemUptime + 3
-    while ui.cards.contains(where: { $0.browserBadge.isHidden }) {
+    while ui.overlay.cards.contains(where: { $0.browserBadge.isHidden }) {
       guard ProcessInfo.processInfo.systemUptime < deadline else {
         throw UiError("Chunked inline favicons were not displayed")
       }
       try await Task.sleep(for: .milliseconds(5))
     }
-    let firstIcon = ui.cards[0].icon.image
-    ui.render(mode: .allWindows, entries: entries.reversed(), selected: 1)
+    let firstIcon = ui.overlay.cards[0].icon.image
+    ui.overlay.render(mode: .allWindows, entries: entries.reversed(), selected: 1)
     let miss = Favicon(
       pid: getpid(), windowID: 1, pageID: nil, data: nil, status: "Unavailable")
     ui.receive(.favicons(generation: 2, icons: [miss]))
-    guard ui.cards[1].icon.image === firstIcon else { throw UiError("Stale favicon accepted") }
+    guard ui.overlay.cards[1].icon.image === firstIcon else {
+      throw UiError("Stale favicon accepted")
+    }
     ui.receive(.favicons(generation: 1, icons: [miss]))
-    guard ui.cards[1].browserBadge.isHidden, !ui.cards[0].browserBadge.isHidden else {
+    guard ui.overlay.cards[1].browserBadge.isHidden, !ui.overlay.cards[0].browserBadge.isHidden
+    else {
       throw UiError("Favicon delivery did not follow the reordered window")
     }
-    ui.render(mode: .allWindows, entries: [entries[1]], selected: 0)
+    ui.overlay.render(mode: .allWindows, entries: [entries[1]], selected: 0)
     ui.receive(.favicons(generation: 1, icons: [icons[0]]))
-    ui.render(mode: .allWindows, entries: entries, selected: 0)
+    ui.overlay.render(mode: .allWindows, entries: entries, selected: 0)
     try await Task.sleep(for: .milliseconds(20))
-    guard ui.cards[0].browserBadge.isHidden, !ui.cards[1].browserBadge.isHidden else {
+    guard ui.overlay.cards[0].browserBadge.isHidden, !ui.overlay.cards[1].browserBadge.isHidden
+    else {
       throw UiError("A removed window's favicon was replayed after reinsertion")
     }
-    ui.hide()
+    ui.overlay.hide()
     ui.receive(.favicons(generation: 1, icons: icons))
-    ui.sessionGeneration = 2
-    ui.render(mode: .allWindows, entries: entries, selected: 0)
+    ui.overlay.sessionGeneration = 2
+    ui.overlay.render(mode: .allWindows, entries: entries, selected: 0)
     try await Task.sleep(for: .milliseconds(20))
-    guard ui.cards.allSatisfy({ $0.browserBadge.isHidden }) else {
+    guard ui.overlay.cards.allSatisfy({ $0.browserBadge.isHidden }) else {
       throw UiError("Hidden or retired favicon results leaked into a new session")
     }
   }

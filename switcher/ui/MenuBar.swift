@@ -1,8 +1,39 @@
 import AppKit
 import ServiceManagement
 
-extension SwitcherUI: NSMenuDelegate {
-  func configureMenuBar() {
+@MainActor
+final class MenuBarController: NSObject, NSMenuDelegate {
+  let status: NSStatusItem
+  let notice = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+  private(set) var noticeDismissalTask: Task<Void, Never>?
+  let inputPermission = NSMenuItem(
+    title: "Input Monitoring settings...", action: nil, keyEquivalent: "")
+  let launchAtLogin = NSMenuItem(
+    title: "Launch at Login", action: nil, keyEquivalent: "")
+  let loginSettings = NSMenuItem(
+    title: "Login Items settings...", action: nil, keyEquivalent: "")
+  let versionDescription =
+    "tiny-switcher \(BuildInfo.version) (build \(BuildInfo.build), \(BuildInfo.revision))"
+  private let pasteboard: NSPasteboard
+  private let loginItem: any LoginItemManaging
+  private let capture: any WindowCapturing
+  private(set) var previewPermissionTask: Task<Void, Never>?
+  private let openURL: (URL) -> Bool
+  private let output: ResponseOutput
+  private let onNotice: (String?) -> Void
+
+  init(
+    capture: any WindowCapturing, loginItem: any LoginItemManaging, pasteboard: NSPasteboard,
+    openURL: @escaping (URL) -> Bool, output: ResponseOutput, onNotice: @escaping (String?) -> Void
+  ) {
+    self.capture = capture
+    self.loginItem = loginItem
+    self.pasteboard = pasteboard
+    self.openURL = openURL
+    self.output = output
+    self.onNotice = onNotice
+    status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    super.init()
     status.button?.image = NSImage(
       systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "tiny-switcher")
     status.button?.setAccessibilityLabel("tiny-switcher")
@@ -161,21 +192,32 @@ extension SwitcherUI: NSMenuDelegate {
   }
 
   @objc private func openAccessibility() {
-    guard send(.requestAccessibility) else { return }
+    guard output.send(.requestAccessibility) else { return }
     openPrivacy("Privacy_Accessibility")
   }
 
   @objc private func openInputMonitoring() {
-    guard send(.requestInputMonitoring) else { return }
+    guard output.send(.requestInputMonitoring) else { return }
     openPrivacy("Privacy_ListenEvent")
   }
 
   @objc private func openFaviconAccess() {
-    guard send(.requestFaviconAccess) else { return }
+    guard output.send(.requestFaviconAccess) else { return }
     showNotice("Checking Safari favicon cache access...")
   }
 
-  func openPrivacy(_ pane: String) {
+  func reportFaviconAccess(_ available: Bool) {
+    if available {
+      showNotice("Safari favicon cache is readable.")
+    } else {
+      showNotice(
+        "Cannot read Safari's favicon cache. Add tiny-switcher in Full Disk Access, enable it, then restart."
+      )
+      openPrivacy("Privacy_AllFiles")
+    }
+  }
+
+  private func openPrivacy(_ pane: String) {
     guard
       let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)"),
       openURL(url)
@@ -186,22 +228,17 @@ extension SwitcherUI: NSMenuDelegate {
   }
 
   @objc private func quit() {
-    send(.quit)
+    output.send(.quit)
     NSApplication.shared.terminate(nil)
   }
 
   func clearNotice() {
     noticeDismissalTask?.cancel()
     noticeDismissalTask = nil
-    panelMessage.isHidden = true
+    onNotice(nil)
     notice.isHidden = true
     notice.title = ""
     notice.toolTip = nil
-  }
-
-  func showError(_ message: String) {
-    hide()
-    showNotice(message)
   }
 
   func showNotice(_ message: String) {
@@ -211,10 +248,6 @@ extension SwitcherUI: NSMenuDelegate {
     notice.title = String(message.prefix(100))
     notice.toolTip = message
     log(message)
-    if visible {
-      panelMessage.stringValue = message
-      panelMessage.toolTip = message
-      panelMessage.isHidden = false
-    }
+    onNotice(message)
   }
 }

@@ -21,10 +21,10 @@ extension SwitcherUI {
     guard output == [Data("READY\n".utf8)] else {
       throw UiError("Readiness bypassed the shared output or was sent twice")
     }
-    guard let menu = ui.status.menu else { throw UiError("Menu missing") }
+    guard let menu = ui.menuBar.status.menu else { throw UiError("Menu missing") }
     guard
       menu.item(withTitle: "Allow control of this Mac...")?.toolTip
-        == "Turn on tiny-switcher under \(SwitcherUI.controlSettingsName)."
+        == "Turn on tiny-switcher under \(MenuBarController.controlSettingsName)."
     else { throw UiError("Control permission does not name its settings page") }
     for (title, expected) in [
       ("Allow control of this Mac...", "REQUEST_ACCESSIBILITY\n"),
@@ -42,17 +42,17 @@ extension SwitcherUI {
       let opened = settings.count
       menu.performActionForItem(at: menu.index(of: item))
       guard output.count == count, settings.count == opened,
-        ui.notice.toolTip?.contains("Fixture broken pipe") == true
+        ui.menuBar.notice.toolTip?.contains("Fixture broken pipe") == true
       else { throw UiError("Failed permission output was presented as success") }
       fail = false
     }
-    guard ui.send(.quit), output.last == Data("QUIT\n".utf8) else {
+    guard ui.output.send(.quit), output.last == Data("QUIT\n".utf8) else {
       throw UiError("Quit response did not use shared output")
     }
     let broken = SwitcherUI(
       capture: FixtureCapture(), responseOutput: { _ in throw UiError("Fixture broken pipe") })
     broken.applicationDidFinishLaunching(notification)
-    guard broken.notice.toolTip?.contains("Fixture broken pipe") == true else {
+    guard broken.menuBar.notice.toolTip?.contains("Fixture broken pipe") == true else {
       throw UiError("Failed readiness write was not reported")
     }
     let pipe = Pipe()
@@ -60,7 +60,8 @@ extension SwitcherUI {
     let closed = SwitcherUI(
       capture: FixtureCapture(),
       responseOutput: { try pipe.fileHandleForWriting.write(contentsOf: $0) })
-    guard !closed.send(.quit), closed.notice.toolTip?.contains("Cannot send UI response") == true
+    guard !closed.output.send(.quit),
+      closed.menuBar.notice.toolTip?.contains("Cannot send UI response") == true
     else { throw UiError("Broken output pipe was not surfaced") }
     try pipe.fileHandleForWriting.close()
   }
@@ -71,18 +72,19 @@ extension SwitcherUI {
     let entry = Entry(
       pid: getpid(), windowID: 42, title: "Fixture", appName: "Test", minimized: false,
       closed: false, fullscreen: nil)
-    ui.sessionGeneration = 1
-    ui.show(mode: .allWindows, entries: [entry], selected: 0)
+    ui.overlay.sessionGeneration = 1
+    ui.overlay.show(mode: .allWindows, entries: [entry], selected: 0)
     output.removeAll()
-    defer { ui.hide() }
-    let card = ui.cards[0]
+    defer { ui.overlay.hide() }
+    let card = ui.overlay.cards[0]
     let buttonPoint = card.convert(
       NSPoint(x: card.closeButton.frame.midX, y: card.closeButton.frame.midY), to: card.superview)
-    guard card.hitTest(buttonPoint) === card.closeButton, !ui.panel.ignoresMouseEvents else {
+    guard card.hitTest(buttonPoint) === card.closeButton, !ui.overlay.panel.ignoresMouseEvents
+    else {
       throw UiError("Close button is not independently clickable")
     }
     card.closeButton.performClick(nil)
-    guard output.count == 1, ui.panel.isVisible, ui.cards.count == 1 else {
+    guard output.count == 1, ui.overlay.panel.isVisible, ui.overlay.cards.count == 1 else {
       throw UiError("Closing a tile selected it or optimistically removed it")
     }
     let close = try JSONSerialization.jsonObject(with: output[0]) as? [String: Any]
@@ -94,7 +96,7 @@ extension SwitcherUI {
     guard let body = card.hitTest(previewPoint), body === card,
       let click = NSEvent.mouseEvent(
         with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-        windowNumber: ui.panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+        windowNumber: ui.overlay.panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
         pressure: 1)
     else { throw UiError("Preview body is not clickable") }
     body.mouseDown(with: click)
@@ -103,18 +105,19 @@ extension SwitcherUI {
     guard select?["command"] as? String == "select" else {
       throw UiError("Preview click did not select its target")
     }
-    ui.hide()
-    ui.sessionGeneration = 2
-    ui.show(mode: .allWindows, entries: [entry], selected: 0)
+    ui.overlay.hide()
+    ui.overlay.sessionGeneration = 2
+    ui.overlay.show(mode: .allWindows, entries: [entry], selected: 0)
     let beforeRetiredClick = output.count
     card.closeButton.performClick(nil)
     guard output.count == beforeRetiredClick else {
       throw UiError("Retired tile sent an action into a new session")
     }
-    ui.show(mode: .appWindows, entries: [], selected: 0)
-    ui.showNotice("Fixture close refused")
-    guard ui.panel.isVisible, ui.cards.isEmpty,
-      ui.panelMessage.stringValue == "Fixture close refused", !ui.panelMessage.isHidden
+    ui.overlay.show(mode: .appWindows, entries: [], selected: 0)
+    ui.menuBar.showNotice("Fixture close refused")
+    guard ui.overlay.panel.isVisible, ui.overlay.cards.isEmpty,
+      ui.overlay.panelMessage.stringValue == "Fixture close refused",
+      !ui.overlay.panelMessage.isHidden
     else { throw UiError("Empty grid or action error dismissed the switcher") }
   }
 }
