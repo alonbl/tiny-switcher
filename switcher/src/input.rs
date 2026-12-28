@@ -97,6 +97,16 @@ struct Keys {
 }
 
 impl Keys {
+    fn recover(&mut self, down: impl Fn(i64) -> bool) {
+        self.active = false;
+        self.awaiting_open = false;
+        self.overlay_open = false;
+        self.latest_cycle = 0;
+        self.swallowed.retain(|key| down(*key));
+        self.forwarded.retain(|key| down(*key));
+        self.cycling.retain(|key| down(*key));
+    }
+
     fn input(&mut self, action: Action, repeating: bool) -> Result<Input> {
         let input = if matches!(action, Action::Cycle(..)) && repeating && self.latest_cycle != 0 {
             Input {
@@ -222,6 +232,7 @@ unsafe extern "C" {
         info: *mut c_void,
     ) -> CFMachPortRef;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     fn CGEventGetFlags(event: CGEventRef) -> u64;
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
 }
@@ -250,7 +261,11 @@ extern "C" fn callback(
     // The box outlives the tap and is accessed only on its dedicated run-loop thread.
     let state = unsafe { &mut *info.cast::<TapState>() };
     if kind == 0xffff_fffe || kind == 0xffff_ffff {
-        state.keys.active = false;
+        const HID_SYSTEM_STATE: i32 = 1;
+        state.keys.recover(|key| {
+            u16::try_from(key)
+                .is_ok_and(|code| unsafe { CGEventSourceKeyState(HID_SYSTEM_STATE, code) })
+        });
         eprintln!("tiny-switcher: event tap disabled; cancelling selection and re-enabling");
         if let Err(error) = state.send(Action::Cancel, false) {
             eprintln!("tiny-switcher: cannot queue tap cancellation: {error}; stopping");

@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn tap_recovery_preserves_held_keyups_but_retires_missed_releases() {
+    let mut keys = Keys::default();
+    keys.handle(10, 1, 0);
+    keys.handle(10, 48, CMD);
+    keys.handle(10, 4, CMD);
+    keys.recover(|key| key != 48);
+    assert!(!keys.suppresses_input());
+    assert_eq!(keys.handle(12, 0, 0), (false, None));
+    assert_eq!(keys.handle(11, 4, 0), (true, None));
+    assert_eq!(keys.handle(11, 1, 0), (false, None));
+    assert_eq!(
+        keys.handle(10, 48, CMD),
+        (true, Some(Action::Cycle(Mode::AllWindows, false)))
+    );
+}
+
+#[test]
 fn open_overlay_accepts_escape_and_return() {
     let mut keys = Keys {
         overlay_open: true,
