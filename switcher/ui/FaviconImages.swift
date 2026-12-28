@@ -1,8 +1,21 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 
 actor FaviconImages {
+  struct Identity: Equatable, Sendable {
+    let pageID: UInt64
+    let digest: SHA256.Digest?
+    let status: String
+  }
+
+  func identity(for result: Favicon) -> Identity? {
+    guard !Task.isCancelled, let pageID = result.pageID else { return nil }
+    return Identity(
+      pageID: pageID, digest: result.data.map { SHA256.hash(data: $0) }, status: result.status)
+  }
+
   private struct Cached {
     let image: CGImage
     let data: Data

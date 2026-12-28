@@ -172,6 +172,12 @@ extension WindowCard {
       reopened.icon.toolTip == changed.status
     else { throw UiError("A cache miss requested a duplicate retry or restored a stale icon") }
     reopened.favicon(initial, images: images)
+    reopened.favicon(changed, images: images)
+    try await Task.sleep(for: .milliseconds(20))
+    guard reopened.browserBadge.isHidden, reopened.icon.toolTip == changed.status else {
+      throw UiError("An obsolete asynchronous identity check restored a previous page")
+    }
+    reopened.favicon(initial, images: images)
     reopened.clearFavicon()
     try await Task.sleep(for: .milliseconds(20))
     guard reopened.browserBadge.isHidden, reopenedRetries == 0 else {
