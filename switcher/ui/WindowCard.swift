@@ -21,12 +21,7 @@ final class WindowCard: NSView {
   let icon = NSImageView()
   let browserBadge = NSImageView()
   var appIcon: NSImage?
-  private var faviconTask: Task<Void, Never>?
-  private var faviconPage: UInt64?
-  private var faviconIdentity: FaviconImages.Identity?
-  private var faviconRetryAt: TimeInterval?
-  private var faviconError: String?
-  var onFaviconRetry: ((UInt64) -> Void)?
+  let faviconPresentation = FaviconPresentation()
   let closeButton = CloseButton()
   var onSelect: (() -> Void)?
   var onClose: (() -> Void)?
@@ -170,12 +165,11 @@ final class WindowCard: NSView {
   @objc private func closeClicked() { onClose?() }
 
   func clearFavicon() {
-    faviconTask?.cancel()
-    faviconTask = nil
-    faviconPage = nil
-    faviconIdentity = nil
-    faviconRetryAt = nil
-    faviconError = nil
+    faviconPresentation.clear()
+    showAppIcon()
+  }
+
+  private func showAppIcon() {
     icon.image = appIcon
     icon.imageScaling = .scaleProportionallyUpOrDown
     icon.toolTip = nil
@@ -197,62 +191,11 @@ final class WindowCard: NSView {
     _ result: Favicon, images: FaviconImages,
     now: TimeInterval = ProcessInfo.processInfo.systemUptime
   ) {
-    if result.pageID == nil || faviconPage != result.pageID {
-      clearFavicon()
-    } else {
-      faviconTask?.cancel()
-    }
-    guard let pageID = result.pageID else {
-      icon.toolTip = result.status
-      return
-    }
-    faviconPage = pageID
-    faviconTask = Task { [weak self] in
-      guard let identity = await images.identity(for: result),
-        !Task.isCancelled, let self
-      else { return }
-      if faviconIdentity == identity {
-        if let deadline = faviconRetryAt, now >= deadline {
-          faviconRetryAt = now + 0.5
-          onFaviconRetry?(pageID)
-        }
-        return
-      }
-      if browserBadge.isHidden { icon.toolTip = result.status }
-      let previous = await images.previousImage(for: pageID)
-      guard !Task.isCancelled else { return }
-      if let previous, self.browserBadge.isHidden {
-        self.showFavicon(previous)
-      }
-      guard result.data != nil else {
-        faviconIdentity = identity
-        faviconRetryAt = nil
-        // Rust already schedules retries for cache misses.
-        if !self.browserBadge.isHidden {
-          self.icon.toolTip = "Previous favicon; \(result.status)"
-        }
-        return
-      }
-      do {
-        let image = try await images.image(for: result)
-        guard !Task.isCancelled else { return }
-        faviconIdentity = identity
-        faviconRetryAt = nil
-        self.showFavicon(image)
-        self.icon.toolTip = result.status
-        self.faviconError = nil
-      } catch is CancellationError {
-      } catch {
-        guard !Task.isCancelled else { return }
-        faviconIdentity = identity
-        self.faviconRetryAt = now + 0.5
-        let detail = (error as? UiError)?.description ?? error.localizedDescription
-        let status = "Favicon unavailable: \(detail); retrying"
-        self.icon.toolTip =
-          self.browserBadge.isHidden ? status : "Previous favicon; \(status)"
-        if self.faviconError != status { log(status) }
-        self.faviconError = status
-        self.onFaviconRetry?(pageID)
+    faviconPresentation.apply(result, images: images, now: now) { [weak self] update in
+      switch update {
+      case .appIcon: self?.showAppIcon()
+      case .image(let image): self?.showFavicon(image)
+      case .status(let text): self?.icon.toolTip = text
       }
     }
   }

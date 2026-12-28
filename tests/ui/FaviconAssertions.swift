@@ -108,7 +108,7 @@ extension WindowCard {
     let images = FaviconImages()
     let card = WindowCard(entry: entry)
     var retries = 0
-    card.onFaviconRetry = { if $0 == 1 { retries += 1 } }
+    card.faviconPresentation.onRetry = { if $0 == 1 { retries += 1 } }
     func wait(_ condition: () -> Bool) async throws {
       let deadline = ProcessInfo.processInfo.systemUptime + 3
       while !condition() {
@@ -136,6 +136,8 @@ extension WindowCard {
       throw UiError("Failed refresh did not retain and label the previous favicon")
     }
     card.favicon(missing, images: images, now: 1.1)
+    await card.faviconPresentation.task?.value
+    guard retries == 1 else { throw UiError("Duplicate payload retried before its deadline") }
     card.favicon(missing, images: images, now: 1.5)
     try await wait { retries == 2 }
     card.favicon(initial, images: images, now: 1.6)
@@ -154,7 +156,7 @@ extension WindowCard {
       status: "Cache temporarily missing")
     let reopened = WindowCard(entry: entry)
     var reopenedRetries = 0
-    reopened.onFaviconRetry = { _ in reopenedRetries += 1 }
+    reopened.faviconPresentation.onRetry = { _ in reopenedRetries += 1 }
     reopened.favicon(cacheMiss, images: images)
     try await wait { !reopened.browserBadge.isHidden }
     guard reopenedRetries == 0,
@@ -167,19 +169,22 @@ extension WindowCard {
     guard reopened.browserBadge.isHidden, reopened.icon.image === reopened.appIcon else {
       throw UiError("Page change retained the old page's favicon")
     }
-    try await Task.sleep(for: .milliseconds(20))
+    await reopened.faviconPresentation.task?.value
     guard reopened.browserBadge.isHidden, reopenedRetries == 0,
       reopened.icon.toolTip == changed.status
     else { throw UiError("A cache miss requested a duplicate retry or restored a stale icon") }
     reopened.favicon(initial, images: images)
+    let superseded = reopened.faviconPresentation.task
     reopened.favicon(changed, images: images)
-    try await Task.sleep(for: .milliseconds(20))
+    await superseded?.value
+    await reopened.faviconPresentation.task?.value
     guard reopened.browserBadge.isHidden, reopened.icon.toolTip == changed.status else {
       throw UiError("An obsolete asynchronous identity check restored a previous page")
     }
     reopened.favicon(initial, images: images)
+    let retired = reopened.faviconPresentation.task
     reopened.clearFavicon()
-    try await Task.sleep(for: .milliseconds(20))
+    await retired?.value
     guard reopened.browserBadge.isHidden, reopenedRetries == 0 else {
       throw UiError("Cancelled favicon task changed a retired card")
     }
