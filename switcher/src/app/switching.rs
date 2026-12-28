@@ -305,8 +305,11 @@ impl App {
         if let Some(session) = self.session.as_mut()
             && session.refresh(entries)
         {
+            if let Err(error) = self.ui.update_snapshot(session) {
+                // Subsequent index-only selections require this exact snapshot.
+                return self.cancel_session(Some(&format!("Cannot update switcher: {error:#}")));
+            }
             self.browser_icons.changed();
-            self.ui.update_snapshot(session)?;
         }
         self.overlay_revision = revision;
         self.overlay_refresh = Instant::now() + super::OVERLAY_REFRESH;

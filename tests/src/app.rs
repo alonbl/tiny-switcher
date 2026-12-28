@@ -93,6 +93,22 @@ fn expect_selection(app: &App, events: &std::sync::mpsc::Receiver<Event>, id: u3
 }
 
 #[test]
+fn rejected_refresh_retires_the_session_before_another_selection() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    expect_layout(&mut app, &events);
+    let generation = app.ui.generation();
+    let pid = std::process::id() as i32;
+    app.tracker.apps.get_mut(&pid).unwrap().info.name = "x".repeat(1024 * 1024);
+    app.overlay_revision = u64::MAX;
+    app.refresh_overlay().unwrap();
+    assert!(app.session.is_none());
+    assert!(!app.ui.accepts(generation));
+    app.action(Action::Navigate(Direction::Right)).unwrap();
+    app.action(Action::Commit).unwrap();
+}
+
+#[test]
 fn unchanged_inventory_skips_refresh_until_a_tracked_app_exits() {
     let (_directory, events, mut app) = make_fixture(true);
     app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
