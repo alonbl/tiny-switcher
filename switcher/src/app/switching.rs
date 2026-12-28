@@ -285,7 +285,7 @@ impl App {
         }
         self.pending_close = None;
         match action {
-            Action::CloseRequested => self.watch_close(),
+            Action::CloseRequested => self.watch_close(input.pressed_at, now, native::frontmost),
             Action::Cycle(mode, reverse) => {
                 let result = self.cycle(mode, reverse, input);
                 if self.switching.startup.is_none() {

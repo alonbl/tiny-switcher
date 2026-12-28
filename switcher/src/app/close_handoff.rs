@@ -30,10 +30,17 @@ impl PendingClose {
 }
 
 impl App {
-    pub(super) fn watch_close(&mut self) -> Result<()> {
+    pub(super) fn watch_close(
+        &mut self,
+        pressed_at: Instant,
+        now: Instant,
+        frontmost: impl FnOnce() -> Result<Option<i32>>,
+    ) -> Result<()> {
         self.history.cancel_focus();
-        if self.switching.session.is_none()
-            && let Some(pid) = native::frontmost()?
+        let deadline = pressed_at + CLOSE_CONFIRMATION_TIMEOUT;
+        if now < deadline
+            && self.switching.session.is_none()
+            && let Some(pid) = frontmost()?
             && let Some(app) = self.tracker.apps.get(&pid)
             && let Some(window) = app.windows.iter().find(|window| {
                 self.history.current_window(pid) == Some(window.key.id) || app.windows.len() == 1
@@ -41,13 +48,12 @@ impl App {
         {
             #[cfg(debug_assertions)]
             eprintln!("tiny-switcher: watching Cmd-W closure of {:?}", window.key);
-            let now = Instant::now();
             self.pending_close = Some(PendingClose {
                 window: window.clone(),
                 stage: CloseStage::WaitingForClose {
-                    next_check: now + CLOSE_POLL,
+                    next_check: pressed_at + CLOSE_POLL,
                 },
-                deadline: now + CLOSE_CONFIRMATION_TIMEOUT,
+                deadline,
             });
         }
         Ok(())
