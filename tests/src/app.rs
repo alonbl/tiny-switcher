@@ -602,6 +602,33 @@ fn sleep_retires_inflight_discovery_even_if_results_arrive_after_unlock() {
 }
 
 #[test]
+fn verification_timeout_requires_fresh_focus_before_cycling_in_the_same_app() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let target = app.history.pending_focus().unwrap();
+    let now = Instant::now();
+    app.history
+        .expect_focus(target, SessionGeneration::INITIAL, now);
+    assert!(!app.history.observe(target.pid, Some(20)));
+    app.check_focus_transition(
+        now + Duration::from_secs(3),
+        || Ok(Some(target.pid)),
+        |_| Err(anyhow::anyhow!("AX timeout")),
+    )
+    .unwrap();
+    assert_eq!(app.history.pending_focus(), None);
+    assert_eq!(app.history.current_focus(), Some((target.pid, None)));
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, target.pid);
+    let input = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.cycle_for_frontmost(Mode::AppWindows, false, input, Some(target.pid))
+        .unwrap();
+    assert!(app.switching.session.is_none());
+    assert!(app.switching.active());
+    app.observe_focus(&mut EventBatch::default(), target.pid, Some(20));
+    assert_eq!(app.history.current_window(target.pid), Some(20));
+    assert!(app.activation_read.is_none());
+}
+
+#[test]
 fn verification_without_a_focused_window_retires_the_older_activation_read() {
     let (_directory, _events, mut app) = make_fixture(true);
     let target = app.history.pending_focus().unwrap();

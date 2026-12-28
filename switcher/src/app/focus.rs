@@ -82,6 +82,7 @@ impl App {
         };
         // A staged read may still hold the window from before this verification.
         self.activation_read = None;
+        let mut verified_front = None;
         let observed = (|| -> Result<_> {
             let Some(pid) = frontmost()? else {
                 return Ok((None, None));
@@ -92,6 +93,7 @@ impl App {
                 self.activation_read = front.map(native::ActivationRead::new);
                 return Ok((front, None));
             }
+            verified_front = front;
             Ok((front, focused?))
         })();
         let message = match observed {
@@ -105,7 +107,7 @@ impl App {
                 )
             }
             Err(error) => {
-                self.history.cancel_focus();
+                self.refresh_foreground(verified_front);
                 format!("Cannot verify selected window focus: {error:#}")
             }
         };
