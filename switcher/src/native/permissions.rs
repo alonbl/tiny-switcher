@@ -61,7 +61,7 @@ impl Permissions {
         match self.missing_permission(tap_unavailable) {
             None => None,
             Some(Permission::Accessibility) => Some(
-                "Accessibility is not granted to tiny-switcher. Use Accessibility settings in the menu bar.",
+                "tiny-switcher needs your permission to switch windows. Choose \"Allow control of this Mac...\" in its menu bar menu.",
             ),
             Some(Permission::InputMonitoring) => Some(
                 "Keyboard-event access is blocked for tiny-switcher. Use Input Monitoring settings in the menu bar.",

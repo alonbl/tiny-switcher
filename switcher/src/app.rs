@@ -663,7 +663,7 @@ pub fn run() -> Result<()> {
         if changed || attempt_tap {
             app.ui.permissions(permissions, permissions.accessibility)?;
             app.ui.error(permissions.missing_message(permissions.accessibility).unwrap_or(
-                "Cannot create the hotkey event tap despite reported permissions. Restart tiny-switcher; if this persists, review Accessibility settings.",
+                "Cannot create the hotkey event tap despite reported permissions. Restart tiny-switcher; if this persists, choose \"Allow control of this Mac...\" in its menu bar menu.",
             ))?;
             last_permissions = Some(permissions);
         }

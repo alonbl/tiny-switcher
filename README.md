@@ -133,7 +133,9 @@ Homebrew does not bypass Gatekeeper.
 
 Grant permissions in **System Settings > Privacy & Security**:
 
-- **Accessibility:** enable tiny-switcher for window switching.
+- **System & App Protection Override** (macOS 27.3 or newer; **Accessibility** on
+  older versions): use **Allow control of this Mac...** in the app menu, then
+  enable tiny-switcher for window switching.
 - **Input Monitoring:** grant access only if tiny-switcher requests it for
   hotkeys; a separate grant is not always needed.
 - **Screen Recording:** use **Enable window previews...** in the app menu
@@ -151,7 +153,7 @@ permission message.
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
 | macOS blocks launch            | Follow [first-launch approval](#first-launch-and-permissions). On a managed Mac, contact your administrator if approval is restricted. |
 | App opens without a window     | Look for tiny-switcher in the menu bar. The switcher overlay appears when you use its shortcuts.                                       |
-| Menu works, hotkeys do not     | Check Accessibility and any Input Monitoring request in the app menu.                                                                  |
+| Menu works, hotkeys do not     | Use **Allow control of this Mac...** and any Input Monitoring request in the app menu.                                                 |
 | Switching works, previews fail | Enable window previews, approve Screen Recording, and restart. Hover over a tile's error for details; some windows cannot be captured. |
 
 ## Compatibility and limitations

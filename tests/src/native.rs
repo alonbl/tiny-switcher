@@ -92,6 +92,16 @@ fn accessibility_setup_precedes_optional_input_monitoring() {
             expected.is_some()
         );
     }
+    let missing = Permissions {
+        accessibility: false,
+        listen_access: false,
+    };
+    assert!(
+        missing
+            .missing_message(false)
+            .unwrap()
+            .contains("\"Allow control of this Mac...\"")
+    );
 }
 
 #[test]

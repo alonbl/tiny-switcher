@@ -115,9 +115,10 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
     menu.addItem(notice)
     menu.addItem(.separator())
     let accessibility = menu.addItem(
-      withTitle: "Accessibility settings...", action: #selector(openAccessibility),
+      withTitle: "Allow control of this Mac...", action: #selector(openAccessibility),
       keyEquivalent: "")
     accessibility.target = self
+    accessibility.toolTip = "Turn on tiny-switcher under \(Self.controlSettingsName)."
     inputPermission.action = #selector(openInputMonitoring)
     inputPermission.target = self
     inputPermission.isHidden = true
@@ -247,6 +248,12 @@ final class SwitcherUI: NSObject, NSApplicationDelegate, NSMenuDelegate {
       }
       openPrivacy("Privacy_ScreenCapture")
     }
+  }
+
+  // macOS 27.3 renamed this page; its "Accessibility" page now lists only assistive apps.
+  static var controlSettingsName: String {
+    if #available(macOS 27.3, *) { return "System & App Protection Override" }
+    return "Accessibility"
   }
 
   @objc private func openAccessibility() {

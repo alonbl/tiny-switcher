@@ -342,8 +342,12 @@ extension SwitcherUI {
       throw UiError("Readiness bypassed the shared output or was sent twice")
     }
     guard let menu = ui.status.menu else { throw UiError("Menu missing") }
+    guard
+      menu.item(withTitle: "Allow control of this Mac...")?.toolTip
+        == "Turn on tiny-switcher under \(SwitcherUI.controlSettingsName)."
+    else { throw UiError("Control permission does not name its settings page") }
     for (title, expected) in [
-      ("Accessibility settings...", "REQUEST_ACCESSIBILITY\n"),
+      ("Allow control of this Mac...", "REQUEST_ACCESSIBILITY\n"),
       ("Input Monitoring settings...", "REQUEST_INPUT_MONITORING\n"),
       ("Browser favicons: Full Disk Access...", "REQUEST_FAVICON_ACCESS\n"),
     ] {
