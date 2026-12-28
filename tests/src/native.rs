@@ -146,6 +146,73 @@ fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
     assert_eq!(history.current_window(1), Some(11));
 }
 
+fn tracked_app() -> TrackedApp {
+    TrackedApp::new(AppInfo {
+        pid: std::process::id() as i32,
+        name: "Fixture".into(),
+        hidden: false,
+        browser: None,
+    })
+}
+
+#[test]
+fn failed_application_keeps_unknown_placeholder_and_retries_even_if_observer_fails() {
+    let now = Instant::now();
+    let mut tracker = Tracker::default();
+    let app = tracked_app();
+    let pid = app.info.pid;
+    tracker.apps.insert(pid, app);
+    assert!(
+        tracker
+            .apps
+            .get_mut(&pid)
+            .unwrap()
+            .initialize(
+                now,
+                |_| bail!("timeout"),
+                |_, _, _| unreachable!(),
+                |_, _| unreachable!()
+            )
+            .is_err()
+    );
+    assert!(!tracker.app_windows_closed(pid));
+    let tracked = tracker.apps.get_mut(&pid).unwrap();
+    tracked
+        .initialize(
+            now + Duration::from_secs(1),
+            |_| unreachable!(),
+            |_, _, _| unreachable!(),
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+    tracked
+        .initialize(
+            now + Duration::from_secs(2),
+            Element::application,
+            |_, _, retry| {
+                assert!(retry);
+                bail!("observer unavailable")
+            },
+            |_, _| Ok(vec![cached_window(42, "Available")]),
+        )
+        .unwrap();
+    assert_eq!(tracked.windows[0].key.id, 42);
+    let mut retried = false;
+    tracked
+        .initialize(
+            now + Duration::from_secs(4),
+            |_| unreachable!(),
+            |_, _, _| {
+                retried = true;
+                bail!("observer unavailable")
+            },
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+    assert!(retried);
+    assert_eq!(tracked.windows.len(), 1);
+}
+
 fn cached_window(id: u32, title: &str) -> Window {
     let pid = std::process::id() as i32;
     Window {

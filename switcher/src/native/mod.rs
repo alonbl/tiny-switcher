@@ -560,9 +560,10 @@ impl Window {
 pub struct TrackedApp {
     pub info: AppInfo,
     pub windows: Vec<Window>,
-    app: Element,
+    app: Option<Element>,
     windows_readable: bool,
-    _observer: Observer,
+    observer: Option<Observer>,
+    retry_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -596,7 +597,7 @@ impl Tracker {
                 app.info.browser == Some(Browser::Firefox)
                     && scope.is_none_or(|pid| pid == app.info.pid)
             })
-            .map(|app| (app.info.pid, app.app.clone()))
+            .filter_map(|app| app.app.clone().map(|element| (app.info.pid, element)))
             .collect();
         retry_document(
             self.apps
@@ -632,23 +633,18 @@ impl Tracker {
             self.apps.remove(pid);
         }
         for info in infos {
-            if let Some(tracked) = self.apps.get_mut(&info.pid) {
-                tracked._observer.retry(info.pid, &tracked.app);
-                tracked.info = info;
-            } else {
-                let app = Element::application(info.pid)?;
-                let observer = observer(info.pid, &app)?;
-                let mut tracked = TrackedApp {
-                    info,
-                    windows: Vec::new(),
-                    app,
-                    windows_readable: false,
-                    _observer: observer,
-                };
-                if let Err(error) = tracked.refresh() {
-                    eprintln!("tiny-switcher: {}: {error:#}", tracked.info.name);
-                }
-                self.apps.insert(tracked.info.pid, tracked);
+            let tracked = self
+                .apps
+                .entry(info.pid)
+                .or_insert_with(|| TrackedApp::new(info.clone()));
+            tracked.info = info;
+            if let Err(error) =
+                tracked.initialize(Instant::now(), Element::application, observer, windows)
+            {
+                eprintln!(
+                    "tiny-switcher: {}: {error:#}; will retry",
+                    tracked.info.name
+                );
             }
         }
         self.closed_windows.retain(|key| {
@@ -825,8 +821,68 @@ fn retry_document<'a>(
 }
 
 impl TrackedApp {
+    fn new(info: AppInfo) -> Self {
+        Self {
+            info,
+            windows: Vec::new(),
+            app: None,
+            windows_readable: false,
+            observer: None,
+            retry_at: None,
+        }
+    }
+
+    fn initialize(
+        &mut self,
+        now: Instant,
+        application: impl FnOnce(i32) -> Result<Element>,
+        observe: impl FnOnce(i32, &Element, bool) -> Result<Observer>,
+        enumerate: impl FnOnce(&Element, &AppInfo) -> Result<Vec<Window>>,
+    ) -> Result<()> {
+        let pid = self.info.pid;
+        if let (Some(observer), Some(app)) = (&mut self.observer, &self.app) {
+            observer.retry(pid, app);
+            if self.windows_readable {
+                return Ok(());
+            }
+        }
+        if self.retry_at.is_some_and(|due| now < due) {
+            return Ok(());
+        }
+        let retrying = self.retry_at.is_some();
+        self.retry_at = Some(now + Duration::from_secs(2));
+        if self.app.is_none() {
+            self.app = Some(application(pid)?);
+        }
+        let app = self.app.as_ref().context("Missing AX application")?;
+        if self.observer.is_none() {
+            match observe(pid, app, retrying) {
+                Ok(observer) => {
+                    for window in &self.windows {
+                        Self::subscribe(&observer, window);
+                    }
+                    self.observer = Some(observer);
+                }
+                Err(error) => {
+                    eprintln!("tiny-switcher: PID {pid}: {error:#}; will retry");
+                    if self.windows_readable {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        let result = enumerate(app, &self.info);
+        self.windows_readable = result.is_ok();
+        self.adopt(result?);
+        if self.observer.is_some() {
+            self.retry_at = None;
+        }
+        Ok(())
+    }
+
     fn refresh(&mut self) -> Result<()> {
-        let result = windows(&self.app, &self.info);
+        let app = self.app.as_ref().context("AX application unavailable")?;
+        let result = windows(app, &self.info);
         self.windows_readable = result.is_ok();
         let windows = result?;
         self.adopt(windows);
@@ -834,34 +890,39 @@ impl TrackedApp {
     }
 
     fn adopt(&mut self, windows: Vec<Window>) {
-        for window in &windows {
-            if self.windows.iter().any(|w| w.key == window.key) {
-                continue;
-            }
-            for name in [
-                "AXUIElementDestroyed",
-                "AXTitleChanged",
-                "AXWindowMiniaturized",
-                "AXWindowDeminiaturized",
-            ] {
-                let notification = CFString::new(name);
-                let result = unsafe {
-                    AXObserverAddNotification(
-                        self._observer.raw,
-                        window.element.raw(),
-                        notification.as_concrete_TypeRef(),
-                        ptr::null_mut(),
-                    )
-                };
-                if result != kAXErrorSuccess && result != kAXErrorNotificationAlreadyRegistered {
-                    eprintln!(
-                        "tiny-switcher: window {}: {name} subscription failed ({result})",
-                        window.key.id
-                    );
+        if let Some(observer) = &self.observer {
+            for window in &windows {
+                if !self.windows.iter().any(|w| w.key == window.key) {
+                    Self::subscribe(observer, window);
                 }
             }
         }
         merge_windows(&mut self.windows, windows);
+    }
+
+    fn subscribe(observer: &Observer, window: &Window) {
+        for name in [
+            "AXUIElementDestroyed",
+            "AXTitleChanged",
+            "AXWindowMiniaturized",
+            "AXWindowDeminiaturized",
+        ] {
+            let notification = CFString::new(name);
+            let result = unsafe {
+                AXObserverAddNotification(
+                    observer.raw,
+                    window.element.raw(),
+                    notification.as_concrete_TypeRef(),
+                    ptr::null_mut(),
+                )
+            };
+            if result != kAXErrorSuccess && result != kAXErrorNotificationAlreadyRegistered {
+                eprintln!(
+                    "tiny-switcher: window {}: {name} subscription failed ({result})",
+                    window.key.id
+                );
+            }
+        }
     }
 }
 

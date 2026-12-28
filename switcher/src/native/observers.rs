@@ -91,19 +91,21 @@ impl Observer {
             }
         });
         if recovered {
-            match frontmost() {
-                Ok(Some(front)) if front == pid => match focused(pid) {
-                    Ok(window) => emit(Event::Focus(pid, window)),
-                    Err(error) => {
-                        eprintln!(
-                            "tiny-switcher: focus after observer recovery PID {pid}: {error:#}"
-                        );
-                    }
-                },
-                Ok(_) => {}
+            Self::resync_focus(pid);
+        }
+    }
+
+    fn resync_focus(pid: i32) {
+        match frontmost() {
+            Ok(Some(front)) if front == pid => match focused(pid) {
+                Ok(window) => emit(Event::Focus(pid, window)),
                 Err(error) => {
-                    eprintln!("tiny-switcher: frontmost app after observer recovery: {error:#}");
+                    eprintln!("tiny-switcher: focus after observer recovery PID {pid}: {error:#}");
                 }
+            },
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("tiny-switcher: frontmost app after observer recovery: {error:#}");
             }
         }
     }
@@ -170,7 +172,7 @@ fn report_focus(pid: i32, regular: bool) {
     });
 }
 
-pub(super) fn observer(pid: i32, app: &Element) -> Result<Observer> {
+pub(super) fn observer(pid: i32, app: &Element, recovering: bool) -> Result<Observer> {
     let mut raw = ptr::null_mut();
     ax_result(
         unsafe { AXObserverCreate(pid, ax_notification, &mut raw) },
@@ -189,6 +191,9 @@ pub(super) fn observer(pid: i32, app: &Element) -> Result<Observer> {
         )
     };
     observer.retry(pid, app);
+    if recovering {
+        Observer::resync_focus(pid);
+    }
     Ok(observer)
 }
 

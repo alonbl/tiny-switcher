@@ -230,7 +230,9 @@ or IPC. Rust observes `NSWorkspace` and AX notifications; window recency comes
 from `AXFocusedWindowChanged`. Requested focus is verified, and transient focus
 changes during switching do not replace the intended history. Unseen targets
 use deterministic title/PID/ID ordering until focus is observed.
-Failed application notification subscriptions retry during reconciliation,
+An unavailable AX application leaves its regular app selectable with unknown
+window state. Observer creation failures do not prevent window enumeration.
+Failed initialization and application notification subscriptions retry during reconciliation,
 at most once every two seconds, without replacing successful subscriptions.
 When focus notifications recover, a fresh focused-window read resynchronizes
 the foreground app; missed historical focus order is not reconstructed.
