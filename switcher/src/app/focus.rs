@@ -23,8 +23,8 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn check_focus_transition(&mut self) -> Result<()> {
-        let Some((target, generation)) = self.history.focus_due(Instant::now()) else {
+    pub(super) fn check_focus_transition(&mut self, now: Instant) -> Result<()> {
+        let Some((target, generation)) = self.history.focus_due(now) else {
             return Ok(());
         };
         let observed = (|| -> Result<_> {

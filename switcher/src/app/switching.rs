@@ -283,11 +283,10 @@ impl App {
         Ok(true)
     }
 
-    pub(super) fn refresh_overlay(&mut self) -> Result<()> {
+    pub(super) fn refresh_overlay(&mut self, now: Instant) -> Result<()> {
         let Some(session) = self.session.as_mut() else {
             return Ok(());
         };
-        let now = Instant::now();
         if now < self.overlay_refresh {
             return Ok(());
         }
@@ -312,7 +311,7 @@ impl App {
             self.browser_icons.changed();
         }
         self.overlay_revision = revision;
-        self.overlay_refresh = Instant::now() + super::OVERLAY_REFRESH;
+        self.overlay_refresh = now + super::OVERLAY_REFRESH;
         Ok(())
     }
 }

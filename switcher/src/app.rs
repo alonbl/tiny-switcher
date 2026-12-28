@@ -168,10 +168,10 @@ impl App {
         }
     }
 
-    fn discovery_finished(&mut self, more: bool) {
+    fn discovery_finished(&mut self, more: bool, now: Instant) {
         let restart = matches!(self.scan, DiscoveryState::Retiring);
         let retry_at = (!self.awaiting_workspace_activation && (more || restart))
-            .then(|| Instant::now() + DISCOVERY_PAUSE);
+            .then_some(now + DISCOVERY_PAUSE);
         self.scan = DiscoveryState::Ready { restart, retry_at };
     }
 
@@ -328,7 +328,7 @@ impl App {
             Event::UiClosed => return Ok(false),
             Event::RequestPermission(permission) => permission.request(),
             Event::Discovered(windows) => self.discovered(windows),
-            Event::DiscoveryFinished { more } => self.discovery_finished(more),
+            Event::DiscoveryFinished { more } => self.discovery_finished(more, Instant::now()),
             Event::ReopenFinished(generation, error) => {
                 if let Some(message) = error {
                     self.report_activation_error(generation, &message)?;
@@ -352,19 +352,19 @@ impl App {
         batch: EventBatch,
         hotkeys: &mut hotkeys::Hotkeys,
         maintenance: &mut Maintenance,
+        now: Instant,
     ) -> Result<()> {
-        if self.check_layout_timeout(Instant::now())? {
+        if self.check_layout_timeout(now)? {
             hotkeys.cancel();
         }
         if batch.resume_workspace && !self.awaiting_workspace_activation {
             self.resume_workspace()?;
             maintenance.reconciliation = Instant::now();
         }
-        if matches!(self.scan, DiscoveryState::Ready {retry_at: Some(due), ..} if Instant::now() >= due)
-        {
+        if matches!(self.scan, DiscoveryState::Ready {retry_at: Some(due), ..} if now >= due) {
             self.discover()?;
         }
-        self.check_focus_transition()?;
+        self.check_focus_transition(now)?;
         if !self.awaiting_workspace_activation {
             for pid in batch.refresh {
                 self.tracker.queue_refresh(pid);
@@ -382,35 +382,35 @@ impl App {
         Ok(())
     }
 
-    fn maintain(&mut self, maintenance: &mut Maintenance) -> Result<()> {
+    fn maintain(
+        &mut self,
+        maintenance: &mut Maintenance,
+        now: Instant,
+        command_down: impl FnOnce() -> bool,
+    ) -> Result<()> {
         if self.stopping() {
             return Ok(());
         }
-        if let Err(error) = self.check_closed_window() {
+        if let Err(error) = self.check_closed_window(now) {
             self.pending_close = None;
             eprintln!("tiny-switcher: close handoff: {error:#}");
             self.ui.error(&format!(
                 "Cannot switch after closing the last window: {error:#}"
             ))?;
         }
-        if let Err(error) = self.refresh_overlay() {
+        if let Err(error) = self.refresh_overlay(now) {
             eprintln!("tiny-switcher: refresh overlay: {error:#}");
             self.ui
                 .notice(&format!("Cannot update switcher: {error:#}"))?;
         }
         if let Some(session) = self.session.as_ref() {
-            self.ui
-                .reveal(session, Instant::now(), hotkeys::command_down())?;
+            self.ui.reveal(session, now, command_down())?;
         }
-        self.browser_icons.tick(
-            &mut self.tracker,
-            &mut self.ui,
-            self.session.as_ref(),
-            Instant::now(),
-        )?;
+        self.browser_icons
+            .tick(&mut self.tracker, &mut self.ui, self.session.as_ref(), now)?;
         // Reconcile application lifecycle only, not a substitute for focus notifications.
         if !self.tracker.is_reconciling()
-            && maintenance.reconciliation.elapsed() >= RECONCILE_INTERVAL
+            && now.saturating_duration_since(maintenance.reconciliation) >= RECONCILE_INTERVAL
         {
             let permissions = native::Permissions::read();
             if maintenance.last_permissions != Some(permissions) {
@@ -534,8 +534,8 @@ pub fn run() -> Result<()> {
                     app.drain_actions()?;
                 }
                 if !app.stopping() {
-                    app.finish_batch(batch, &mut hotkeys, &mut maintenance)?;
-                    app.maintain(&mut maintenance)?;
+                    app.finish_batch(batch, &mut hotkeys, &mut maintenance, Instant::now())?;
+                    app.maintain(&mut maintenance, Instant::now(), hotkeys::command_down)?;
                 }
                 Ok(())
             })?;

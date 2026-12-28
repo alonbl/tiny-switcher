@@ -3,6 +3,10 @@ use crate::{model::Mode, native};
 use anyhow::Result;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+#[path = "../../../tests/src/close_handoff.rs"]
+mod tests;
+
 pub(super) struct PendingClose {
     window: native::Window,
     stage: CloseStage,
@@ -35,21 +39,21 @@ impl App {
         {
             #[cfg(debug_assertions)]
             eprintln!("tiny-switcher: watching Cmd-W closure of {:?}", window.key);
+            let now = Instant::now();
             self.pending_close = Some(PendingClose {
                 window: window.clone(),
                 stage: CloseStage::WaitingForClose,
-                deadline: Instant::now() + Duration::from_secs(2),
-                next_check: Instant::now() + Duration::from_millis(100),
+                deadline: now + Duration::from_secs(2),
+                next_check: now + Duration::from_millis(100),
             });
         }
         Ok(())
     }
 
-    pub(super) fn check_closed_window(&mut self) -> Result<()> {
+    pub(super) fn check_closed_window(&mut self, now: Instant) -> Result<()> {
         let Some(pending) = self.pending_close.as_mut() else {
             return Ok(());
         };
-        let now = Instant::now();
         if now >= pending.deadline {
             #[cfg(debug_assertions)]
             eprintln!(

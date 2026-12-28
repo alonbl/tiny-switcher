@@ -15,7 +15,7 @@ fn entry(id: u32) -> Entry {
     }
 }
 
-fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
+pub(super) fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
     make_fixture(false)
 }
 
@@ -113,7 +113,7 @@ fn rejected_refresh_retires_the_session_before_another_selection() {
     let pid = std::process::id() as i32;
     app.tracker.apps.get_mut(&pid).unwrap().info.name = "x".repeat(1024 * 1024);
     app.overlay_revision = u64::MAX;
-    app.refresh_overlay().unwrap();
+    app.refresh_overlay(Instant::now()).unwrap();
     assert!(app.session.is_none());
     assert!(!app.ui.accepts(generation));
     app.action(Action::Navigate(Direction::Right)).unwrap();
@@ -126,10 +126,10 @@ fn unchanged_inventory_skips_refresh_until_a_tracked_app_exits() {
     app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
     expect_layout(&mut app, &events);
     let deadline = app.overlay_refresh;
-    app.refresh_overlay().unwrap();
+    app.refresh_overlay(deadline).unwrap();
     assert_eq!(app.overlay_refresh, deadline);
     app.tracker.remove_app(std::process::id() as i32);
-    app.refresh_overlay().unwrap();
+    app.refresh_overlay(deadline).unwrap();
     assert!(app.session.as_ref().unwrap().entries.is_empty());
     app.action(Action::Cancel).unwrap();
 }
@@ -254,13 +254,14 @@ fn sleep_retires_inflight_discovery_even_if_results_arrive_after_unlock() {
         element_id: 1,
     }]);
     assert_eq!(app.overlay_refresh, refresh);
-    app.discovery_finished(false);
+    let now = Instant::now();
+    app.discovery_finished(false, now);
     assert!(matches!(
         app.scan,
         DiscoveryState::Ready {
             restart: true,
-            retry_at: Some(_)
-        }
+            retry_at: Some(due)
+        } if due == now + DISCOVERY_PAUSE
     ));
 }
 
