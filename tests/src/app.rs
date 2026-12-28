@@ -42,9 +42,10 @@ fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
         pending_actions: VecDeque::new(),
         ui,
         discovery: discovery::Discovery::start(sender.clone()),
-        discovery_pending: false,
-        discovery_restart: false,
-        discovery_retry_at: None,
+        scan: DiscoveryState::Ready {
+            restart: false,
+            retry_at: None,
+        },
         awaiting_workspace_activation: false,
         focus_deadline: None,
         pending_close: None,
@@ -91,7 +92,7 @@ fn rapid_cycle_and_release_retire_a_blocked_document_read() {
 fn sleep_retires_inflight_discovery_even_if_results_arrive_after_unlock() {
     let (_directory, _events, mut app) = fixture();
     app.ui.show(app.session.as_ref().unwrap()).unwrap();
-    app.discovery_pending = true;
+    app.scan = DiscoveryState::Running;
     app.suspend_workspace().unwrap();
     assert!(app.session.is_none());
     app.awaiting_workspace_activation = false;
@@ -104,8 +105,13 @@ fn sleep_retires_inflight_discovery_even_if_results_arrive_after_unlock() {
     }]);
     assert_eq!(app.overlay_refresh, refresh);
     app.discovery_finished(false);
-    assert!(app.discovery_retry_at.is_some());
-    assert!(app.discovery_restart);
+    assert!(matches!(
+        app.scan,
+        DiscoveryState::Ready {
+            restart: true,
+            retry_at: Some(_)
+        }
+    ));
 }
 
 #[test]

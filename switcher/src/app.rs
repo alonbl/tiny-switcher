@@ -85,6 +85,27 @@ pub(crate) fn emit(event: Event) {
     }
 }
 
+enum DiscoveryState {
+    Ready {
+        restart: bool,
+        retry_at: Option<Instant>,
+    },
+    Running,
+    Retiring,
+}
+
+impl DiscoveryState {
+    fn restart(&mut self) {
+        *self = match self {
+            Self::Ready { .. } => Self::Ready {
+                restart: true,
+                retry_at: None,
+            },
+            Self::Running | Self::Retiring => Self::Retiring,
+        }
+    }
+}
+
 struct App {
     tracker: native::Tracker,
     history: History,
@@ -92,9 +113,7 @@ struct App {
     pending_actions: VecDeque<Input>,
     ui: ui::Ui,
     discovery: discovery::Discovery,
-    discovery_pending: bool,
-    discovery_restart: bool,
-    discovery_retry_at: Option<Instant>,
+    scan: DiscoveryState,
     awaiting_workspace_activation: bool,
     focus_deadline: Option<(Instant, u64)>,
     pending_close: Option<PendingClose>,
@@ -115,13 +134,17 @@ impl App {
     }
 
     fn discover(&mut self) -> Result<()> {
-        if !self.awaiting_workspace_activation && !self.discovery_pending {
-            self.discovery_retry_at = None;
+        if !self.awaiting_workspace_activation
+            && let DiscoveryState::Ready {
+                restart,
+                ref mut retry_at,
+            } = self.scan
+        {
+            *retry_at = None;
             let targets = self.tracker.discovery_targets();
             if !targets.is_empty() {
-                self.discovery.submit(targets, self.discovery_restart)?;
-                self.discovery_restart = false;
-                self.discovery_pending = true;
+                self.discovery.submit(targets, restart)?;
+                self.scan = DiscoveryState::Running;
             }
         }
         Ok(())
@@ -129,15 +152,14 @@ impl App {
 
     fn suspend_workspace(&mut self) -> Result<()> {
         self.awaiting_workspace_activation = true;
-        self.discovery_restart = true;
-        self.discovery_retry_at = None;
+        self.scan.restart();
         self.cancel_focus();
         self.action(Action::Cancel)
     }
 
     fn discovered(&mut self, windows: Vec<discovery::RemoteWindow>) {
         // The serial worker finishes its old batch before accepting the restart.
-        if self.awaiting_workspace_activation || self.discovery_restart {
+        if self.awaiting_workspace_activation || !matches!(self.scan, DiscoveryState::Running) {
             return;
         }
         self.browser_icons.changed();
@@ -150,15 +172,15 @@ impl App {
     }
 
     fn discovery_finished(&mut self, more: bool) {
-        self.discovery_pending = false;
-        self.discovery_retry_at = (!self.awaiting_workspace_activation
-            && (more || self.discovery_restart))
+        let restart = matches!(self.scan, DiscoveryState::Retiring);
+        let retry_at = (!self.awaiting_workspace_activation && (more || restart))
             .then(|| Instant::now() + Duration::from_millis(50));
+        self.scan = DiscoveryState::Ready { restart, retry_at };
     }
 
     fn resume_workspace(&mut self) -> Result<()> {
         eprintln!("tiny-switcher: refreshing window discovery and preview inventory");
-        self.discovery_restart = true;
+        self.scan.restart();
         self.tracker.resume();
         self.browser_icons.invalidate();
         self.ui.reset_previews()?;
@@ -199,9 +221,10 @@ pub fn run() -> Result<()> {
         pending_actions: VecDeque::new(),
         ui: ui::Ui::start(sender.clone())?,
         discovery: discovery::Discovery::start(sender.clone()),
-        discovery_pending: false,
-        discovery_restart: false,
-        discovery_retry_at: None,
+        scan: DiscoveryState::Ready {
+            restart: false,
+            retry_at: None,
+        },
         awaiting_workspace_activation: false,
         focus_deadline: None,
         pending_close: None,
@@ -415,9 +438,7 @@ pub fn run() -> Result<()> {
                     app.resume_workspace()?;
                     reconciliation = Instant::now();
                 }
-                if app
-                    .discovery_retry_at
-                    .is_some_and(|due| Instant::now() >= due)
+                if matches!(app.scan, DiscoveryState::Ready {retry_at: Some(due), ..} if Instant::now() >= due)
                 {
                     app.discover()?;
                 }
