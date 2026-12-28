@@ -34,6 +34,17 @@ add_custom_target(
 )
 
 add_custom_target(
+	incremental-check
+	COMMAND
+		/bin/bash
+			"${CMAKE_SOURCE_DIR}/.github/scripts/check-incremental.sh"
+			"${CMAKE_BINARY_DIR}" "${CMAKE_BUILD_TYPE}" "${CMAKE_COMMAND}"
+	WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+	VERBATIM
+	USES_TERMINAL
+)
+
+add_custom_target(
 	style
 	COMMAND
 		${CARGO_ENV_COMMAND}

@@ -1,0 +1,60 @@
+#!/bin/bash
+set -euo pipefail
+
+scratch="$1/incremental-$$-$RANDOM"
+profile=$2
+cmake=$3
+mkdir -m 700 "$scratch"
+trap 'rm -rf -- "$scratch"' EXIT
+
+# Only mutate a disposable copy of HEAD, never the caller's working tree.
+git -c advice.detachedHead=false clone --quiet --no-hardlinks . "$scratch/source"
+cd "$scratch/source"
+# Keep the revision dirty throughout so BuildInfo cannot mask a missing dependency.
+printf '\n' >> README.md
+"$cmake" -S . -B build "-DCMAKE_BUILD_TYPE=$profile" -DSIGNING_IDENTITY=-
+rebuild() {
+  "$cmake" --build build --target app
+}
+
+cargo="build/cargo/$(printf '%s' "$profile" | tr '[:upper:]' '[:lower:]')"
+contents=build/out/tiny-switcher.app/Contents
+core=("$cargo/tiny-switcher" "$contents/MacOS/tiny-switcher")
+ui=(build/swift/tiny-switcher-ui "$contents/MacOS/tiny-switcher-ui")
+guard=("$cargo/tiny-switcher-hotkey-guard" "$contents/MacOS/tiny-switcher-hotkey-guard")
+
+snapshot() {
+  # Cargo can replace a hard link without recompiling the binary.
+  local files=(
+    "${core[@]}" "${ui[@]}" "${guard[@]}"
+    build/switcher/app/app.stamp "$contents/_CodeSignature/CodeResources"
+  )
+  stat -f '%m %N' "${files[@]}"
+  shasum -a 256 "${files[@]}"
+}
+
+change_source() {
+  local source=$1 compiled=$2 packaged=$3
+  shift 3
+  shasum -a 256 "$@" > build/unaffected.txt
+  # Apple's make compares target timestamps at whole-second precision.
+  sleep 1
+  sed -i '' 's/Expected no arguments/Incremental source change: expected no arguments/' "$source"
+  rebuild
+  for binary in "$compiled" "$packaged"; do
+    if ! grep -aFq 'Incremental source change:' "$binary"; then
+      echo "Changing $source did not update $binary" >&2
+      exit 1
+    fi
+  done
+  shasum -a 256 -c build/unaffected.txt
+}
+
+rebuild
+change_source switcher/src/tiny-switcher.rs "${core[@]}" "${ui[@]}" "${guard[@]}"
+# The app signature in the packaged core seals the new UI helper.
+change_source switcher/ui/Main.swift "${ui[@]}" "${core[0]}" "${guard[@]}"
+snapshot > build/before.txt
+sleep 1
+rebuild
+snapshot | diff -u build/before.txt -

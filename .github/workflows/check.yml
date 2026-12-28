@@ -54,26 +54,8 @@ jobs:
           cmake -S . -B build "-DCMAKE_BUILD_TYPE=${PROFILE}" -DSIGNING_IDENTITY=-
           cmake --build build --target check
 
-      - name: Check that unchanged builds preserve binaries and signatures
-        env:
-          PROFILE: ${{ matrix.profile }}
-        run: |
-          snapshot() {
-            # Cargo can replace a hard link without recompiling the binary.
-            local files=(
-              "build/cargo/${PROFILE}/tiny-switcher"
-              "build/cargo/${PROFILE}/tiny-switcher-hotkey-guard"
-              build/swift/tiny-switcher-ui build/switcher/app/app.stamp
-              build/out/tiny-switcher.app/Contents/MacOS/*
-              build/out/tiny-switcher.app/Contents/_CodeSignature/CodeResources
-            )
-            stat -f '%m %N' "${files[@]}"
-            shasum -a 256 "${files[@]}"
-          }
-          PROFILE=$(printf '%s' "$PROFILE" | tr '[:upper:]' '[:lower:]')
-          snapshot > build/before.txt
-          cmake --build build --target app
-          snapshot | diff -u build/before.txt -
+      - name: Check incremental and unchanged builds
+        run: cmake --build build --target incremental-check
 
       - name: Verify extracted package twice in the same build
         if: matrix.profile == 'Release'
