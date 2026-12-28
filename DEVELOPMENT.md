@@ -100,8 +100,10 @@ Runtime Rust sources live in `switcher/src/`, including thin executable entry
 points and library implementation modules. `switcher/Cargo.toml` declares
 the binary entry points; `switcher/src/lib.rs` is the conventional library root.
 Build utilities follow the same flat source layout under `tools/src/`.
-Native integration separates Accessibility handles, observers, and permissions
-into modules under `switcher/src/native/`, with window tracking in `mod.rs`.
+Under `switcher/src/native/`, `tracker.rs` owns retained windows and reconciliation,
+`inventory.rs` reads WindowServer surfaces, `applications.rs` handles AppKit
+application requests, and `activation.rs` isolates private window activation.
+Accessibility handles, observers, and permissions have separate modules.
 Every adopted AX element receives its messaging timeout before its first query;
 timeouts are object-local, not inherited from the application's element.
 `switcher/CMakeLists.txt` coordinates the runtime components and shared build

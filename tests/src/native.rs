@@ -1,5 +1,10 @@
 use super::*;
 use crate::model::{Entry, History, Mode, Session};
+use crate::native::{
+    Browser, OwnedCf, PageNode, Permission, Permissions, find_page_url, focused_window_id,
+    make_key_window, next_revision,
+};
+use accessibility_sys::*;
 use anyhow::bail;
 
 #[test]

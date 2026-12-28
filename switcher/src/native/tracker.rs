@@ -1,0 +1,538 @@
+use super::{
+    AppInfo, DocumentTarget, Element, Window,
+    applications::apps,
+    inventory::{Inventory, inventory},
+    observers::{self, Observer, observer},
+    window, windows,
+};
+use crate::{discovery, model::WindowKey};
+use anyhow::{Context, Result, ensure};
+use core_foundation_sys::base::CFEqual;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub struct WindowCache {
+    items: Vec<Window>,
+    positions: HashMap<WindowKey, usize>,
+}
+
+impl std::ops::Deref for WindowCache {
+    type Target = [Window];
+
+    fn deref(&self) -> &[Window] {
+        &self.items
+    }
+}
+
+impl<'a> IntoIterator for &'a WindowCache {
+    type Item = &'a Window;
+    type IntoIter = std::slice::Iter<'a, Window>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+impl WindowCache {
+    pub fn by_key(&self, key: WindowKey) -> Option<&Window> {
+        self.items.get(*self.positions.get(&key)?)
+    }
+
+    fn by_key_mut(&mut self, key: WindowKey) -> Option<&mut Window> {
+        self.items.get_mut(*self.positions.get(&key)?)
+    }
+
+    fn remove(&mut self, key: WindowKey) {
+        if let Some(index) = self.positions.remove(&key) {
+            self.items.swap_remove(index);
+            if let Some(moved) = self.items.get(index) {
+                self.positions.insert(moved.key, index);
+            }
+        }
+    }
+}
+
+fn replace_window(existing: &mut Window, mut update: Window) {
+    update.remote_id = update.remote_id.or(existing.remote_id);
+    if unsafe { CFEqual(existing.element.raw().cast(), update.element.raw().cast()) } != 0 {
+        update.subscriptions = existing.subscriptions.take();
+    }
+    if update.document_retry_at.is_some() && update.title == existing.title {
+        update.document_url.clone_from(&existing.document_url);
+        update.page_id = existing.page_id;
+        if existing.document_retry_at.is_some() {
+            update.document_retry_at = existing.document_retry_at;
+        }
+    }
+    *existing = update;
+}
+
+fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) {
+    for update in updates {
+        if let Some(existing) = cached.by_key_mut(update.key) {
+            replace_window(existing, update);
+        } else {
+            cached.positions.insert(update.key, cached.items.len());
+            cached.items.push(update);
+        }
+    }
+}
+
+fn retain_live_window(
+    cached: &mut WindowCache,
+    key: WindowKey,
+    recovering: bool,
+    check: impl FnOnce(&mut Window) -> Result<bool>,
+) -> Option<WindowKey> {
+    match check(cached.by_key_mut(key)?) {
+        Ok(true) => None,
+        Ok(false) => {
+            cached.remove(key);
+            if recovering {
+                eprintln!(
+                    "tiny-switcher: invalidated AX handle for {key:?}; closure unconfirmed after workspace change"
+                );
+            }
+            (!recovering).then_some(key)
+        }
+        Err(error) => {
+            eprintln!("tiny-switcher: cannot confirm closure of {key:?}: {error:#}");
+            None
+        }
+    }
+}
+
+fn reconcile_batch(
+    pending: &mut VecDeque<WindowKey>,
+    budget: Duration,
+    mut check: impl FnMut(WindowKey),
+) {
+    let started = Instant::now();
+    while started.elapsed() < budget {
+        let Some(key) = pending.pop_front() else {
+            break;
+        };
+        check(key);
+    }
+}
+
+pub struct TrackedApp {
+    pub info: AppInfo,
+    pub windows: WindowCache,
+    app: Option<Element>,
+    windows_readable: bool,
+    observer: Option<Observer>,
+    retry_at: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct Tracker {
+    pub apps: HashMap<i32, TrackedApp>,
+    inventory: Inventory,
+    recovering: bool,
+    closed_windows: HashSet<WindowKey>,
+    reconciliation: VecDeque<WindowKey>,
+}
+
+impl Tracker {
+    pub fn queue_browser_documents(&mut self, scope: Option<i32>) {
+        let now = Instant::now();
+        for app in self
+            .apps
+            .values_mut()
+            .filter(|app| app.info.browser.is_some() && scope.is_none_or(|pid| pid == app.info.pid))
+        {
+            for window in &mut app.windows.items {
+                window.document_retry_at.get_or_insert(now);
+            }
+        }
+    }
+
+    pub fn next_browser_document(
+        &mut self,
+        now: Instant,
+        scope: Option<i32>,
+    ) -> (Option<DocumentTarget>, Option<Instant>) {
+        let (window, due) = next_document(
+            self.apps
+                .values_mut()
+                .filter(|app| {
+                    app.info.browser.is_some() && scope.is_none_or(|pid| pid == app.info.pid)
+                })
+                .flat_map(|app| &mut app.windows.items),
+            now,
+        );
+        let target = window.map(|window| (window.key, window.document_revision, window.remote_id));
+        (
+            target.and_then(|(key, revision, remote_id)| {
+                Some(DocumentTarget {
+                    key,
+                    revision,
+                    remote_id,
+                    browser: self.apps.get(&key.pid)?.info.browser?,
+                })
+            }),
+            due,
+        )
+    }
+
+    pub fn finish_browser_document(
+        &mut self,
+        target: DocumentTarget,
+        result: Result<Option<String>>,
+        now: Instant,
+    ) -> bool {
+        if let Some(app) = self.apps.get_mut(&target.key.pid)
+            && app.info.browser == Some(target.browser)
+            && let Some(window) = app.windows.by_key_mut(target.key)
+        {
+            return window.finish_document(target, result, now);
+        }
+        false
+    }
+
+    pub fn synchronize(&mut self) -> Result<Vec<i32>> {
+        self.inventory = inventory()?;
+        let infos = apps()?;
+        let removed = self
+            .apps
+            .keys()
+            .filter(|pid| !infos.iter().any(|a| a.pid == **pid))
+            .copied()
+            .collect::<Vec<_>>();
+        for pid in &removed {
+            self.apps.remove(pid);
+        }
+        for info in infos {
+            let tracked = self
+                .apps
+                .entry(info.pid)
+                .or_insert_with(|| TrackedApp::new(info.clone()));
+            tracked.info = info;
+            if let Err(error) =
+                tracked.initialize(Instant::now(), Element::application, observer, windows)
+            {
+                eprintln!(
+                    "tiny-switcher: {}: {error:#}; will retry",
+                    tracked.info.name
+                );
+            }
+        }
+        self.closed_windows.retain(|key| {
+            self.inventory.live.contains(key)
+                && self
+                    .apps
+                    .get(&key.pid)
+                    .is_some_and(|app| app.windows.by_key(*key).is_none())
+        });
+        if self.reconciliation.is_empty() {
+            self.reconciliation = self
+                .apps
+                .values()
+                .flat_map(|app| app.windows.iter().map(|window| window.key))
+                .collect();
+        }
+        Ok(removed)
+    }
+
+    pub fn reconcile(&mut self) -> bool {
+        reconcile_batch(&mut self.reconciliation, Duration::from_millis(10), |key| {
+            if let Some(app) = self.apps.get_mut(&key.pid) {
+                self.closed_windows.extend(retain_live_window(
+                    &mut app.windows,
+                    key,
+                    self.recovering,
+                    |window| {
+                        if !window.element.is_live_window()? {
+                            return Ok(false);
+                        }
+                        if let Some(observer) = &app.observer {
+                            observer.retry_window(window);
+                        }
+                        window.minimized = window.element.flag("AXMinimized")?;
+                        window.refresh_fullscreen();
+                        Ok(true)
+                    },
+                ));
+            }
+        });
+        let changed = self.refresh_changed_windows();
+        if self.reconciliation.is_empty() {
+            self.recovering = false;
+        }
+        changed
+    }
+
+    fn refresh_changed_windows(&mut self) -> bool {
+        let mut changed = false;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(10) {
+            let Some(key) = observers::next_changed() else {
+                break;
+            };
+            let Some(app) = self.apps.get_mut(&key.pid) else {
+                continue;
+            };
+            changed |= app.info.browser.is_some();
+            self.closed_windows.extend(retain_live_window(
+                &mut app.windows,
+                key,
+                self.recovering,
+                |cached| {
+                    if !cached.is_live()? {
+                        return Ok(false);
+                    }
+                    let update = window(cached.element.clone(), &app.info)?;
+                    ensure!(update.key == key, "Changed AX window identity");
+                    replace_window(cached, update);
+                    Ok(true)
+                },
+            ));
+        }
+        changed
+    }
+
+    pub fn is_reconciling(&self) -> bool {
+        !self.reconciliation.is_empty()
+    }
+
+    pub fn resume(&mut self) {
+        observers::reset_changes();
+        for app in self.apps.values_mut() {
+            if app.retry_at.is_some() {
+                app.retry_at = Some(Instant::now());
+            }
+            for window in &mut app.windows.items {
+                window.subscriptions = None;
+            }
+        }
+        self.closed_windows.clear();
+        self.reconciliation.clear();
+        self.recovering = true;
+    }
+
+    pub fn app_windows_closed(&self, pid: i32) -> bool {
+        self.apps.get(&pid).is_some_and(|app| {
+            confirmed_windowless(
+                &app.windows,
+                app.windows_readable,
+                pid,
+                self.inventory.candidates.get(&pid),
+                &self.closed_windows,
+            )
+        })
+    }
+
+    pub fn discovery_targets(&self) -> Vec<discovery::Target> {
+        self.apps
+            .values()
+            .filter_map(|app| {
+                let ids: HashSet<_> = self
+                    .inventory
+                    .candidates
+                    .get(&app.info.pid)?
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        !self.closed_windows.contains(&WindowKey {
+                            pid: app.info.pid,
+                            id: *id,
+                        })
+                    })
+                    .filter(|id| {
+                        app.windows
+                            .by_key(WindowKey {
+                                pid: app.info.pid,
+                                id: *id,
+                            })
+                            .is_none()
+                    })
+                    .collect();
+                (!ids.is_empty()).then_some(discovery::Target {
+                    pid: app.info.pid,
+                    ids,
+                })
+            })
+            .collect()
+    }
+
+    pub fn live_window_ids(&self, pid: i32) -> Vec<u32> {
+        let mut ids: HashSet<u32> = self
+            .inventory
+            .live
+            .iter()
+            .filter(|key| key.pid == pid)
+            .map(|key| key.id)
+            .collect();
+        if let Some(app) = self.apps.get(&pid) {
+            ids.extend(app.windows.iter().map(|window| window.key.id));
+        }
+        ids.into_iter().collect()
+    }
+
+    pub fn discovered(&mut self, remote: discovery::RemoteWindow) -> Result<()> {
+        let key = WindowKey {
+            pid: remote.pid,
+            id: remote.id,
+        };
+        if !self.inventory.live.contains(&key) {
+            return Ok(()); // A scan may finish after a surface was closed.
+        }
+        let Some(app) = self.apps.get_mut(&remote.pid) else {
+            return Ok(());
+        };
+        let element = Element::remote(remote.pid, remote.element_id, 0.2)?
+            .context("Discovered AX element disappeared")?;
+        ensure!(
+            element.window_id()? == remote.id,
+            "Discovered AX identity changed"
+        );
+        ensure!(
+            element.text("AXRole")? == "AXWindow",
+            "Discovered element is not a window root"
+        );
+        let mut window = window(element, &app.info)?;
+        window.remote_id = Some(remote.element_id);
+        app.adopt(vec![window]);
+        eprintln!(
+            "tiny-switcher: {} now tracks {} windows across Spaces",
+            app.info.name,
+            app.windows.len()
+        );
+        Ok(())
+    }
+
+    pub fn refresh(&mut self, pid: i32) -> Result<()> {
+        if let Some(app) = self.apps.get_mut(&pid) {
+            app.refresh()?;
+        }
+        Ok(())
+    }
+
+    pub fn focus(&self, key: WindowKey) -> Result<()> {
+        self.window(key)?.focus()
+    }
+
+    pub fn close(&self, key: WindowKey) -> Result<()> {
+        self.window(key)?.close()
+    }
+
+    fn window(&self, key: WindowKey) -> Result<&Window> {
+        self.apps
+            .get(&key.pid)
+            .and_then(|a| a.windows.by_key(key))
+            .with_context(|| format!("Selected window {} has closed", key.id))
+    }
+}
+
+fn next_document<'a>(
+    windows: impl Iterator<Item = &'a mut Window>,
+    now: Instant,
+) -> (Option<&'a mut Window>, Option<Instant>) {
+    let mut earliest = None;
+    let window = windows
+        .filter(|window| {
+            let Some(due) = window.document_retry_at else {
+                return false;
+            };
+            earliest = Some(earliest.map_or(due, |at: Instant| at.min(due)));
+            due <= now
+        })
+        .min_by_key(|window| (window.document_url.is_some(), window.document_retry_at));
+    (window, earliest)
+}
+
+impl TrackedApp {
+    fn new(info: AppInfo) -> Self {
+        Self {
+            info,
+            windows: WindowCache::default(),
+            app: None,
+            windows_readable: false,
+            observer: None,
+            retry_at: None,
+        }
+    }
+
+    fn initialize(
+        &mut self,
+        now: Instant,
+        application: impl FnOnce(i32) -> Result<Element>,
+        observe: impl FnOnce(i32, &Element, bool) -> Result<Observer>,
+        enumerate: impl FnOnce(&Element, &AppInfo) -> Result<Vec<Window>>,
+    ) -> Result<()> {
+        let pid = self.info.pid;
+        if let (Some(observer), Some(app)) = (&mut self.observer, &self.app) {
+            observer.retry(pid, app);
+            if self.windows_readable {
+                return Ok(());
+            }
+        }
+        if self.retry_at.is_some_and(|due| now < due) {
+            return Ok(());
+        }
+        let retrying = self.retry_at.is_some();
+        self.retry_at = Some(now + Duration::from_secs(2));
+        if self.app.is_none() {
+            self.app = Some(application(pid)?);
+        }
+        let app = self.app.as_ref().context("Missing AX application")?;
+        if self.observer.is_none() {
+            match observe(pid, app, retrying) {
+                Ok(observer) => self.observer = Some(observer),
+                Err(error) => {
+                    eprintln!("tiny-switcher: PID {pid}: {error:#}; will retry");
+                    if self.windows_readable {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        let result = enumerate(app, &self.info);
+        self.windows_readable = result.is_ok();
+        self.adopt(result?);
+        if self.observer.is_some() {
+            self.retry_at = None;
+        }
+        Ok(())
+    }
+
+    fn refresh(&mut self) -> Result<()> {
+        let app = self.app.as_ref().context("AX application unavailable")?;
+        let result = windows(app, &self.info);
+        self.windows_readable = result.is_ok();
+        let windows = result?;
+        self.adopt(windows);
+        Ok(())
+    }
+
+    fn adopt(&mut self, windows: Vec<Window>) {
+        let first_new = self.windows.len();
+        merge_windows(&mut self.windows, windows);
+        if let Some(observer) = &self.observer {
+            for window in &mut self.windows.items[first_new..] {
+                observer.retry_window(window);
+            }
+        }
+    }
+}
+
+fn confirmed_windowless(
+    windows: &[Window],
+    readable: bool,
+    pid: i32,
+    candidates: Option<&HashSet<u32>>,
+    closed: &HashSet<WindowKey>,
+) -> bool {
+    readable
+        && windows.is_empty()
+        && candidates
+            .into_iter()
+            .flatten()
+            .all(|id| closed.contains(&WindowKey { pid, id: *id }))
+}
+
+#[cfg(test)]
+#[path = "../../../tests/src/native.rs"]
+mod tests;
