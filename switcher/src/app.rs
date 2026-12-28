@@ -110,10 +110,7 @@ impl App {
         for pid in self.tracker.synchronize()? {
             self.history.forget(pid);
         }
-        for app in self.tracker.apps.values() {
-            self.history
-                .prune_windows(app.info.pid, &self.tracker.live_window_ids(app.info.pid));
-        }
+        self.history.prune_windows(&self.tracker.live_windows());
         self.discover()
     }
 

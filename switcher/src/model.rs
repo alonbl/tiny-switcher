@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
@@ -125,12 +125,10 @@ impl History {
         }
     }
 
-    pub fn prune_windows(&mut self, pid: i32, live: &[u32]) {
-        self.windows
-            .retain(|key, _| key.pid != pid || live.contains(&key.id));
-        if self
-            .current_window(pid)
-            .is_some_and(|id| !live.contains(&id))
+    pub fn prune_windows(&mut self, live: &HashSet<WindowKey>) {
+        self.windows.retain(|key, _| live.contains(key));
+        if let Some((pid, Some(id))) = self.current
+            && !live.contains(&WindowKey { pid, id })
         {
             self.current = Some((pid, None));
         }

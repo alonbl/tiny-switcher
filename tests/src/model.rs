@@ -424,7 +424,10 @@ fn closing_finder_then_round_tripping_keeps_its_placeholder_behind_both_windows(
     history.observe(2, Some(20)); // Slack
     history.observe(3, Some(30)); // Finder
     history.observe(3, None);
-    history.prune_windows(3, &[]);
+    history.prune_windows(&HashSet::from([
+        WindowKey { pid: 1, id: 10 },
+        WindowKey { pid: 2, id: 20 },
+    ]));
     let mut finder = entry(3, 30);
     finder.window_id = None;
     finder.closed = true;

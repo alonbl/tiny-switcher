@@ -409,18 +409,17 @@ impl Tracker {
             .collect()
     }
 
-    pub fn live_window_ids(&self, pid: i32) -> Vec<u32> {
-        let mut ids: HashSet<u32> = self
-            .inventory
+    pub fn live_windows(&self) -> HashSet<WindowKey> {
+        self.inventory
             .live
-            .iter()
-            .filter(|key| key.pid == pid)
-            .map(|key| key.id)
-            .collect();
-        if let Some(app) = self.apps.get(&pid) {
-            ids.extend(app.windows.iter().map(|window| window.key.id));
-        }
-        ids.into_iter().collect()
+            .difference(&self.closed_windows)
+            .copied()
+            .chain(
+                self.apps
+                    .values()
+                    .flat_map(|app| app.windows.iter().map(|window| window.key)),
+            )
+            .collect()
     }
 
     pub fn discovered(&mut self, remote: discovery::RemoteWindow) -> Result<()> {

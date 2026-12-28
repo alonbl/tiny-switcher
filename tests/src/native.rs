@@ -334,6 +334,16 @@ fn refreshed_or_reused_browser_windows_reject_stale_url_results() {
 }
 
 #[test]
+fn history_excludes_closed_surfaces_still_in_inventory() {
+    let mut tracker = Tracker::default();
+    let key = WindowKey { pid: 1, id: 2 };
+    tracker.inventory.live.insert(key);
+    assert!(tracker.live_windows().contains(&key));
+    tracker.closed_windows.insert(key);
+    assert!(!tracker.live_windows().contains(&key));
+}
+
+#[test]
 fn close_confirmation_does_not_wait_for_an_unrelated_application() {
     let mut tracker = Tracker::default();
     let mut app = tracked_app();
