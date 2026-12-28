@@ -2,10 +2,16 @@ use super::*;
 
 #[test]
 fn focus_identity_distinguishes_transient_failures_from_the_desktop() {
-    for status in [kAXErrorCannotComplete, kAXErrorInvalidUIElement] {
+    for status in [
+        kAXErrorCannotComplete,
+        kAXErrorInvalidUIElement,
+        kAXErrorAPIDisabled,
+    ] {
         let error = ax_result(status, "resolve WindowServer ID").unwrap_err();
         assert!(focused_window_id(42, Err(error)).is_err());
     }
+    assert!(focused_window_id(42, Err(anyhow::anyhow!("unexpected failure"))).is_err());
+    assert_eq!(focused_window_id(42, Ok(0)).unwrap(), None);
     assert_eq!(focused_window_id(42, Ok(12)).unwrap(), Some(12));
 }
 

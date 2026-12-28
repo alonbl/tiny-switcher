@@ -52,7 +52,7 @@ fn focused_element(pid: i32) -> Result<Option<Element>> {
 
 pub fn focused(pid: i32) -> Result<Option<u32>> {
     match focused_element(pid)? {
-        Some(window) => focused_window_id(pid, window.window_id()),
+        Some(window) => focused_window_id(pid, window.window_number()),
         None => Ok(None),
     }
 }
@@ -70,7 +70,7 @@ impl ActivationRead {
     pub fn step(mut self) -> Result<std::ops::ControlFlow<Option<u32>, Self>> {
         use std::ops::ControlFlow::{Break, Continue};
         if let Some(window) = self.window {
-            return Ok(Break(focused_window_id(self.pid, window.window_id())?));
+            return Ok(Break(focused_window_id(self.pid, window.window_number())?));
         }
         self.window = focused_element(self.pid)?;
         Ok(if self.window.is_some() {
@@ -83,18 +83,15 @@ impl ActivationRead {
 
 fn focused_window_id(pid: i32, identity: Result<u32>) -> Result<Option<u32>> {
     match identity {
+        Ok(0) => Ok(None),
         Ok(id) => Ok(Some(id)),
-        Err(error)
-            if error
-                .downcast_ref::<accessibility::AxFailure>()
-                .is_some_and(|failure| {
-                    failure.status == kAXErrorCannotComplete
-                        || failure.status == kAXErrorInvalidUIElement
-                }) =>
-        {
-            Err(error)
-        }
         Err(error) => {
+            if !error
+                .downcast_ref::<accessibility::AxFailure>()
+                .is_some_and(|failure| failure.status == kAXErrorFailure)
+            {
+                return Err(error);
+            }
             // Finder can focus its desktop without a switchable WindowServer window.
             eprintln!(
                 "tiny-switcher: focused element for PID {pid} has no resolved window ID: {error:#}"

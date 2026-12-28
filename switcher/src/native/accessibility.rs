@@ -181,12 +181,17 @@ impl Element {
     }
 
     pub(super) fn window_id(&self) -> Result<u32> {
+        let id = self.window_number()?;
+        ensure!(id != 0, "AX window has no WindowServer ID");
+        Ok(id)
+    }
+
+    pub(super) fn window_number(&self) -> Result<u32> {
         let mut id = 0;
         ax_result(
             unsafe { _AXUIElementGetWindow(self.raw(), &mut id) },
             "resolve WindowServer ID",
         )?;
-        ensure!(id != 0, "AX window has no WindowServer ID");
         Ok(id)
     }
 

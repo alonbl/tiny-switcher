@@ -109,9 +109,7 @@ fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
     history.observe(1, Some(10));
     let desktop = focused_window_id(
         1,
-        Err(anyhow::anyhow!(
-            "resolve WindowServer ID: Accessibility error {kAXErrorFailure}"
-        )),
+        Err(crate::native::ax_result(kAXErrorFailure, "resolve WindowServer ID").unwrap_err()),
     )
     .unwrap();
     history.observe(1, desktop);

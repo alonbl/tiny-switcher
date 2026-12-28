@@ -286,7 +286,10 @@ impl Observer {
     pub(super) fn report_recovered_focus(&mut self, pid: i32, window: &Element) {
         match frontmost() {
             Ok(Some(front)) if front == pid => {
-                match self.resync.resolve(Instant::now(), pid, window.window_id()) {
+                match self
+                    .resync
+                    .resolve(Instant::now(), pid, window.window_number())
+                {
                     Ok(id) => emit(Event::Focus(pid, id)),
                     Err(error) => {
                         eprintln!("tiny-switcher: focus identity for PID {pid}: {error:#}")
@@ -338,8 +341,8 @@ unsafe extern "C" fn ax_notification(
         match frontmost() {
             Ok(Some(front)) if front == pid => {
                 let identity = Element::new(OwnedCf(unsafe { CFRetain(element.cast()) }))
-                    .and_then(|element| element.window_id());
-                match focused_window_id(pid, identity) {
+                    .and_then(|element| focused_window_id(pid, element.window_number()));
+                match identity {
                     Ok(id) => emit(Event::Focus(pid, id)),
                     Err(error) => emit(Event::FocusUnresolved(pid, error)),
                 }
