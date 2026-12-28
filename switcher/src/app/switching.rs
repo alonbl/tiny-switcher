@@ -58,6 +58,10 @@ impl Switching {
         if action == Action::Cancel {
             return Ok(true);
         }
+        // Cmd-W already went to the foreground app. Never replay its monitor after a switch.
+        if action == Action::CloseRequested {
+            return Ok(!self.active());
+        }
         let behind_commit = self.committing()
             && (!self.pending_actions.is_empty() || matches!(action, Action::Cycle(..)));
         if self.startup.is_none() && !behind_commit {

@@ -682,6 +682,30 @@ impl GestureSequence {
 }
 
 #[test]
+fn cmd_w_monitor_never_follows_a_queued_switch_to_another_app() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    app.tracker.fixture_initializing();
+    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.action(Action::Navigate(Direction::Down)).unwrap();
+    app.action(Action::Commit).unwrap();
+    app.action(Action::CloseRequested).unwrap();
+    assert_eq!(app.switching.pending_actions.len(), 3);
+    assert!(app.pending_close.is_none());
+    app.tracker.fixture_windows();
+    app.resume_startup(Instant::now()).unwrap();
+    assert!(app.switching.session.as_ref().unwrap().is_committing());
+    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::CloseRequested).unwrap();
+    assert_eq!(app.switching.pending_actions.len(), 1);
+    assert_eq!(
+        app.switching.pending_actions[0].action,
+        Action::Cycle(Mode::AllWindows, false)
+    );
+    assert!(app.pending_close.is_none());
+    app.action(Action::Cancel).unwrap();
+}
+
+#[test]
 fn startup_replays_queued_navigation_only_before_the_deadline() {
     for (delay_ms, replay) in [(1999, true), (2000, false), (2001, false)] {
         let (_directory, _events, app) = make_fixture(true);
