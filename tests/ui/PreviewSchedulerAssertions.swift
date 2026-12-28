@@ -175,6 +175,15 @@ extension SwitcherUI {
         pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
         minimized: false, closed: false, fullscreen: nil)
     }
+    let cards = entries.map { WindowCard(entry: $0) }
+    cards[0].lastAttempt = 1
+    cards[2].lastAttempt = 2
+    let scheduler = ui.overlay.previews
+    let waiting = scheduler.prioritize(cards, selected: cards[2], now: 3)
+    let due = scheduler.prioritize(cards, selected: cards[2], now: 5)
+    guard waiting.cards == [cards[1]], waiting.deadline == 4,
+      due.cards == [cards[1], cards[2], cards[0]], due.deadline == nil
+    else { throw UiError("Preview priority or refresh deadline changed") }
     let images = try await ui.testCapturedGrid(entries: entries)
     guard images.count == 3, Set(fixture.requests) == Set([1, 2, 3]), fixture.maximumActive == 1
     else {

@@ -70,7 +70,6 @@ final class PreviewScheduler {
       scheduleRefresh(at: nil)
       return
     }
-    let now = ProcessInfo.processInfo.systemUptime
     guard capture.allowed else {
       denyPreviews()
       return
@@ -79,6 +78,15 @@ final class PreviewScheduler {
     if overlay.metrics != nil, current.contains(selected), selected.preview.image != nil {
       overlay.metrics?.previewDisplayed(selected: true, visible: current)
     }
+    let plan = prioritize(cards, selected: selected, now: ProcessInfo.processInfo.systemUptime)
+    scheduleRefresh(at: plan.deadline)
+    pending = plan.cards[...]
+    startCaptures()
+  }
+
+  func prioritize(_ cards: [WindowCard], selected: WindowCard, now: TimeInterval)
+    -> (cards: [WindowCard], deadline: TimeInterval?)
+  {
     var fresh: [WindowCard] = []
     var refresh: [WindowCard] = []
     var next = TimeInterval.infinity
@@ -103,12 +111,14 @@ final class PreviewScheduler {
         fresh.append(card)
       }
     }
-    scheduleRefresh(at: next.isFinite ? next : nil)
     refresh.sort {
       if ($0 === selected) != ($1 === selected) { return $0 === selected }
       return ($0.lastAttempt ?? 0) < ($1.lastAttempt ?? 0)
     }
-    pending = (fresh + refresh)[...]
+    return (fresh + refresh, next.isFinite ? next : nil)
+  }
+
+  private func startCaptures() {
     guard !capturing, !pending.isEmpty else { return }
     capturing = true
     Task {
