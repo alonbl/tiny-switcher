@@ -13,14 +13,18 @@ impl App {
         self.history.observe_activation(pid, id);
     }
 
-    pub(super) fn focus_window(&mut self, target: WindowKey) -> Result<()> {
+    pub(super) fn focus_window(
+        &mut self,
+        target: WindowKey,
+        mut allowed: impl FnMut(&Self) -> Result<bool>,
+    ) -> Result<()> {
         self.history
             .expect_focus(target, self.ui.generation(), Instant::now());
-        if let Err(error) = self.tracker.focus(target) {
+        let result = self.tracker.focus(target, || allowed(self));
+        if !matches!(result, Ok(true)) {
             self.history.cancel_focus();
-            return Err(error);
         }
-        Ok(())
+        result.map(|_| ())
     }
 
     fn refresh_foreground(&mut self, front: Option<i32>) {

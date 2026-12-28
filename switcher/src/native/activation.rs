@@ -34,7 +34,10 @@ pub fn foreground_pid_at_press() -> Result<i32> {
     Ok(pid)
 }
 
-pub(super) fn activate_window(key: WindowKey) -> Result<()> {
+pub(super) fn activate_window(
+    key: WindowKey,
+    allowed: impl FnOnce() -> Result<bool>,
+) -> Result<bool> {
     type SetFrontWindow = unsafe extern "C" fn(*mut ProcessSerialNumber, u32, u32) -> i32;
     type PostEvent = unsafe extern "C" fn(*mut ProcessSerialNumber, *mut u8) -> i32;
     // AppKit loads SkyLight. Resolve these private entry points explicitly so an
@@ -63,18 +66,35 @@ pub(super) fn activate_window(key: WindowKey) -> Result<()> {
         "Cannot resolve process {} for window activation: OSStatus {status}",
         key.pid
     );
+    let psn = &mut psn as *mut ProcessSerialNumber;
+    activate_if_allowed(
+        key,
+        allowed,
+        || unsafe { set_front(psn, key.id, USER_GENERATED) },
+        |record| unsafe { post_event(psn, record.as_mut_ptr()) },
+    )
+}
+
+pub(super) fn activate_if_allowed(
+    key: WindowKey,
+    allowed: impl FnOnce() -> Result<bool>,
+    set_front: impl FnOnce() -> i32,
+    post: impl FnMut(&mut [u8; RECORD_BYTES]) -> i32,
+) -> Result<bool> {
+    if !allowed()? {
+        return Ok(false);
+    }
     // A user-generated switch naming the window avoids activating an app's
     // previously active Space before raising the selected window.
-    let status = unsafe { set_front(&mut psn, key.id, USER_GENERATED) };
+    let status = set_front();
     ensure!(
         status == 0,
         "Cannot activate PID {} window {}: WindowServer error {status}",
         key.pid,
         key.id
     );
-    make_key_window(key, |record| unsafe {
-        post_event(&mut psn, record.as_mut_ptr())
-    })
+    make_key_window(key, post)?;
+    Ok(true)
 }
 
 pub(super) fn make_key_window(

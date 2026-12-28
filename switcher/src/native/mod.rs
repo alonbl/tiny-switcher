@@ -380,17 +380,23 @@ impl Window {
         )
     }
 
-    pub fn focus(&self) -> Result<()> {
+    pub fn focus(&self, mut allowed: impl FnMut() -> Result<bool>) -> Result<bool> {
         if self.element.flag("AXMinimized")? {
+            if !allowed()? {
+                return Ok(false);
+            }
             #[cfg(debug_assertions)]
             eprintln!("tiny-switcher: restoring minimized window {:?}", self.key);
             self.element.set_flag("AXMinimized", false)?;
         }
-        activate_window(self.key)?;
+        if !activate_window(self.key, allowed)? {
+            return Ok(false);
+        }
         let action = CFString::new("AXRaise");
         ax_result(
             unsafe { AXUIElementPerformAction(self.element.raw(), action.as_concrete_TypeRef()) },
             "raise selected window",
-        )
+        )?;
+        Ok(true)
     }
 }

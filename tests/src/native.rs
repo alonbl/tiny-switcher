@@ -351,6 +351,22 @@ fn suspended_reads_rotate_with_sweeps_and_applications_and_retire_with_their_pid
 }
 
 #[test]
+fn input_arriving_during_focus_preparation_prevents_fronting_and_key_events() {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let allowed = || Ok(receiver.try_recv().is_err());
+    assert!(allowed().unwrap());
+    sender.send(crate::Event::UserInteraction).unwrap();
+    let activated = crate::native::activation::activate_if_allowed(
+        WindowKey { pid: 1, id: 456 },
+        allowed,
+        || panic!("fronted a cancelled target"),
+        |_| panic!("posted a cancelled key-window event"),
+    )
+    .unwrap();
+    assert!(!activated);
+}
+
+#[test]
 fn key_window_events_are_paired_and_do_not_click_window_content() {
     let key = WindowKey { pid: 1, id: 456 };
     let mut records = Vec::new();

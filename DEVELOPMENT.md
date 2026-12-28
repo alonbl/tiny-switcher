@@ -319,6 +319,8 @@ prioritizes the source PID and waits for a fresh queued enumeration before
 checking WindowServer inventory. Timeout or user interaction cancels the
 handoff without abandoning the tracker's work. A ready handoff waits for
 queued events to drain without extending the original two-second deadline.
+After blocking AX checks, the core rechecks the foreground PID, deadline,
+shutdown and queued events before restoring or activating the target.
 Cmd-W monitoring is discarded during an active or deferred switch. The key
 already went to its original app, so replaying it could monitor the wrong PID.
 Partial lists do not delete cached windows; AX liveness distinguishes

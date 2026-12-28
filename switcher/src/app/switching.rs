@@ -342,7 +342,7 @@ impl App {
                                 pid: selected.pid,
                                 id,
                             };
-                            self.focus_window(target)?;
+                            self.focus_window(target, |_| Ok(true))?;
                         }
                         None => {
                             self.history.cancel_focus();

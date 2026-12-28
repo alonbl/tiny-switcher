@@ -413,7 +413,7 @@ impl App {
         maintenance: &mut Maintenance,
         now: Instant,
         command_down: impl FnOnce() -> bool,
-        events_waiting: impl FnOnce() -> bool,
+        events_waiting: impl FnMut() -> bool,
     ) -> Result<()> {
         if self.stopping() {
             return Ok(());

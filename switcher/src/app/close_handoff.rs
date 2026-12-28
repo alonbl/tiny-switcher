@@ -66,7 +66,7 @@ impl App {
     pub(super) fn check_closed_window(
         &mut self,
         now: Instant,
-        events_waiting: impl FnOnce() -> bool,
+        mut events_waiting: impl FnMut() -> bool,
     ) -> Result<()> {
         let Some(pending) = self.pending_close.as_mut() else {
             return Ok(());
@@ -119,24 +119,32 @@ impl App {
             CloseStage::Ready => {}
         }
         let deadline = pending.deadline;
-        self.pending_close = None;
         if self.stopping()
             || self.tracker.enumerating(pid)
             || Instant::now() >= deadline
             || !self.tracker.app_windows_closed(pid)
         {
+            self.pending_close = None;
             return Ok(());
         }
         if let Some(target) = self
             .history
             .next_window_after_close(pid, self.entries(Mode::AllWindows, None))
         {
-            // A close request alone is not evidence of a close, nor of new focus.
-            eprintln!(
-                "tiny-switcher: last window of PID {pid} closed after Cmd-W; focusing {target:?}"
-            );
-            self.focus_window(target)?;
+            let mut deferred = false;
+            self.focus_window(target, |app| {
+                if native::frontmost()? != Some(pid) || app.stopping() || Instant::now() >= deadline
+                {
+                    return Ok(false);
+                }
+                deferred = events_waiting();
+                Ok(!deferred)
+            })?;
+            if deferred {
+                return Ok(());
+            }
         }
+        self.pending_close = None;
         Ok(())
     }
 }

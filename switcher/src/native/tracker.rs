@@ -217,8 +217,8 @@ impl Tracker {
             .collect()
     }
 
-    pub fn focus(&self, key: WindowKey) -> Result<()> {
-        self.window(key)?.focus()
+    pub fn focus(&self, key: WindowKey, allowed: impl FnMut() -> Result<bool>) -> Result<bool> {
+        self.window(key)?.focus(allowed)
     }
 
     pub fn close(&self, key: WindowKey) -> Result<()> {
