@@ -1,5 +1,5 @@
 use crate::model::InputSequence;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::mpsc::SyncSender;
@@ -127,13 +127,18 @@ struct Keys {
     overlay_open: bool,
     swallowed: HashSet<i64>,
     forwarded: HashSet<i64>,
-    cycling: HashSet<i64>,
+    cycling: HashMap<i64, InputSequence>,
     retired_cycles: HashSet<i64>,
     latest_cycle: InputSequence,
     cancelled_through: InputSequence,
 }
 
 impl Keys {
+    fn retire_cycles(&mut self) {
+        self.retired_cycles.extend(self.cycling.keys().copied());
+        self.cycling.clear();
+    }
+
     fn recover(&mut self, down: impl Fn(i64) -> bool) {
         self.active = false;
         self.awaiting_open = false;
@@ -141,22 +146,23 @@ impl Keys {
         self.latest_cycle = InputSequence::default();
         self.swallowed.retain(|key| down(*key));
         self.forwarded.retain(|key| down(*key));
-        self.retired_cycles.extend(self.cycling.drain());
+        self.retire_cycles();
         self.retired_cycles.retain(|key| down(*key));
     }
 
-    fn input(&mut self, action: Action, repeating: bool) -> Result<Input> {
-        let input = if matches!(action, Action::Cycle(..))
-            && repeating
-            && self.latest_cycle != InputSequence::default()
-        {
-            Input::at_press(action, self.latest_cycle)
-        } else {
-            Input::new(action)?
+    fn input(&mut self, action: Action) -> Result<Input> {
+        let key = match action {
+            Action::Cycle(Mode::AllWindows, _) => key::TAB,
+            Action::Cycle(Mode::AppWindows, _) => key::GRAVE,
+            _ => return Input::new(action),
         };
-        if matches!(action, Action::Cycle(..)) {
-            self.latest_cycle = input.sequence;
+        let origin = self.cycling.entry(key).or_default();
+        if *origin != InputSequence::default() {
+            return Ok(Input::at_press(action, *origin));
         }
+        let input = Input::new(action)?;
+        *origin = input.sequence;
+        self.latest_cycle = input.sequence;
         Ok(input)
     }
 
@@ -168,6 +174,13 @@ impl Keys {
 
     fn cancel_through(&mut self, sequence: InputSequence) {
         if sequence > self.cancelled_through {
+            self.cycling.retain(|key, origin| {
+                if *origin <= sequence {
+                    self.retired_cycles.insert(*key);
+                    return false;
+                }
+                true
+            });
             if self.latest_cycle <= sequence {
                 self.active = false;
                 self.awaiting_open = false;
@@ -206,13 +219,13 @@ impl Keys {
         }
         if self.retired_cycles.contains(&key)
             || (!self.suppresses_input()
-                && (self.swallowed.contains(&key) || self.cycling.contains(&key)))
+                && (self.swallowed.contains(&key) || self.cycling.contains_key(&key)))
         {
             return (true, None);
         }
         if matches!(key, key::ESCAPE | key::RETURN) && self.suppresses_input() {
             // The overlay can still be open when the next held shortcut repeats.
-            self.retired_cycles.extend(self.cycling.drain());
+            self.retire_cycles();
             self.active = false;
             self.swallow(key);
             let action = if key == key::ESCAPE {
@@ -234,7 +247,7 @@ impl Keys {
         {
             self.active = true;
             self.awaiting_open = true;
-            self.cycling.insert(key);
+            self.cycling.entry(key).or_default();
             self.swallow(key);
             return (
                 true,
@@ -287,8 +300,8 @@ struct TapState {
 }
 
 impl TapState {
-    fn send(&mut self, action: Action, repeating: bool) -> Result<()> {
-        let input = self.keys.input(action, repeating)?;
+    fn send(&mut self, action: Action) -> Result<()> {
+        let input = self.keys.input(action)?;
         self.sender
             .try_send(Event::Input(input))
             .map_err(|error| anyhow!("Input queue full or closed: {error}"))
@@ -310,7 +323,7 @@ extern "C" fn callback(
                 .is_ok_and(|code| unsafe { CGEventSourceKeyState(HID_SYSTEM_STATE, code) })
         });
         eprintln!("tiny-switcher: event tap disabled; cancelling selection and re-enabling");
-        if let Err(error) = state.send(Action::Cancel, false) {
+        if let Err(error) = state.send(Action::Cancel) {
             eprintln!("tiny-switcher: cannot queue tap cancellation: {error}; stopping");
             STOP.store(true, Ordering::Relaxed);
             return event;
@@ -337,7 +350,6 @@ extern "C" fn callback(
         .set_overlay_open(OVERLAY_OPEN.load(Ordering::Relaxed));
     state.keys.cancel_through(cancelled_through());
     let key = unsafe { CGEventGetIntegerValueField(event, KEY_CODE) };
-    let repeating = kind == KEY_DOWN && state.keys.cycling.contains(&key);
     let (absorb, action) = state
         .keys
         .handle(kind, key, unsafe { CGEventGetFlags(event) });
@@ -350,7 +362,7 @@ extern "C" fn callback(
         STOP.store(true, Ordering::Relaxed);
     }
     if let Some(action) = action
-        && let Err(error) = state.send(action, repeating)
+        && let Err(error) = state.send(action)
     {
         eprintln!("tiny-switcher: {error}; stopping");
         STOP.store(true, Ordering::Relaxed);
