@@ -232,8 +232,10 @@ changes during switching do not replace the intended history. Unseen targets
 use deterministic title/PID/ID ordering until focus is observed.
 An unavailable AX application leaves its regular app selectable with unknown
 window state. Observer creation failures do not prevent window enumeration.
-Failed initialization and application notification subscriptions retry during reconciliation,
+Failed initialization and application or window notification subscriptions retry during reconciliation,
 at most once every two seconds, without replacing successful subscriptions.
+Window retries follow retained AX handles and stop on closure. Workspace recovery
+rearms window subscriptions as the reconciliation cursor verifies each handle.
 When focus notifications recover, a fresh focused-window read resynchronizes
 the foreground app; missed historical focus order is not reconstructed.
 The focus-transition guard also ignores intermediate activations of other apps

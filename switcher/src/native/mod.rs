@@ -11,7 +11,6 @@ pub use permissions::{Permission, Permissions};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
-use std::ptr;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -23,7 +22,7 @@ use core_foundation::string::CFString;
 use core_foundation_sys::array::{
     CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFArrayRef,
 };
-use core_foundation_sys::base::{CFGetTypeID, CFRetain, CFTypeRef};
+use core_foundation_sys::base::{CFEqual, CFGetTypeID, CFRetain, CFTypeRef};
 use core_foundation_sys::data::CFDataRef;
 use core_foundation_sys::dictionary::{CFDictionaryGetTypeID, CFDictionaryGetValue};
 use core_foundation_sys::string::CFStringRef;
@@ -164,6 +163,7 @@ pub struct Window {
     pub document_url: Option<String>,
     document_retry_at: Option<Instant>,
     element: Element,
+    subscriptions: Option<observers::Subscriptions>,
 }
 
 fn window(element: Element, info: &AppInfo) -> Result<Window> {
@@ -182,6 +182,7 @@ fn window(element: Element, info: &AppInfo) -> Result<Window> {
         document_url: None,
         document_retry_at: info.browser.map(|_| Instant::now()),
         element,
+        subscriptions: None,
     };
     window.refresh_fullscreen();
     Ok(window)
@@ -304,6 +305,9 @@ pub fn scan_windows(
 fn merge_windows(cached: &mut Vec<Window>, updates: Vec<Window>) {
     for mut update in updates {
         if let Some(existing) = cached.iter_mut().find(|window| window.key == update.key) {
+            if unsafe { CFEqual(existing.element.raw().cast(), update.element.raw().cast()) } != 0 {
+                update.subscriptions = existing.subscriptions.take();
+            }
             if update.document_retry_at.is_some() && update.title == existing.title {
                 update.document_url.clone_from(&existing.document_url);
                 if existing.document_retry_at.is_some() {
@@ -677,6 +681,9 @@ impl Tracker {
                         if !window.element.is_live_window()? {
                             return Ok(false);
                         }
+                        if let Some(observer) = &app.observer {
+                            observer.retry_window(window);
+                        }
                         window.minimized = window.element.flag("AXMinimized")?;
                         window.refresh_fullscreen();
                         Ok(true)
@@ -694,6 +701,14 @@ impl Tracker {
     }
 
     pub fn resume(&mut self) {
+        for app in self.apps.values_mut() {
+            if app.retry_at.is_some() {
+                app.retry_at = Some(Instant::now());
+            }
+            for window in &mut app.windows {
+                window.subscriptions = None;
+            }
+        }
         self.closed_windows.clear();
         self.reconciliation.clear();
         self.recovering = true;
@@ -857,12 +872,7 @@ impl TrackedApp {
         let app = self.app.as_ref().context("Missing AX application")?;
         if self.observer.is_none() {
             match observe(pid, app, retrying) {
-                Ok(observer) => {
-                    for window in &self.windows {
-                        Self::subscribe(&observer, window);
-                    }
-                    self.observer = Some(observer);
-                }
+                Ok(observer) => self.observer = Some(observer),
                 Err(error) => {
                     eprintln!("tiny-switcher: PID {pid}: {error:#}; will retry");
                     if self.windows_readable {
@@ -890,37 +900,11 @@ impl TrackedApp {
     }
 
     fn adopt(&mut self, windows: Vec<Window>) {
-        if let Some(observer) = &self.observer {
-            for window in &windows {
-                if !self.windows.iter().any(|w| w.key == window.key) {
-                    Self::subscribe(observer, window);
-                }
-            }
-        }
+        let first_new = self.windows.len();
         merge_windows(&mut self.windows, windows);
-    }
-
-    fn subscribe(observer: &Observer, window: &Window) {
-        for name in [
-            "AXUIElementDestroyed",
-            "AXTitleChanged",
-            "AXWindowMiniaturized",
-            "AXWindowDeminiaturized",
-        ] {
-            let notification = CFString::new(name);
-            let result = unsafe {
-                AXObserverAddNotification(
-                    observer.raw,
-                    window.element.raw(),
-                    notification.as_concrete_TypeRef(),
-                    ptr::null_mut(),
-                )
-            };
-            if result != kAXErrorSuccess && result != kAXErrorNotificationAlreadyRegistered {
-                eprintln!(
-                    "tiny-switcher: window {}: {name} subscription failed ({result})",
-                    window.key.id
-                );
+        if let Some(observer) = &self.observer {
+            for window in &mut self.windows[first_new..] {
+                observer.retry_window(window);
             }
         }
     }

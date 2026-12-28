@@ -224,7 +224,49 @@ fn cached_window(id: u32, title: &str) -> Window {
         document_retry_at: None,
         // This test exercises cache reconciliation, not AX operations on the element.
         element: Element::application(pid).unwrap(),
+        subscriptions: None,
     }
+}
+
+#[test]
+fn window_retry_follows_the_handle_until_closure_or_sleep_recovery() {
+    let now = Instant::now();
+    let mut app = tracked_app();
+    let pid = app.info.pid;
+    let mut subscriptions = observers::Subscriptions::window(now);
+    subscriptions.retry(pid, now, |name| {
+        if name == "AXTitleChanged" {
+            kAXErrorCannotComplete
+        } else {
+            kAXErrorSuccess
+        }
+    });
+    let mut first = cached_window(10, "Before");
+    first.subscriptions = Some(subscriptions);
+    app.adopt(vec![first]);
+    app.adopt(vec![cached_window(10, "After")]);
+    let pending = app.windows[0].subscriptions.as_mut().unwrap();
+    pending.retry(pid, now + Duration::from_millis(1999), |_| {
+        panic!("early retry")
+    });
+    let mut calls = Vec::new();
+    pending.retry(pid, now + Duration::from_secs(2), |name| {
+        calls.push(name.to_owned());
+        kAXErrorNotificationAlreadyRegistered
+    });
+    assert_eq!(calls, ["AXTitleChanged"]);
+    pending.retry(pid, now + Duration::from_secs(4), |_| {
+        panic!("duplicate retry")
+    });
+    let mut tracker = Tracker::default();
+    tracker.apps.insert(pid, app);
+    tracker.resume();
+    let app = tracker.apps.get_mut(&pid).unwrap();
+    assert!(app.windows[0].subscriptions.is_none());
+    app.windows[0].subscriptions = Some(observers::Subscriptions::window(now));
+    retain_live_windows(&mut app.windows, true, |_| Ok(false));
+    app.adopt(vec![cached_window(10, "Rediscovered")]);
+    assert!(app.windows[0].subscriptions.is_none());
 }
 
 #[test]

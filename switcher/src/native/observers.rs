@@ -20,7 +20,8 @@ use super::{
 };
 use crate::{Event, STOP, emit};
 
-struct Subscriptions {
+#[derive(Clone)]
+pub(super) struct Subscriptions {
     pending: Vec<(&'static str, Option<AXError>)>,
     retry_at: Instant,
 }
@@ -40,7 +41,22 @@ impl Subscriptions {
         }
     }
 
-    fn retry(
+    pub(super) fn window(now: Instant) -> Self {
+        Self {
+            pending: [
+                "AXUIElementDestroyed",
+                "AXTitleChanged",
+                "AXWindowMiniaturized",
+                "AXWindowDeminiaturized",
+            ]
+            .into_iter()
+            .map(|name| (name, None))
+            .collect(),
+            retry_at: now,
+        }
+    }
+
+    pub(super) fn retry(
         &mut self,
         pid: i32,
         now: Instant,
@@ -73,22 +89,36 @@ impl Subscriptions {
 }
 
 pub(super) struct Observer {
-    pub(super) raw: AXObserverRef,
+    raw: AXObserverRef,
     subscriptions: Subscriptions,
 }
 
 impl Observer {
+    fn subscribe(raw: AXObserverRef, element: &Element, name: &str) -> AXError {
+        let name = CFString::new(name);
+        unsafe {
+            AXObserverAddNotification(
+                raw,
+                element.raw(),
+                name.as_concrete_TypeRef(),
+                ptr::null_mut(),
+            )
+        }
+    }
+
+    pub(super) fn retry_window(&self, window: &mut super::Window) {
+        let now = Instant::now();
+        window
+            .subscriptions
+            .get_or_insert_with(|| Subscriptions::window(now))
+            .retry(window.key.pid, now, |name| {
+                Self::subscribe(self.raw, &window.element, name)
+            });
+    }
+
     pub(super) fn retry(&mut self, pid: i32, app: &Element) {
         let recovered = self.subscriptions.retry(pid, Instant::now(), |name| {
-            let name = CFString::new(name);
-            unsafe {
-                AXObserverAddNotification(
-                    self.raw,
-                    app.raw(),
-                    name.as_concrete_TypeRef(),
-                    ptr::null_mut(),
-                )
-            }
+            Self::subscribe(self.raw, app, name)
         });
         if recovered {
             Self::resync_focus(pid);
