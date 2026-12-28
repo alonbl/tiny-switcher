@@ -30,7 +30,7 @@ impl PendingClose {
 impl App {
     pub(super) fn watch_close(&mut self) -> Result<()> {
         self.history.cancel_focus();
-        if self.session.is_none()
+        if self.switching.session.is_none()
             && let Some(pid) = native::frontmost()?
             && let Some(app) = self.tracker.apps.get(&pid)
             && let Some(window) = app.windows.iter().find(|window| {

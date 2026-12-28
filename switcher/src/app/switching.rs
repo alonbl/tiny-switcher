@@ -6,12 +6,39 @@ use crate::{
     native, ui,
 };
 use anyhow::{Result, bail};
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
+pub(super) struct Switching {
+    pub(super) session: Option<Session>,
+    pub(super) pending_actions: VecDeque<Input>,
+    pub(super) overlay_refresh: Instant,
+    pub(super) overlay_revision: u64,
+}
+
+impl Switching {
+    pub(super) fn new() -> Self {
+        Self {
+            session: None,
+            pending_actions: VecDeque::new(),
+            overlay_refresh: Instant::now(),
+            overlay_revision: 0,
+        }
+    }
+
+    fn defer(&mut self, input: Input) -> Result<()> {
+        if self.pending_actions.len() >= 128 {
+            bail!("Input queue full while awaiting the previous gesture's layout");
+        }
+        self.pending_actions.push_back(input);
+        Ok(())
+    }
+}
+
 impl App {
     fn cycle(&mut self, mode: Mode, reverse: bool) -> Result<()> {
-        if let Some(session) = self.session.as_mut().filter(|s| s.mode == mode) {
+        if let Some(session) = self.switching.session.as_mut().filter(|s| s.mode == mode) {
             if session.navigate(if reverse {
                 Direction::Left
             } else {
@@ -21,7 +48,7 @@ impl App {
             }
             return Ok(());
         }
-        let replacing = self.session.take().is_some();
+        let replacing = self.switching.session.take().is_some();
         if self.awaiting_workspace_activation {
             // After unlock, loginwindow may remain frontmost until an app activates.
             self.awaiting_workspace_activation = false;
@@ -47,9 +74,9 @@ impl App {
         let current_present = entries
             .first()
             .is_some_and(|entry| front == Some(entry.pid) && focused == entry.window_id);
-        self.session = Session::new(mode, entries, reverse, current_present);
-        self.overlay_revision = self.tracker.revision();
-        if let Some(session) = &self.session {
+        self.switching.session = Session::new(mode, entries, reverse, current_present);
+        self.switching.overlay_revision = self.tracker.revision();
+        if let Some(session) = &self.switching.session {
             #[cfg(debug_assertions)]
             eprintln!(
                 "tiny-switcher: selected PID {} window {:?}; current PID {front:?} window {focused:?}",
@@ -111,18 +138,18 @@ impl App {
 
     pub(super) fn apply_input(&mut self, input: Input) -> Result<()> {
         let action = input.action;
-        if self.session.is_none() && matches!(action, Action::Commit | Action::Confirm) {
+        if self.switching.session.is_none() && matches!(action, Action::Commit | Action::Confirm) {
             return Ok(());
         }
-        if self.session.as_ref().is_some_and(Session::is_committing)
+        if self
+            .switching
+            .session
+            .as_ref()
+            .is_some_and(Session::is_committing)
             && action != Action::Cancel
-            && (!self.pending_actions.is_empty() || matches!(action, Action::Cycle(..)))
+            && (!self.switching.pending_actions.is_empty() || matches!(action, Action::Cycle(..)))
         {
-            if self.pending_actions.len() >= 128 {
-                bail!("Input queue full while awaiting the previous gesture's layout");
-            }
-            self.pending_actions.push_back(input);
-            return Ok(());
+            return self.switching.defer(input);
         }
         self.pending_close = None;
         match action {
@@ -133,7 +160,7 @@ impl App {
                 result
             }
             Action::Navigate(direction) => {
-                if let Some(session) = self.session.as_mut()
+                if let Some(session) = self.switching.session.as_mut()
                     && session.navigate(direction)?
                 {
                     self.ui.select(session)?;
@@ -142,10 +169,15 @@ impl App {
             }
             Action::Cancel => self.cancel_session(None),
             Action::Commit | Action::Confirm => {
-                if self.session.as_mut().is_some_and(Session::defer_commit) {
+                if self
+                    .switching
+                    .session
+                    .as_mut()
+                    .is_some_and(Session::defer_commit)
+                {
                     return Ok(());
                 }
-                let session = self.session.take();
+                let session = self.switching.session.take();
                 self.ui.hide()?;
                 if let Some(session) = session
                     && let Some(selected) = session.entries.get(session.selected)
@@ -180,7 +212,7 @@ impl App {
             eprintln!("tiny-switcher: ignoring mouse action from a retired overlay");
             return Ok(());
         }
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.switching.session.as_mut() else {
             return Ok(());
         };
         let Some(index) = session
@@ -195,7 +227,8 @@ impl App {
         match action.command {
             ui::MouseCommand::Select => {
                 input::cancel_through(action.sequence);
-                self.pending_actions
+                self.switching
+                    .pending_actions
                     .retain(|input| input.sequence > action.sequence);
                 session.select(index);
                 self.action(Action::Confirm)
@@ -210,7 +243,7 @@ impl App {
                 }?;
                 let now = Instant::now();
                 session.watch_close(index, now);
-                self.overlay_refresh = now;
+                self.switching.overlay_refresh = now;
                 Ok(())
             }
         }
@@ -222,7 +255,7 @@ impl App {
         columns: NonZeroUsize,
     ) -> Result<()> {
         if self.ui.accepts(generation)
-            && let Some(session) = self.session.as_mut()
+            && let Some(session) = self.switching.session.as_mut()
         {
             match session.set_columns(columns) {
                 LayoutUpdate::Commit => return self.action(Action::Commit),
@@ -234,18 +267,18 @@ impl App {
     }
 
     pub(super) fn cancel_session(&mut self, error: Option<&str>) -> Result<()> {
-        let interrupted = self.session.take().is_some();
+        let interrupted = self.switching.session.take().is_some();
         match error {
             Some(message) => {
                 // A failed commit already retired its session. Keep later gestures queued.
                 if interrupted {
-                    self.pending_actions.clear();
+                    self.switching.pending_actions.clear();
                     input::cancel_pending();
                 }
                 self.ui.error(message)
             }
             None => {
-                self.pending_actions.clear();
+                self.switching.pending_actions.clear();
                 self.ui.hide()
             }
         }
@@ -260,8 +293,14 @@ impl App {
     }
 
     pub(super) fn drain_actions(&mut self) -> Result<()> {
-        while !self.stopping() && !self.session.as_ref().is_some_and(Session::is_committing) {
-            let Some(input) = self.pending_actions.pop_front() else {
+        while !self.stopping()
+            && !self
+                .switching
+                .session
+                .as_ref()
+                .is_some_and(Session::is_committing)
+        {
+            let Some(input) = self.switching.pending_actions.pop_front() else {
                 break;
             };
             self.handle_input(input)?;
@@ -271,6 +310,7 @@ impl App {
 
     pub(super) fn check_layout_timeout(&mut self, now: Instant) -> Result<bool> {
         if !self
+            .switching
             .session
             .as_ref()
             .is_some_and(|session| session.layout_timed_out(now))
@@ -284,24 +324,24 @@ impl App {
     }
 
     pub(super) fn refresh_overlay(&mut self, now: Instant) -> Result<()> {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.switching.session.as_mut() else {
             return Ok(());
         };
-        if now < self.overlay_refresh {
+        if now < self.switching.overlay_refresh {
             return Ok(());
         }
         let (mode, scope) = (session.mode, session.scope_pid);
         if session.awaiting_close(now) && !self.tracker.is_reconciling() {
-            self.overlay_refresh = now + super::OVERLAY_REFRESH;
+            self.switching.overlay_refresh = now + super::OVERLAY_REFRESH;
             self.synchronize()?;
         }
         let revision = self.tracker.revision();
-        if revision == self.overlay_revision {
+        if revision == self.switching.overlay_revision {
             return Ok(());
         }
         let mut entries = self.entries(mode, scope);
         self.history.order(&mut entries, None);
-        if let Some(session) = self.session.as_mut()
+        if let Some(session) = self.switching.session.as_mut()
             && session.refresh(entries)
         {
             if let Err(error) = self.ui.update_snapshot(session) {
@@ -310,8 +350,8 @@ impl App {
             }
             self.browser_icons.changed();
         }
-        self.overlay_revision = revision;
-        self.overlay_refresh = now + super::OVERLAY_REFRESH;
+        self.switching.overlay_revision = revision;
+        self.switching.overlay_refresh = now + super::OVERLAY_REFRESH;
         Ok(())
     }
 }

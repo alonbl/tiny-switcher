@@ -5,7 +5,7 @@ mod switching;
 
 use close_handoff::PendingClose;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
@@ -13,8 +13,8 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use crate::browser_icons::BrowserIcons;
-use crate::input::{Action, Input};
-use crate::model::{History, Session};
+use crate::input::Action;
+use crate::model::History;
 use crate::{discovery, favicons, hotkeys, input, native, ui};
 use anyhow::{Context, Result};
 
@@ -104,15 +104,12 @@ impl DiscoveryState {
 struct App {
     tracker: native::Tracker,
     history: History,
-    session: Option<Session>,
-    pending_actions: VecDeque<Input>,
+    switching: switching::Switching,
     ui: ui::Ui,
     discovery: discovery::Discovery,
     scan: DiscoveryState,
     awaiting_workspace_activation: bool,
     pending_close: Option<PendingClose>,
-    overlay_refresh: Instant,
-    overlay_revision: u64,
     browser_icons: BrowserIcons,
 }
 
@@ -186,7 +183,7 @@ impl App {
             self.tracker.queue_refresh(pid);
         }
         self.synchronize()?;
-        self.overlay_refresh = Instant::now();
+        self.switching.overlay_refresh = Instant::now();
         eprintln!(
             "tiny-switcher: workspace recovery: {} apps, {} tracked windows",
             self.tracker.apps.len(),
@@ -258,7 +255,7 @@ impl App {
             Event::Mouse(action) => {
                 if let Err(error) = self.mouse_action(action) {
                     eprintln!("tiny-switcher: mouse action: {error:#}");
-                    if self.session.is_some() {
+                    if self.switching.session.is_some() {
                         self.ui.notice(&format!("{error:#}"))?;
                     } else {
                         self.ui.error(&format!("{error:#}"))?;
@@ -403,11 +400,15 @@ impl App {
             self.ui
                 .notice(&format!("Cannot update switcher: {error:#}"))?;
         }
-        if let Some(session) = self.session.as_ref() {
+        if let Some(session) = self.switching.session.as_ref() {
             self.ui.reveal(session, now, command_down())?;
         }
-        self.browser_icons
-            .tick(&mut self.tracker, &mut self.ui, self.session.as_ref(), now)?;
+        self.browser_icons.tick(
+            &mut self.tracker,
+            &mut self.ui,
+            self.switching.session.as_ref(),
+            now,
+        )?;
         // Reconcile application lifecycle only, not a substitute for focus notifications.
         if !self.tracker.is_reconciling()
             && now.saturating_duration_since(maintenance.reconciliation) >= RECONCILE_INTERVAL
@@ -437,8 +438,7 @@ pub fn run() -> Result<()> {
     let mut app = App {
         tracker: native::Tracker::default(),
         history: History::default(),
-        session: None,
-        pending_actions: VecDeque::new(),
+        switching: switching::Switching::new(),
         ui: ui::Ui::start(sender.clone())?,
         discovery: discovery::Discovery::start(sender.clone()),
         scan: DiscoveryState::Ready {
@@ -447,8 +447,6 @@ pub fn run() -> Result<()> {
         },
         awaiting_workspace_activation: false,
         pending_close: None,
-        overlay_refresh: Instant::now(),
-        overlay_revision: 0,
         browser_icons: BrowserIcons::start(sender.clone())?,
     };
     if !native::Permissions::read().accessibility {
@@ -522,7 +520,7 @@ pub fn run() -> Result<()> {
                 if app.stopping() {
                     return Ok(());
                 }
-                hotkeys.poll(app.session.is_some())?;
+                hotkeys.poll(app.switching.session.is_some())?;
                 let mut batch = EventBatch::default();
                 for event in receiver.try_iter().take(EVENT_BATCH) {
                     if app.stopping()
