@@ -60,7 +60,6 @@ jobs:
         run: cmake --build build --target incremental-check
 
       - name: Verify extracted package twice in the same build
-        if: matrix.profile == 'Release'
         run: |
           cmake --build build --target package-check
           bash .github/scripts/check-package.sh
