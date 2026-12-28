@@ -224,6 +224,8 @@ When focus notifications recover, a fresh focused-window read resynchronizes
 the foreground app. Transient read failures get up to two further attempts,
 at least two seconds apart. A messaging failure or stale AX element during
 WindowServer ID resolution retries the whole read within that same budget.
+Only Finder's desktop fallback treats a generic AX bridge failure as
+windowless. Other applications retry rather than replacing observed focus.
 New foreground focus evidence cancels outstanding
 recovery for that app. Missed historical focus order is not reconstructed.
 Recovering window-creation notifications also forces enumeration, even for

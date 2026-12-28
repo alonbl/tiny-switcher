@@ -95,6 +95,18 @@ pub fn frontmost() -> Result<Option<i32>> {
     }
 }
 
+pub(super) fn is_finder(pid: i32) -> Result<bool> {
+    let application_class = class("NSRunningApplication")?;
+    unsafe {
+        let app: Id = msg_send![application_class, runningApplicationWithProcessIdentifier: pid];
+        if app.is_null() {
+            return Ok(false);
+        }
+        let bundle: Id = msg_send![app, bundleIdentifier];
+        Ok(string(bundle) == "com.apple.finder")
+    }
+}
+
 pub fn reopen(pid: i32, generation: SessionGeneration) -> Result<()> {
     let application_class = class("NSRunningApplication")?;
     let workspace = workspace()?;

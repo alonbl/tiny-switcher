@@ -82,6 +82,13 @@ impl ActivationRead {
 }
 
 fn focused_window_id(pid: i32, identity: Result<u32>) -> Result<Option<u32>> {
+    classify_focus(identity, || applications::is_finder(pid))
+}
+
+fn classify_focus(
+    identity: Result<u32>,
+    is_finder: impl FnOnce() -> Result<bool>,
+) -> Result<Option<u32>> {
     match identity {
         Ok(0) => Ok(None),
         Ok(id) => Ok(Some(id)),
@@ -89,13 +96,12 @@ fn focused_window_id(pid: i32, identity: Result<u32>) -> Result<Option<u32>> {
             if !error
                 .downcast_ref::<accessibility::AxFailure>()
                 .is_some_and(|failure| failure.status == kAXErrorFailure)
+                || !is_finder()?
             {
                 return Err(error);
             }
             // Finder can focus its desktop without a switchable WindowServer window.
-            eprintln!(
-                "tiny-switcher: focused element for PID {pid} has no resolved window ID: {error:#}"
-            );
+            eprintln!("tiny-switcher: Finder focus has no resolved window ID: {error:#}");
             Ok(None)
         }
     }

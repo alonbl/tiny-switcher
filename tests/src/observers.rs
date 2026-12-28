@@ -38,12 +38,16 @@ fn focus_identity_failure_retries_the_whole_read_with_the_original_budget() {
 
     let mut recovery = FocusRecovery::start(start);
     recovery.attempt(start, || Ok(())).unwrap().unwrap();
-    let desktop = ax_result(kAXErrorFailure, "resolve WindowServer ID").unwrap_err();
-    assert_eq!(recovery.resolve(start, 42, Err(desktop)).unwrap(), None);
+    let failure = ax_result(kAXErrorFailure, "resolve WindowServer ID").unwrap_err();
+    assert!(
+        recovery
+            .resolve(start, std::process::id() as i32, Err(failure))
+            .is_err()
+    );
     assert!(
         recovery
             .attempt(start + Duration::from_secs(2), || Ok(()))
-            .is_none()
+            .is_some()
     );
 }
 

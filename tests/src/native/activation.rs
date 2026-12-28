@@ -116,9 +116,9 @@ fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
     let mut history = History::default();
     history.observe(2, Some(20));
     history.observe(1, Some(10));
-    let desktop = focused_window_id(
-        1,
+    let desktop = classify_focus(
         Err(crate::native::ax_result(kAXErrorFailure, "resolve WindowServer ID").unwrap_err()),
+        || Ok(true),
     )
     .unwrap();
     history.observe(1, desktop);
@@ -153,7 +153,7 @@ fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
     .unwrap();
     assert_eq!(session.entries[session.selected].window_id, Some(20));
 
-    let reopened = focused_window_id(1, Ok(11));
+    let reopened = classify_focus(Ok(11), || Ok(true));
     history.observe(1, reopened.unwrap());
     assert_eq!(history.current_window(1), Some(11));
 }
