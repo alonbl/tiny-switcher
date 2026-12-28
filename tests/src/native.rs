@@ -510,6 +510,60 @@ fn discovered_tokens_retry_without_rescanning_and_retire_on_failure_or_resume() 
 }
 
 #[test]
+fn revision_tracks_visible_changes_independently_of_browser_revalidation() {
+    let now = Instant::now();
+    let mut tracker = Tracker::default();
+    tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    tracker.apps.get_mut(&pid).unwrap().info.browser = Some(Browser::Firefox);
+    let key = WindowKey { pid, id: 10 };
+    let start = tracker.revision();
+    assert!(tracker.refresh_changed_window(
+        key,
+        Change::Document,
+        now,
+        Ok(Some(cached_window(10, "A")))
+    ));
+    assert_eq!(tracker.revision(), start);
+    let mut minimized = cached_window(10, "A");
+    minimized.minimized = true;
+    assert!(!tracker.refresh_changed_window(key, Change::State, now, Ok(Some(minimized.clone()))));
+    let after_minimize = tracker.revision();
+    assert_ne!(after_minimize, start);
+    assert!(!tracker.refresh_changed_window(key, Change::State, now, Ok(Some(minimized.clone()))));
+    assert_eq!(tracker.revision(), after_minimize);
+    minimized.title = "New".into();
+    assert!(tracker.refresh_changed_window(key, Change::State, now, Ok(Some(minimized))));
+    let after_title = tracker.revision();
+    assert_ne!(after_title, after_minimize);
+    assert!(tracker.refresh_changed_window(key, Change::Document, now, Ok(None)));
+    let after_close = tracker.revision();
+    assert_ne!(after_close, after_title);
+    tracker.queue_refresh(pid);
+    tracker.remove_app(pid);
+    assert_ne!(tracker.revision(), after_close);
+    assert!(tracker.next_work(now).is_none());
+}
+
+#[test]
+fn inventory_dirties_only_changed_windowless_status() {
+    let mut app = tracked_app();
+    let pid = app.info.pid;
+    app.windows_readable = true;
+    let mut tracker = Tracker::default();
+    tracker.apps.insert(pid, app);
+    let before = tracker.revision();
+    assert!(tracker.app_windows_closed(pid));
+    for id in [1, 2] {
+        let mut inventory = Inventory::default();
+        inventory.candidates.insert(pid, HashSet::from([id]));
+        tracker.replace_inventory(inventory);
+        assert!(!tracker.app_windows_closed(pid));
+        assert_eq!(tracker.revision(), before + 1);
+    }
+}
+
+#[test]
 fn failed_title_update_retries_without_another_notification() {
     let now = Instant::now();
     let mut tracker = Tracker::default();
@@ -558,12 +612,12 @@ fn minimize_preserves_pending_document_but_same_title_notification_revalidates()
     let mut update = cached_window(1, "A");
     update.minimized = true;
     update.document_retry_at = Some(now);
-    assert!(!replace_window(&mut window, update.clone(), Change::State));
+    assert!(!replace_window(&mut window, update.clone(), Change::State).document);
     assert!(window.minimized);
     assert_eq!(window.document_revision, revision);
     assert_eq!(window.page_id, page);
     assert!(!window.document_url_pending());
-    assert!(replace_window(&mut window, update, Change::Document));
+    assert!(replace_window(&mut window, update, Change::Document).document);
     assert_ne!(window.document_revision, revision);
     assert!(window.document_url_pending());
     assert_eq!(window.page_id, page);

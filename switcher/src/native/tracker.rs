@@ -53,7 +53,12 @@ impl WindowCache {
     }
 }
 
-fn replace_window(existing: &mut Window, mut update: Window, change: Change) -> bool {
+struct Delta {
+    visible: bool,
+    document: bool,
+}
+
+fn replace_window(existing: &mut Window, mut update: Window, change: Change) -> Delta {
     if !update.title_available && existing.title_available {
         update.title.clone_from(&existing.title);
         update.title_available = true;
@@ -77,19 +82,29 @@ fn replace_window(existing: &mut Window, mut update: Window, change: Change) -> 
             update.document_retry_at = existing.document_retry_at;
         }
     }
+    let visible = update.title != existing.title
+        || update.minimized != existing.minimized
+        || update.fullscreen != existing.fullscreen
+        || update.page_id != existing.page_id;
     *existing = update;
-    invalidate
+    Delta {
+        visible,
+        document: invalidate,
+    }
 }
 
-fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) {
+fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) -> bool {
+    let mut visible = false;
     for update in updates {
         if let Some(existing) = cached.by_key_mut(update.key) {
-            replace_window(existing, update, Change::Document);
+            visible |= replace_window(existing, update, Change::Document).visible;
         } else {
+            visible = true;
             cached.positions.insert(update.key, cached.items.len());
             cached.items.push(update);
         }
     }
+    visible
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -211,9 +226,14 @@ pub struct Tracker {
     next_lane: usize,
     reading: Option<(Source, WindowRead)>,
     applications: VecDeque<i32>,
+    revision: u64,
 }
 
 impl Tracker {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn queue_focused(&self, pid: i32, id: Option<u32>) -> bool {
         let Some(id) = id else { return false };
         let key = WindowKey { pid, id };
@@ -280,13 +300,16 @@ impl Tracker {
             && app.info.browser == Some(target.browser)
             && let Some(window) = app.windows.by_key_mut(target.key)
         {
-            return window.finish_document(target, result, now);
+            let previous = window.page_id;
+            let accepted = window.finish_document(target, result, now);
+            self.revision += u64::from(previous != window.page_id);
+            return accepted;
         }
         false
     }
 
     pub fn synchronize(&mut self) -> Result<Vec<i32>> {
-        self.inventory = inventory()?;
+        self.replace_inventory(inventory()?);
         let infos = apps()?;
         let removed = self
             .apps
@@ -299,6 +322,7 @@ impl Tracker {
         }
         for info in infos {
             let pid = info.pid;
+            self.revision += u64::from(self.apps.get(&pid).is_none_or(|app| app.info != info));
             let tracked = self
                 .apps
                 .entry(info.pid)
@@ -328,9 +352,26 @@ impl Tracker {
         Ok(removed)
     }
 
+    fn replace_inventory(&mut self, inventory: Inventory) {
+        if self.apps.iter().any(|(&pid, app)| {
+            app.windows.is_empty()
+                && self.app_windows_closed(pid)
+                    != confirmed_windowless(
+                        &app.windows,
+                        app.windows_readable,
+                        pid,
+                        inventory.candidates.get(&pid),
+                        &self.closed_windows,
+                    )
+        }) {
+            self.revision += 1;
+        }
+        self.inventory = inventory;
+    }
+
     pub fn remove_app(&mut self, pid: i32) {
         self.cancel_app_task(pid);
-        self.apps.remove(&pid);
+        self.revision += u64::from(self.apps.remove(&pid).is_some());
         self.reconciliation.retain(|(key, _)| key.pid != pid);
         self.metadata_retries.retain(|key, _| key.pid != pid);
         self.adoptions.retain(|key, _| key.pid != pid);
@@ -375,6 +416,7 @@ impl Tracker {
     }
 
     fn step_app(&mut self, pid: i32, now: Instant) {
+        let closed = self.app_windows_closed(pid);
         let Some(app) = self.apps.get_mut(&pid) else {
             return;
         };
@@ -399,6 +441,7 @@ impl Tracker {
                 eprintln!("tiny-switcher: PID {pid}: {error:#}; will retry");
             }
         }
+        self.revision += u64::from(closed != self.app_windows_closed(pid));
         if task.repeat {
             self.queue_refresh(pid);
         }
@@ -419,9 +462,7 @@ impl Tracker {
             match work {
                 Work::Application(pid) => self.step_app(pid, now),
                 Work::Sweep(key, stage) => {
-                    if let Some(next) = self.check_window(key, stage) {
-                        self.reconciliation.push_front((key, next));
-                    }
+                    changed |= self.check_window(key, stage);
                 }
                 Work::Metadata(key, change) => {
                     let Ok(cached) = self.window(key) else {
@@ -490,7 +531,7 @@ impl Tracker {
                         if self.closed_windows.contains(&key) {
                             return false;
                         }
-                        app.adopt(vec![window]);
+                        self.revision += u64::from(app.adopt(vec![window]));
                         self.subscribe_new(key);
                         self.apps[&pid].info.browser.is_some()
                     }
@@ -534,8 +575,10 @@ impl Tracker {
         None
     }
 
-    fn check_window(&mut self, key: WindowKey, stage: Check) -> Option<Check> {
-        let app = self.apps.get_mut(&key.pid)?;
+    fn check_window(&mut self, key: WindowKey, stage: Check) -> bool {
+        let Some(app) = self.apps.get_mut(&key.pid) else {
+            return false;
+        };
         if stage == Check::Live {
             let outcome = retain_live_window(&mut app.windows, key, self.recovering, |window| {
                 window.is_live()
@@ -543,21 +586,35 @@ impl Tracker {
             if outcome == RefreshOutcome::Closed {
                 self.closed_windows.insert(key);
             }
-            return (outcome == RefreshOutcome::Live).then_some(Check::Subscriptions);
+            if matches!(outcome, RefreshOutcome::Closed | RefreshOutcome::Retired) {
+                self.revision += 1;
+                self.metadata_retries.remove(&key);
+                return app.info.browser.is_some();
+            }
+            if outcome == RefreshOutcome::Live {
+                self.reconciliation.push_front((key, Check::Subscriptions));
+            }
+            return false;
         }
-        let window = app.windows.by_key_mut(key)?;
-        match stage {
+        let Some(window) = app.windows.by_key_mut(key) else {
+            return false;
+        };
+        let next = match stage {
             Check::Subscriptions | Check::SubscribeNew => {
                 if let Some(observer) = &app.observer
                     && observer.retry_window(window)
                 {
-                    return Some(stage);
+                    Some(stage)
+                } else {
+                    (stage == Check::Subscriptions).then_some(Check::Minimized)
                 }
-                (stage == Check::Subscriptions).then_some(Check::Minimized)
             }
             Check::Minimized => {
                 match window.element.flag("AXMinimized") {
-                    Ok(value) => window.minimized = value,
+                    Ok(value) => {
+                        self.revision += u64::from(value != window.minimized);
+                        window.minimized = value;
+                    }
                     Err(error) => {
                         eprintln!("tiny-switcher: minimized state for {key:?}: {error:#}")
                     }
@@ -565,11 +622,17 @@ impl Tracker {
                 Some(Check::Fullscreen)
             }
             Check::Fullscreen => {
+                let previous = window.fullscreen;
                 window.refresh_fullscreen();
+                self.revision += u64::from(previous != window.fullscreen);
                 None
             }
             Check::Live => unreachable!(),
+        };
+        if let Some(next) = next {
+            self.reconciliation.push_front((key, next));
         }
+        false
     }
 
     fn refresh_changed_window(
@@ -579,38 +642,47 @@ impl Tracker {
         now: Instant,
         read: Result<Option<Window>>,
     ) -> bool {
-        let mut changed = false;
         if let Some((_, Change::Document)) = self.metadata_retries.remove(&key) {
             change = Change::Document;
         }
         let Some(app) = self.apps.get_mut(&key.pid) else {
             return false;
         };
-        let outcome = retain_live_window(&mut app.windows, key, self.recovering, |cached| {
-            let Some(update) = read? else {
-                return Ok(false);
-            };
-            ensure!(update.key == key, "Changed AX window identity");
-            if replace_window(cached, update, change) {
-                change = Change::Document;
-            }
-            Ok(true)
+        let read = read.and_then(|update| {
+            ensure!(
+                update.as_ref().is_none_or(|window| window.key == key),
+                "Changed AX window identity"
+            );
+            Ok(update)
         });
+        let outcome = match read {
+            Ok(Some(update)) => {
+                let Some(cached) = app.windows.by_key_mut(key) else {
+                    return false;
+                };
+                let delta = replace_window(cached, update, change);
+                self.revision += u64::from(delta.visible);
+                return app.info.browser.is_some() && delta.document;
+            }
+            other => retain_live_window(&mut app.windows, key, self.recovering, |_| {
+                other.map(|_| false)
+            }),
+        };
         match outcome {
             RefreshOutcome::Failed => {
                 self.metadata_retries
                     .insert(key, (now + Duration::from_secs(2), change));
             }
-            RefreshOutcome::Missing => {}
-            RefreshOutcome::Closed | RefreshOutcome::Retired | RefreshOutcome::Live => {
+            RefreshOutcome::Missing | RefreshOutcome::Live => {}
+            RefreshOutcome::Closed | RefreshOutcome::Retired => {
+                self.revision += 1;
                 if outcome == RefreshOutcome::Closed {
                     self.closed_windows.insert(key);
                 }
-                changed |= app.info.browser.is_some()
-                    && (change == Change::Document || outcome != RefreshOutcome::Live);
+                return app.info.browser.is_some();
             }
         }
-        changed
+        false
     }
 
     fn due_metadata(&self, now: Instant) -> Option<(WindowKey, Change)> {
@@ -640,7 +712,7 @@ impl Tracker {
 
     pub fn refresh_after_close(&mut self, pid: i32) -> Result<()> {
         self.refresh(pid)?;
-        self.inventory = inventory()?;
+        self.replace_inventory(inventory()?);
         Ok(())
     }
 
@@ -659,6 +731,7 @@ impl Tracker {
                 window.subscriptions = None;
             }
         }
+        self.revision += u64::from(!self.closed_windows.is_empty());
         self.closed_windows.clear();
         self.reconciliation.clear();
         self.recovering = true;
@@ -777,6 +850,7 @@ impl Tracker {
             Ok(mut window) => {
                 window.remote_id = Some(item.element_id);
                 app.adopt(vec![window]);
+                self.revision += 1;
                 let changed = app.info.browser.is_some();
                 self.subscribe_new(key);
                 changed
@@ -814,7 +888,10 @@ impl Tracker {
     pub fn refresh(&mut self, pid: i32) -> Result<()> {
         self.cancel_app_task(pid);
         if let Some(app) = self.apps.get_mut(&pid) {
-            app.refresh()?;
+            let readable = app.windows_readable;
+            let result = app.refresh();
+            self.revision += u64::from(readable != app.windows_readable);
+            self.revision += u64::from(result?);
             let keys: Vec<_> = app.windows.iter().map(|window| window.key).collect();
             for key in keys {
                 self.subscribe_new(key);
@@ -869,20 +946,19 @@ impl TrackedApp {
         }
     }
 
-    fn refresh(&mut self) -> Result<()> {
+    fn refresh(&mut self) -> Result<bool> {
         let app = self.app.as_ref().context("AX application unavailable")?;
         let result = windows(app, &self.info);
         self.apply_enumeration(result)
     }
 
-    fn apply_enumeration(&mut self, result: Result<super::Enumeration>) -> Result<()> {
+    fn apply_enumeration(&mut self, result: Result<super::Enumeration>) -> Result<bool> {
         self.windows_readable = result.as_ref().is_ok_and(|list| list.complete);
-        self.adopt(result?.items);
-        Ok(())
+        Ok(self.adopt(result?.items))
     }
 
-    fn adopt(&mut self, windows: Vec<Window>) {
-        merge_windows(&mut self.windows, windows);
+    fn adopt(&mut self, windows: Vec<Window>) -> bool {
+        merge_windows(&mut self.windows, windows)
     }
 }
 

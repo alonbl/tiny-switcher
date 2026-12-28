@@ -53,6 +53,7 @@ fn make_fixture(overlay: bool) -> (tempfile::TempDir, std::sync::mpsc::Receiver<
         awaiting_workspace_activation: false,
         pending_close: None,
         overlay_refresh: Instant::now(),
+        overlay_revision: 0,
         browser_icons: BrowserIcons::start(sender).unwrap(),
     };
     if overlay {
@@ -89,6 +90,20 @@ fn expect_selection(app: &App, events: &std::sync::mpsc::Receiver<Event>, id: u3
     };
     assert!(app.ui.accepts(action.generation));
     assert_eq!(action.window_id, Some(id));
+}
+
+#[test]
+fn unchanged_inventory_skips_refresh_until_a_tracked_app_exits() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    expect_layout(&mut app, &events);
+    let deadline = app.overlay_refresh;
+    app.refresh_overlay().unwrap();
+    assert_eq!(app.overlay_refresh, deadline);
+    app.tracker.remove_app(std::process::id() as i32);
+    app.refresh_overlay().unwrap();
+    assert!(app.session.as_ref().unwrap().entries.is_empty());
+    app.action(Action::Cancel).unwrap();
 }
 
 #[test]

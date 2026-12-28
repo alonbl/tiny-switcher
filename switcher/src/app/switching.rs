@@ -48,6 +48,7 @@ impl App {
             .first()
             .is_some_and(|entry| front == Some(entry.pid) && focused == entry.window_id);
         self.session = Session::new(mode, entries, reverse, current_present);
+        self.overlay_revision = self.tracker.revision();
         if let Some(session) = &self.session {
             #[cfg(debug_assertions)]
             eprintln!(
@@ -295,6 +296,10 @@ impl App {
             self.overlay_refresh = now + super::OVERLAY_REFRESH;
             self.synchronize()?;
         }
+        let revision = self.tracker.revision();
+        if revision == self.overlay_revision {
+            return Ok(());
+        }
         let mut entries = self.entries(mode, scope);
         self.history.order(&mut entries, None);
         if let Some(session) = self.session.as_mut()
@@ -303,6 +308,7 @@ impl App {
             self.browser_icons.changed();
             self.ui.update_snapshot(session)?;
         }
+        self.overlay_revision = revision;
         self.overlay_refresh = Instant::now() + super::OVERLAY_REFRESH;
         Ok(())
     }

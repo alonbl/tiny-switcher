@@ -30,7 +30,7 @@ pub(super) fn string(value: Id) -> String {
     unsafe { CFString::wrap_under_get_rule(value.cast()) }.to_string()
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AppInfo {
     pub pid: i32,
     pub name: String,

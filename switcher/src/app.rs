@@ -112,6 +112,7 @@ struct App {
     awaiting_workspace_activation: bool,
     pending_close: Option<PendingClose>,
     overlay_refresh: Instant,
+    overlay_revision: u64,
     browser_icons: BrowserIcons,
 }
 
@@ -430,6 +431,7 @@ pub fn run() -> Result<()> {
         awaiting_workspace_activation: false,
         pending_close: None,
         overlay_refresh: Instant::now(),
+        overlay_revision: 0,
         browser_icons: BrowserIcons::start(sender.clone())?,
     };
     if !native::Permissions::read().accessibility {
