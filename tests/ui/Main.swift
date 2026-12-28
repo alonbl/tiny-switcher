@@ -11,6 +11,15 @@ import VideoToolbox
 struct Main {
   @MainActor static func main() {
     signal(SIGPIPE, SIG_IGN)
+    if CommandLine.arguments.dropFirst().first == "--protocol-fixture" {
+      do {
+        try Message.checkWireProtocol()
+      } catch {
+        log("Protocol fixture: \(error)")
+        exit(1)
+      }
+      return
+    }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     if CommandLine.arguments.dropFirst().first == "--overlay-fixture" {

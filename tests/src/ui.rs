@@ -158,6 +158,107 @@ fn layout_protocol_validates_generation_and_bounded_nonzero_columns() {
 }
 
 #[test]
+fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> {
+    let mut fixture = Fixture::new();
+    let path = std::env::var_os("TINY_SWITCHER_TEST_OVERLAY").context("Run through CMake")?;
+    fixture.spawn(
+        Command::new(path).arg("--protocol-fixture"),
+        Duration::from_secs(10),
+        Duration::from_secs(3),
+    )?;
+    let ui = fixture.ui.as_mut().unwrap();
+    let generation = SessionGeneration::fixture(42);
+    let page_id = PageId::new(99);
+    let entries = [Entry {
+        pid: 7,
+        window_id: Some(10),
+        title: "Fixture\n日本語".into(),
+        app_name: "Test".into(),
+        minimized: false,
+        closed: false,
+        fullscreen: Some(true),
+    }];
+    let pages = [PageBinding {
+        pid: 7,
+        window_id: 10,
+        page_id,
+    }];
+    let icons = [crate::favicons::Icon {
+        pid: 7,
+        window_id: 10,
+        page_id,
+        data: Some("AQID".into()),
+        status: "Fixture".into(),
+    }];
+    for message in [
+        Message::Prepare {
+            generation,
+            mode: Mode::AppWindows,
+            selected: 0,
+            entries: &entries,
+        },
+        Message::Show {
+            generation,
+            mode: Mode::AppWindows,
+            selected: 0,
+            entries: &entries,
+            shortcut_ns: Some(123),
+        },
+        Message::Select {
+            generation,
+            selected: 0,
+        },
+        Message::Pages {
+            generation,
+            pages: &pages,
+        },
+        Message::Favicons {
+            generation,
+            icons: &icons,
+        },
+        Message::Faviconaccess { available: true },
+        Message::Permissions {
+            input_monitoring_required: false,
+        },
+        Message::Resetpreviews,
+        Message::Notice { message: "notice" },
+        Message::Error { message: "error" },
+        Message::Hide,
+    ] {
+        enqueue(ui, encode(message)?)?;
+    }
+    let next = || {
+        fixture
+            .events
+            .as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))
+    };
+    assert!(
+        matches!(next()?, Event::Layout { generation: g, columns } if g == generation && columns.get() == 3)
+    );
+    for expected in [MouseCommand::Select, MouseCommand::Close] {
+        assert!(
+            matches!(next()?, Event::Mouse(MouseAction { command, generation: g, pid: 7, window_id: Some(10), .. }) if g == generation && command == expected)
+        );
+    }
+    assert!(
+        matches!(next()?, Event::RetryFavicons(g, page) if g == generation && Some(page) == page_id)
+    );
+    assert!(matches!(
+        next()?,
+        Event::RequestPermission(Permission::Accessibility)
+    ));
+    assert!(matches!(
+        next()?,
+        Event::RequestPermission(Permission::InputMonitoring)
+    ));
+    assert!(matches!(next()?, Event::RequestFaviconAccess));
+    assert!(matches!(next()?, Event::UiClosed));
+    Ok(())
+}
+
+#[test]
 fn swift_helper_accepts_fragmented_unicode_and_exits_on_eof() -> Result<()> {
     let path = std::env::var_os("TINY_SWITCHER_TEST_UI")
         .context("Run tests through the CMake check target to build the Swift fixture")?;

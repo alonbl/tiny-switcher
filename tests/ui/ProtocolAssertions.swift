@@ -1,6 +1,42 @@
 import Foundation
 
 extension Message {
+  static func checkWireProtocol() throws {
+    var reader = IPCReader(descriptor: STDIN_FILENO)
+    let decoder = JSONDecoder()
+    func send(_ response: UiResponse) throws {
+      try FileHandle.standardOutput.write(contentsOf: response.encoded())
+    }
+    func next() throws -> Message {
+      guard let line = try reader.next() else { throw UiError("Missing command") }
+      return try decoder.decode(Message.self, from: line)
+    }
+    try send(.ready)
+    guard case .prepare(.appWindows, 0, let entries, 42) = try next(),
+      entries.first?.windowID == 10, entries.first?.fullscreen == true,
+      case .show(.appWindows, 0, let shown, 42, 123) = try next(),
+      shown.first?.title == "Fixture\n日本語",
+      case .select(42, 0) = try next(),
+      case .pages(42, let pages) = try next(), pages.first?.pageID == 99,
+      case .favicons(42, let icons) = try next(), icons.first?.data == Data([1, 2, 3]),
+      case .faviconAccess(true) = try next(),
+      case .permissions(false) = try next(),
+      case .resetPreviews = try next(),
+      case .notice("notice") = try next(),
+      case .error("error") = try next(),
+      case .hide = try next()
+    else { throw UiError("Unexpected command or payload") }
+    try send(.layout(LayoutResponse(generation: 42, columns: 3)))
+    for command in [MouseCommand.select, .close] {
+      try send(.mouse(MouseAction(command: command, generation: 42, pid: 7, windowID: 10)))
+    }
+    try send(.retryFavicons(generation: 42, pageID: 99))
+    try send(.requestAccessibility)
+    try send(.requestInputMonitoring)
+    try send(.requestFaviconAccess)
+    try send(.quit)
+  }
+
   static func testDecoding() throws {
     let decoder = JSONDecoder()
     for json in [
