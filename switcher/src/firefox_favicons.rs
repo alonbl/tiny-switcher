@@ -291,12 +291,12 @@ impl Snapshot {
         ensure!(!stopping(cancelled), "Firefox favicon snapshot cancelled");
         let budget = query_budget(deadline)?;
         // SQLite recovers the copied WAL into our private snapshot, never Firefox's files.
-        let db = Connection::open_with_flags(
+        let mut db = Connection::open_with_flags(
             root.join("favicons.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_WRITE,
         )?;
         db.execute_batch("PRAGMA query_only = ON")?;
-        query(&db, cancelled, budget, |db| {
+        query(&mut db, cancelled, budget, |db| {
             let result: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
             ensure!(
                 result == "ok",
@@ -410,7 +410,7 @@ impl Cache {
         };
         let snapshot = self
             .snapshot
-            .as_ref()
+            .as_mut()
             .context("Firefox favicon snapshot unavailable")?;
         let root_icon = format!("{root}favicon.ico");
         let searches = pages
@@ -424,7 +424,7 @@ impl Cache {
             ]);
         let mut failure = snapshot.failure.clone();
         for (value, kind, site_icon) in searches {
-            for db in &snapshot.databases {
+            for db in &mut snapshot.databases {
                 let limit = deadline.min(Instant::now() + QUERY_TIMEOUT);
                 match query(db, cancelled, query_budget(limit)?, |db| {
                     lookup(db, value, kind)

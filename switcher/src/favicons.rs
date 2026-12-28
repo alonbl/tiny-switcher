@@ -60,7 +60,7 @@ fn stopping(cancelled: &AtomicBool) -> bool {
 }
 
 fn query<T>(
-    db: &Connection,
+    db: &mut Connection,
     cancelled: &Arc<AtomicBool>,
     timeout: Duration,
     operation: impl FnOnce(&Connection) -> Result<T>,
@@ -71,9 +71,11 @@ fn query<T>(
     db.progress_handler(
         1000,
         Some(move || stopping(&stop) || Instant::now() >= deadline),
-    );
+    )
+    .context("Cannot install favicon query progress handler")?;
     let result = operation(db);
-    db.progress_handler(0, None::<fn() -> bool>);
+    db.progress_handler(0, None::<fn() -> bool>)
+        .context("Cannot remove favicon query progress handler")?;
     ensure!(!stopping(cancelled), "Favicon query cancelled");
     ensure!(
         Instant::now() < deadline,

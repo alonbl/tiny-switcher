@@ -239,7 +239,7 @@ fn oversized_raster_icons_fail_and_svg_is_not_sent_to_the_raster_decoder() {
     let (root, db) = fixture();
     db.execute(
         "UPDATE moz_icons SET data=zeroblob(?1)",
-        [MAXIMUM_ICON_BYTES + 1],
+        [i64::try_from(MAXIMUM_ICON_BYTES + 1).unwrap()],
     )
     .unwrap();
     let stop = Arc::new(AtomicBool::new(false));
@@ -433,7 +433,7 @@ fn mixed_browser_image_batches_share_one_memory_budget() {
     safari_fixture(root.path(), &vec![7; MAXIMUM_ICON_BYTES]);
     db.execute(
         "UPDATE moz_icons SET data=zeroblob(?1)",
-        [MAXIMUM_ICON_BYTES],
+        [i64::try_from(MAXIMUM_ICON_BYTES).unwrap()],
     )
     .unwrap();
     let request = Request {

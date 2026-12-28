@@ -12,17 +12,23 @@ fn expensive_query(db: &Connection) -> Result<i64> {
 
 #[test]
 fn query_deadline_interrupts_sqlite_and_does_not_poison_later_queries() {
-    let db = Connection::open_in_memory().unwrap();
+    let mut db = Connection::open_in_memory().unwrap();
     let cancelled = Arc::new(AtomicBool::new(false));
     let start = Instant::now();
-    let error = query(&db, &cancelled, Duration::from_millis(20), expensive_query).unwrap_err();
+    let error = query(
+        &mut db,
+        &cancelled,
+        Duration::from_millis(20),
+        expensive_query,
+    )
+    .unwrap_err();
     assert!(
         error.to_string().contains("execution deadline"),
         "{error:#}"
     );
     assert!(start.elapsed() < Duration::from_secs(2));
     assert_eq!(
-        query(&db, &cancelled, QUERY_TIMEOUT, |db| {
+        query(&mut db, &cancelled, QUERY_TIMEOUT, |db| {
             Ok(db.query_row("SELECT 42", [], |row| row.get::<_, i64>(0))?)
         })
         .unwrap(),
@@ -62,8 +68,8 @@ fn cancelled_cache_queries_release_the_worker_for_new_sessions() {
         move |job, _, cancelled| match job {
             Job::Access => Some(Loaded::Access(true)),
             Job::Icons(_) => {
-                let db = Connection::open_in_memory().unwrap();
-                let error = query(&db, cancelled, BATCH_TIMEOUT, |db| {
+                let mut db = Connection::open_in_memory().unwrap();
+                let error = query(&mut db, cancelled, BATCH_TIMEOUT, |db| {
                     started.send(()).unwrap();
                     expensive_query(db)
                 })
@@ -101,8 +107,8 @@ fn dropping_worker_cancels_active_query_and_discards_queued_batches() {
         events,
         firefox::Cache::new(PathBuf::new()),
         move |_, _, cancelled| {
-            let db = Connection::open_in_memory().unwrap();
-            let result = query(&db, cancelled, Duration::from_secs(2), |db| {
+            let mut db = Connection::open_in_memory().unwrap();
+            let result = query(&mut db, cancelled, Duration::from_secs(2), |db| {
                 started.send(()).unwrap();
                 expensive_query(db)
             });

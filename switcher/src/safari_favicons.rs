@@ -18,7 +18,7 @@ struct CachedIcon {
 }
 
 pub(super) fn icon(
-    db: &Connection,
+    db: &mut Connection,
     root: &Path,
     url: &str,
     cancelled: &Arc<AtomicBool>,
@@ -137,11 +137,11 @@ pub(super) fn database(
     diagnostics: &mut Diagnostics,
 ) -> Result<Connection> {
     let database = (|| -> Result<Connection> {
-        let db =
+        let mut db =
             Connection::open_with_flags(root.join("favicons.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .context("Cannot read Safari favicon cache; check Full Disk Access")?;
         db.busy_timeout(Duration::from_millis(20))?;
-        query(&db, cancelled, QUERY_TIMEOUT, |db| {
+        query(&mut db, cancelled, QUERY_TIMEOUT, |db| {
             Ok(db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?)
         })?;
         Ok(db)

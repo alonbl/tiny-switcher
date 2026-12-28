@@ -8,7 +8,7 @@ fn lookup(db: &Connection, root: &Path, raw: &str) -> Result<Option<CachedIcon>>
 #[test]
 fn unusable_safari_page_files_allow_site_icons_without_losing_retries() {
     let root = crate::process_fixture::test_directory();
-    let db = Connection::open_in_memory().unwrap();
+    let mut db = Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE page_url (url TEXT, uuid TEXT);
       INSERT INTO page_url VALUES ('https://example.test/page','abc'), ('https://example.test/','def');").unwrap();
     let dir = root.path().join("favicons");
@@ -16,9 +16,9 @@ fn unusable_safari_page_files_allow_site_icons_without_losing_retries() {
     std::fs::write(dir.join(format!("{:X}", md5::compute(b"def"))), [2]).unwrap();
     let path = dir.join(format!("{:X}", md5::compute(b"abc")));
     let stop = Arc::new(AtomicBool::new(false));
-    let read = || {
+    let mut read = || {
         icon(
-            &db,
+            &mut db,
             root.path(),
             "https://example.test/page",
             &stop,
