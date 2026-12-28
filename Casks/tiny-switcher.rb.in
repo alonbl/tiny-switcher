@@ -22,7 +22,12 @@ cask "tiny-switcher" do
   caveats <<~EOS
     This app is self-signed, not Apple-notarized. If macOS blocks launch,
     review it in System Settings > Privacy & Security > Open Anyway.
-    Approve Accessibility and Screen Recording access manually.
+    In the tiny-switcher menu, choose "Allow control of this Mac..." and
+    enable tiny-switcher under System & App Protection Override (macOS 27.3
+    or later) or Accessibility (earlier versions).
+    Grant Input Monitoring only if requested. For previews, choose
+    "Enable window previews...", approve Screen Recording, then restart.
+    Full Disk Access is optional for Safari favicons.
     Quit tiny-switcher before upgrading or uninstalling it.
   EOS
 end
