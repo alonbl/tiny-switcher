@@ -319,15 +319,27 @@ struct TapState {
     keys: Keys,
     sender: SyncSender<Event>,
     tap: CFMachPortRef,
+    failure: Option<anyhow::Error>,
 }
 
 impl TapState {
+    fn stop(&mut self, error: anyhow::Error) {
+        self.failure = Some(error);
+        STOP.store(true, Ordering::Relaxed);
+    }
+
+    fn report(&self, error: anyhow::Error) -> Result<()> {
+        self.sender
+            .try_send(Event::TapDiagnostic(error))
+            .map_err(|_| anyhow!("Cannot queue event tap diagnostic"))
+    }
+
     fn send(&mut self, action: Action) -> Result<()> {
         let mut input = self.keys.input(action)?;
         if action == Action::CloseRequested {
             match crate::native::foreground_pid_at_press() {
                 Ok(pid) => input.close_pid = Some(pid),
-                Err(error) => eprintln!("tiny-switcher: skipping Cmd-W handoff: {error:#}"),
+                Err(error) => self.report(error.context("skipping Cmd-W handoff"))?,
             }
         }
         self.sender
@@ -350,10 +362,12 @@ extern "C" fn callback(
             u16::try_from(key)
                 .is_ok_and(|code| unsafe { CGEventSourceKeyState(HID_SYSTEM_STATE, code) })
         });
-        eprintln!("tiny-switcher: event tap disabled; cancelling selection and re-enabling");
-        if let Err(error) = state.send(Action::Cancel) {
-            eprintln!("tiny-switcher: cannot queue tap cancellation: {error}; stopping");
-            STOP.store(true, Ordering::Relaxed);
+        if let Err(error) = state.send(Action::Cancel).and_then(|_| {
+            state.report(anyhow!(
+                "event tap disabled; cancelling selection and re-enabling"
+            ))
+        }) {
+            state.stop(error);
             return event;
         }
         unsafe { CGEventTapEnable(state.tap, true) };
@@ -364,8 +378,7 @@ extern "C" fn callback(
     }
     if (1_u64.checked_shl(kind).unwrap_or(0) & MOUSE_DOWN_MASK) != 0 {
         if state.sender.try_send(Event::UserInteraction).is_err() {
-            eprintln!("tiny-switcher: cannot queue user interaction; stopping");
-            STOP.store(true, Ordering::Relaxed);
+            state.stop(anyhow!("cannot queue user interaction"));
         }
         return event;
     }
@@ -386,14 +399,12 @@ extern "C" fn callback(
         && action.is_none()
         && state.sender.try_send(Event::UserInteraction).is_err()
     {
-        eprintln!("tiny-switcher: cannot queue user interaction; stopping");
-        STOP.store(true, Ordering::Relaxed);
+        state.stop(anyhow!("cannot queue user interaction"));
     }
     if let Some(action) = action
         && let Err(error) = state.send(action)
     {
-        eprintln!("tiny-switcher: {error}; stopping");
-        STOP.store(true, Ordering::Relaxed);
+        state.stop(error);
         unsafe { CGEventTapEnable(state.tap, false) };
         return event;
     }
@@ -407,6 +418,7 @@ pub fn start(sender: SyncSender<Event>) -> Result<Option<JoinHandle<()>>> {
             keys: Keys::default(),
             sender,
             tap: ptr::null_mut(),
+            failure: None,
         });
         let tap = CGEventTapCreate(
             0,
@@ -438,6 +450,9 @@ pub fn start(sender: SyncSender<Event>) -> Result<Option<JoinHandle<()>>> {
         CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
         CFRelease(source.cast());
         CFRelease(tap.cast());
+        if let Some(error) = state.failure.take() {
+            eprintln!("tiny-switcher: {error:#}; stopping");
+        }
     });
     let ready = ready_rx.recv().map_err(|e| anyhow!(e));
     if matches!(&ready, Ok(Ok(true))) {

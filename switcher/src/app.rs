@@ -39,6 +39,7 @@ const OVERLAY_REFRESH: Duration = Duration::from_millis(500);
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(2);
 
 pub(crate) enum Event {
+    TapDiagnostic(anyhow::Error),
     Input(input::Input),
     Mouse(ui::MouseAction),
     Layout {
@@ -293,6 +294,7 @@ impl App {
         maintenance: &mut Maintenance,
     ) -> Result<bool> {
         match event {
+            Event::TapDiagnostic(error) => eprintln!("tiny-switcher: {error:#}"),
             Event::Input(input) if input.is_cancelled() => {}
             Event::Input(input) => {
                 hotkeys.finish_input(input);

@@ -9,6 +9,7 @@ fn mouse_downs_signal_user_interaction_without_consuming_the_click() {
         keys: Keys::default(),
         sender,
         tap: ptr::null_mut(),
+        failure: None,
     };
     for kind in [
         CGEventType::LeftMouseDown,
@@ -32,6 +33,22 @@ fn mouse_downs_signal_user_interaction_without_consuming_the_click() {
         assert_eq!(result, raw);
         assert!(matches!(receiver.try_recv(), Ok(Event::UserInteraction)));
     }
+}
+
+#[test]
+fn tap_diagnostics_never_wait_for_capacity() {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let state = TapState {
+        keys: Keys::default(),
+        sender,
+        tap: ptr::null_mut(),
+        failure: None,
+    };
+    state.report(anyhow!("first")).unwrap();
+    assert!(state.report(anyhow!("second")).is_err());
+    assert!(
+        matches!(receiver.try_recv(), Ok(Event::TapDiagnostic(error)) if error.to_string() == "first")
+    );
 }
 
 #[test]
