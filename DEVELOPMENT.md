@@ -252,6 +252,9 @@ or IPC. Rust observes `NSWorkspace` and AX notifications; window recency comes
 from `AXFocusedWindowChanged`. Requested focus is verified, and transient focus
 changes during switching do not replace the intended history. Unseen targets
 use deterministic title/PID/ID ordering until focus is observed.
+Workspace activation queues a fallback focused-window read. The core advances
+one step per event batch, checks the frontmost PID before accepting the result
+and discards pending work when newer foreground focus evidence arrives.
 An unavailable AX application leaves its regular app selectable with unknown
 window state. Observer creation failures do not prevent window enumeration.
 Failed initialization and application or window notification subscriptions retry during reconciliation,

@@ -48,7 +48,6 @@ pub(crate) enum Event {
     Focus(i32, Option<u32>),
     Activated {
         pid: i32,
-        window_id: Option<u32>,
         regular: bool,
     },
     WorkspaceSuspended,
@@ -103,6 +102,7 @@ impl DiscoveryState {
 
 struct App {
     tracker: native::Tracker,
+    activation_read: Option<native::ActivationRead>,
     history: History,
     switching: switching::Switching,
     ui: ui::Ui,
@@ -147,6 +147,7 @@ impl App {
     }
 
     fn suspend_workspace(&mut self) -> Result<()> {
+        self.activation_read = None;
         self.awaiting_workspace_activation = true;
         self.scan.restart();
         self.history.cancel_focus();
@@ -218,34 +219,23 @@ impl App {
         Ok(())
     }
 
-    fn queue_activation(
-        &mut self,
-        batch: &mut EventBatch,
-        pid: i32,
-        id: Option<u32>,
-        regular: bool,
-    ) -> Result<()> {
-        if regular && !self.tracker.apps.contains_key(&pid) {
-            self.sync_membership(batch)?;
-        }
+    fn queue_focus(&mut self, batch: &mut EventBatch, pid: i32, id: Option<u32>) {
         if !self.tracker.queue_focused(pid, id) {
             batch.refresh.insert(pid);
         }
-        Ok(())
     }
 
     fn activated(
         &mut self,
         batch: &mut EventBatch,
         pid: i32,
-        id: Option<u32>,
         regular: bool,
         front: Option<i32>,
     ) -> Result<()> {
+        if regular && !self.tracker.apps.contains_key(&pid) {
+            self.sync_membership(batch)?;
+        }
         if front != Some(pid) {
-            if regular && !self.tracker.apps.contains_key(&pid) {
-                self.sync_membership(batch)?;
-            }
             return Ok(());
         }
         self.interrupt_startup(front)?;
@@ -254,12 +244,42 @@ impl App {
             batch.resume_workspace = true;
         }
         self.pending_close.take_if(|pending| pending.pid() != pid);
-        if self.history.observe_activation(pid, id) {
-            #[cfg(debug_assertions)]
-            eprintln!("tiny-switcher: observed activation PID {pid} window {id:?}");
-        }
-        self.queue_activation(batch, pid, id, regular)?;
+        self.history.observe_activation(pid, None);
+        self.activation_read = regular.then(|| native::ActivationRead::new(pid));
         self.tracker.prioritize_startup(pid);
+        Ok(())
+    }
+
+    fn observe_focus(&mut self, batch: &mut EventBatch, pid: i32, id: Option<u32>) {
+        self.activation_read = None;
+        if self.history.observe(pid, id) {
+            #[cfg(debug_assertions)]
+            eprintln!("tiny-switcher: observed focus PID {pid} window {id:?}");
+        }
+        self.queue_focus(batch, pid, id);
+    }
+
+    fn advance_activation(&mut self, batch: &mut EventBatch) -> Result<()> {
+        use std::ops::ControlFlow::{Break, Continue};
+        let Some(read) = self.activation_read.take() else {
+            return Ok(());
+        };
+        let pid = read.pid;
+        if native::frontmost()? != Some(pid) {
+            return Ok(());
+        }
+        match read.step() {
+            Ok(Continue(next)) => self.activation_read = Some(next),
+            Ok(Break(id)) if native::frontmost()? == Some(pid) => {
+                self.history.observe_activation(pid, id);
+                self.queue_focus(batch, pid, id);
+            }
+            Ok(Break(_)) => {}
+            Err(error) => {
+                eprintln!("tiny-switcher: focused window for {pid}: {error:#}");
+                batch.refresh.insert(pid);
+            }
+        }
         Ok(())
     }
 
@@ -301,20 +321,14 @@ impl App {
                 }
             }
             Event::Focus(pid, id) => {
-                if native::frontmost()? == Some(pid) && self.history.observe(pid, id) {
-                    #[cfg(debug_assertions)]
-                    eprintln!("tiny-switcher: observed focus PID {pid} window {id:?}");
-                }
-                if !self.tracker.queue_focused(pid, id) {
-                    batch.refresh.insert(pid);
+                if native::frontmost()? == Some(pid) {
+                    self.observe_focus(batch, pid, id);
+                } else {
+                    self.queue_focus(batch, pid, id);
                 }
             }
-            Event::Activated {
-                pid,
-                window_id: id,
-                regular,
-            } => {
-                self.activated(batch, pid, id, regular, native::frontmost()?)?;
+            Event::Activated { pid, regular } => {
+                self.activated(batch, pid, regular, native::frontmost()?)?;
             }
             Event::WorkspaceSuspended => {
                 self.browser_icons.invalidate();
@@ -333,6 +347,7 @@ impl App {
             }
             Event::ApplicationsChanged => self.sync_membership(batch)?,
             Event::Terminated(pid) => {
+                self.activation_read.take_if(|read| read.pid == pid);
                 self.history.forget(pid);
                 self.tracker.remove_app(pid);
                 self.browser_icons.changed();
@@ -361,7 +376,7 @@ impl App {
 
     fn finish_batch(
         &mut self,
-        batch: EventBatch,
+        mut batch: EventBatch,
         hotkeys: &mut impl hotkeys::GestureControl,
         maintenance: &mut Maintenance,
         now: Instant,
@@ -378,6 +393,7 @@ impl App {
         }
         self.check_focus_transition(now)?;
         if !self.awaiting_workspace_activation {
+            self.advance_activation(&mut batch)?;
             for pid in batch.refresh {
                 self.tracker.queue_refresh(pid);
             }
@@ -453,6 +469,7 @@ pub fn run() -> Result<()> {
     let workspace = native::WorkspaceObserver::new()?;
     let mut app = App {
         tracker: native::Tracker::default(),
+        activation_read: None,
         history: History::default(),
         switching: switching::Switching::new(),
         ui: ui::Ui::start(sender.clone())?,

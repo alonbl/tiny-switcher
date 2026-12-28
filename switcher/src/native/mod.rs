@@ -42,16 +42,39 @@ unsafe extern "C" {
 
 }
 
-pub fn focused(pid: i32) -> Result<Option<u32>> {
+fn focused_element(pid: i32) -> Result<Option<Element>> {
     let app = Element::application(pid)?;
-    let Some(value) = app.attribute("AXFocusedWindow")? else {
-        return Ok(None);
-    };
-    ensure!(
-        unsafe { CFGetTypeID(value.0) == AXUIElementGetTypeID() },
-        "AXFocusedWindow has unexpected type"
-    );
-    Ok(focused_window_id(pid, Element::new(value)?.window_id()))
+    app.attribute("AXFocusedWindow")?
+        .map(Element::new)
+        .transpose()
+}
+
+pub fn focused(pid: i32) -> Result<Option<u32>> {
+    Ok(focused_element(pid)?.and_then(|window| focused_window_id(pid, window.window_id())))
+}
+
+pub struct ActivationRead {
+    pub pid: i32,
+    window: Option<Element>,
+}
+
+impl ActivationRead {
+    pub fn new(pid: i32) -> Self {
+        Self { pid, window: None }
+    }
+
+    pub fn step(mut self) -> Result<std::ops::ControlFlow<Option<u32>, Self>> {
+        use std::ops::ControlFlow::{Break, Continue};
+        if let Some(window) = self.window {
+            return Ok(Break(focused_window_id(self.pid, window.window_id())));
+        }
+        self.window = focused_element(self.pid)?;
+        Ok(if self.window.is_some() {
+            Continue(self)
+        } else {
+            Break(None)
+        })
+    }
 }
 
 fn focused_window_id(pid: i32, identity: Result<u32>) -> Option<u32> {

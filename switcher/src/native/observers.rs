@@ -17,8 +17,7 @@ use objc::runtime::{BOOL, Object, Sel, YES};
 use objc::{msg_send, sel, sel_impl};
 
 use super::{
-    Element, Id, OwnedCf, ax_result, class, focused, focused_window_id, frontmost, string,
-    workspace,
+    Element, Id, OwnedCf, ax_result, class, focused_window_id, frontmost, string, workspace,
 };
 use crate::{Event, STOP, emit, model::WindowKey};
 
@@ -299,25 +298,6 @@ unsafe extern "C" fn ax_notification(
     emit(Event::Refresh(pid));
 }
 
-fn report_focus(pid: i32, regular: bool) {
-    let window_id = if unsafe { AXIsProcessTrusted() } {
-        match focused(pid) {
-            Ok(id) => id,
-            Err(error) => {
-                eprintln!("tiny-switcher: focused window for {pid}: {error:#}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    emit(Event::Activated {
-        pid,
-        window_id,
-        regular,
-    });
-}
-
 pub(super) fn observer(pid: i32, recovering: bool) -> Result<Observer> {
     let mut raw = ptr::null_mut();
     ax_result(
@@ -378,7 +358,10 @@ extern "C" fn workspace_notification(_: &Object, _: Sel, notification: Id) {
                 emit(Event::WorkspaceSuspended);
             }
             let policy: isize = msg_send![app, activationPolicy];
-            report_focus(pid, policy == 0 && !login_window);
+            emit(Event::Activated {
+                pid,
+                regular: policy == 0 && !login_window,
+            });
             return;
         } else if name == "NSWorkspaceDidTerminateApplicationNotification" {
             emit(Event::Terminated(pid));

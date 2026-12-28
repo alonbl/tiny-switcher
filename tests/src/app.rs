@@ -42,6 +42,7 @@ fn make_fixture(overlay: bool) -> (tempfile::TempDir, std::sync::mpsc::Receiver<
     .unwrap();
     let mut app = App {
         tracker: native::Tracker::default(),
+        activation_read: None,
         history: History::default(),
         switching: switching::Switching::new(),
         ui,
@@ -98,11 +99,11 @@ fn stale_activation_does_not_interrupt_the_current_startup_gesture() {
     app.tracker.fixture_initializing();
     app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
     let mut batch = EventBatch::default();
-    app.activated(&mut batch, pid + 1, None, false, Some(pid))
+    app.activated(&mut batch, pid + 1, false, Some(pid))
         .unwrap();
     assert!(app.switching.active());
     assert!(batch.refresh.is_empty());
-    app.activated(&mut batch, pid + 1, None, false, Some(pid + 1))
+    app.activated(&mut batch, pid + 1, false, Some(pid + 1))
         .unwrap();
     assert!(!app.switching.active());
 }
@@ -113,9 +114,12 @@ fn known_activation_only_refreshes_the_affected_application() {
     app.tracker.fixture_windows();
     let pid = std::process::id() as i32;
     let mut batch = EventBatch::default();
-    app.queue_activation(&mut batch, pid, Some(99), true)
-        .unwrap();
+    app.activated(&mut batch, pid, true, Some(pid)).unwrap();
     assert!(!batch.synchronized);
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
+    app.observe_focus(&mut batch, pid, Some(99));
+    assert!(app.activation_read.is_none());
+    assert_eq!(app.history.current_window(pid), Some(99));
     assert_eq!(batch.refresh, HashSet::from([pid]));
 }
 
