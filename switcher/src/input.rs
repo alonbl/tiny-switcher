@@ -1,3 +1,4 @@
+use crate::model::CycleDirection;
 use crate::model::InputSequence;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -81,7 +82,7 @@ pub mod key {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Cycle(Mode, bool),
+    Cycle(Mode, CycleDirection),
     Navigate(Direction),
     Commit,
     Cancel,
@@ -273,7 +274,7 @@ impl Keys {
                     } else {
                         Mode::AppWindows
                     },
-                    flags & SHIFT != 0,
+                    CycleDirection::from_shift(flags & SHIFT != 0),
                 )),
             );
         }

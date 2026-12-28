@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::{CurrentEntry, CycleDirection};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, TrySendError};
@@ -224,8 +225,8 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
                 fullscreen: None,
             })
             .collect(),
-        false,
-        false,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
     )
     .unwrap();
     let next = || {
@@ -240,12 +241,12 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     assert!(ui.begin_session(&session, start).is_err());
     let prepared = next();
     assert_eq!(prepared["command"], "prepare");
-    session.step(false);
+    session.step(CycleDirection::Forward);
     for _ in 0..101 {
         ui.select(&session)?;
-        session.step(false);
+        session.step(CycleDirection::Forward);
     }
-    session.step(false);
+    session.step(CycleDirection::Forward);
     ui.notice("barrier")?;
     ui.select(&session)?;
     let selection = next();
@@ -277,7 +278,7 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     assert_eq!(shown["generation"], prepared["generation"]);
     ui.reveal(&session, start + Duration::from_secs(1), true)?;
     assert!(messages.try_recv().is_err());
-    session.step(false);
+    session.step(CycleDirection::Forward);
     ui.update_snapshot(&session)?;
     assert_eq!(next()["command"], "show");
     session.mode = Mode::AllWindows;

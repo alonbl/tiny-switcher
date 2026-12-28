@@ -26,8 +26,8 @@ fn close_polling_stops_on_confirmation_or_timeout_even_when_refused() {
     let mut session = Session::new(
         Mode::AllWindows,
         vec![entry(1, 10), entry(1, 20)],
-        false,
-        false,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
     )
     .unwrap();
     session.watch_close(0, now);
@@ -98,7 +98,13 @@ fn external_focus_beats_unseen_apps_and_window_order() {
         entries.iter().map(|e| e.pid).collect::<Vec<_>>(),
         [3, 1, 2, 0]
     );
-    let session = Session::new(Mode::AllWindows, entries, false, true).unwrap();
+    let session = Session::new(
+        Mode::AllWindows,
+        entries,
+        CycleDirection::Forward,
+        CurrentEntry::Present,
+    )
+    .unwrap();
     assert_eq!(session.entries[session.selected].pid, 1);
 }
 
@@ -107,8 +113,8 @@ fn closing_tiles_preserves_order_selection_and_handles_an_empty_session() {
     let mut session = Session::new(
         Mode::AllWindows,
         vec![entry(1, 10), entry(2, 20), entry(3, 30)],
-        false,
-        true,
+        CycleDirection::Forward,
+        CurrentEntry::Present,
     )
     .unwrap();
     assert!(!session.refresh(vec![entry(3, 30), entry(2, 20), entry(1, 10)]));
@@ -118,8 +124,8 @@ fn closing_tiles_preserves_order_selection_and_handles_an_empty_session() {
     assert_eq!(session.entries[session.selected].window_id, Some(30));
     assert_eq!(session.entries[1].window_id, Some(40));
     assert!(session.refresh(vec![]));
-    session.step(false);
-    session.step(true);
+    session.step(CycleDirection::Forward);
+    session.step(CycleDirection::Reverse);
     assert_eq!(session.selected, 0);
     assert!(session.entries.is_empty());
 }
@@ -131,20 +137,26 @@ fn losing_the_selected_window_prefers_survivors_over_app_tiles_and_additions() {
     let mut session = Session::new(
         Mode::AllWindows,
         vec![entry(1, 10), entry(2, 20)],
-        false,
-        true,
+        CycleDirection::Forward,
+        CurrentEntry::Present,
     )
     .unwrap();
     session.refresh(vec![entry(1, 10), placeholder.clone(), entry(3, 30)]);
     assert_eq!(session.commit_target().unwrap().window_id, Some(10));
-    session.step(false);
+    session.step(CycleDirection::Forward);
     session.refresh(vec![placeholder, entry(3, 30)]);
     assert_eq!(session.commit_target().unwrap().pid, 2);
 }
 
 #[test]
 fn last_window_close_does_not_reopen_an_app_without_explicit_selection() {
-    let mut session = Session::new(Mode::AllWindows, vec![entry(1, 10)], false, false).unwrap();
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    )
+    .unwrap();
     let mut placeholder = entry(1, 10);
     placeholder.window_id = None;
     session.refresh(vec![placeholder.clone()]);
@@ -159,7 +171,13 @@ fn simultaneous_discovery_cannot_inherit_a_closed_window_selection() {
     let mut placeholder = entry(2, 20);
     placeholder.window_id = None;
     for initial in [vec![entry(1, 10)], vec![entry(1, 10), placeholder.clone()]] {
-        let mut session = Session::new(Mode::AllWindows, initial, false, false).unwrap();
+        let mut session = Session::new(
+            Mode::AllWindows,
+            initial,
+            CycleDirection::Forward,
+            CurrentEntry::Absent,
+        )
+        .unwrap();
         session.refresh(vec![entry(2, 20)]);
         assert!(session.commit_target().is_none());
         session.select(0);
@@ -169,8 +187,8 @@ fn simultaneous_discovery_cannot_inherit_a_closed_window_selection() {
     let mut session = Session::new(
         Mode::AllWindows,
         vec![entry(1, 10), placeholder, entry(3, 30)],
-        false,
-        false,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
     )
     .unwrap();
     session.refresh(vec![entry(2, 20), entry(3, 30)]);
@@ -179,7 +197,13 @@ fn simultaneous_discovery_cannot_inherit_a_closed_window_selection() {
 
 #[test]
 fn discovery_does_not_turn_a_fallback_highlight_into_a_switch() {
-    let mut session = Session::new(Mode::AllWindows, vec![entry(1, 10)], false, false).unwrap();
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    )
+    .unwrap();
     let mut placeholder = entry(1, 10);
     placeholder.window_id = None;
     session.refresh(vec![placeholder.clone()]);
@@ -190,13 +214,19 @@ fn discovery_does_not_turn_a_fallback_highlight_into_a_switch() {
     session.refresh(vec![entry(2, 20)]);
     session.refresh(vec![entry(2, 20), entry(3, 30)]);
     assert!(session.commit_target().is_none());
-    session.step(false);
+    session.step(CycleDirection::Forward);
     assert_eq!(session.commit_target().unwrap().pid, 3);
 }
 
 #[test]
 fn no_op_navigation_does_not_confirm_a_fallback_highlight() {
-    let mut session = Session::new(Mode::AllWindows, vec![entry(1, 10)], false, false).unwrap();
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    )
+    .unwrap();
     let mut placeholder = entry(1, 10);
     placeholder.window_id = None;
     session.refresh(vec![placeholder.clone()]);
@@ -225,8 +255,8 @@ fn arrows_follow_grid_rows_and_wrap_across_partial_edges() {
     let mut session = Session::new(
         Mode::AllWindows,
         (1..=8).map(|id| entry(1, id)).collect(),
-        false,
-        false,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
     )
     .unwrap();
     session.set_columns(NonZeroUsize::new(3).unwrap());
@@ -264,8 +294,8 @@ fn early_arrow_input_waits_for_layout_in_order_and_has_a_queue_limit() {
     let mut session = Session::new(
         Mode::AllWindows,
         (1..=8).map(|id| entry(1, id)).collect(),
-        false,
-        false,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
     )
     .unwrap();
     assert!(session.navigate(Direction::Right).unwrap());
@@ -286,7 +316,13 @@ fn early_arrow_input_waits_for_layout_in_order_and_has_a_queue_limit() {
     session.navigate(Direction::Down).unwrap();
     assert_eq!(session.selected, 5);
 
-    let mut waiting = Session::new(Mode::AllWindows, vec![entry(1, 1)], false, false).unwrap();
+    let mut waiting = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 1)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    )
+    .unwrap();
     for _ in 0..128 {
         waiting.navigate(Direction::Down).unwrap();
     }
@@ -298,8 +334,8 @@ fn layout_completes_a_deferred_commit_once_and_clears_its_deadline() {
     let mut session = Session::new(
         Mode::AllWindows,
         (1..=8).map(|id| entry(1, id)).collect(),
-        false,
-        false,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
     )
     .unwrap();
     let deadline = session.layout_deadline.unwrap();
@@ -329,8 +365,8 @@ fn discovery_replaces_the_selected_app_placeholder_without_switching_to_another_
     let mut session = Session::new(
         Mode::AllWindows,
         vec![entry(1, 10), placeholder, entry(3, 30)],
-        false,
-        true,
+        CycleDirection::Forward,
+        CurrentEntry::Present,
     )
     .unwrap();
     assert!(session.refresh(vec![entry(2, 21), entry(3, 30), entry(2, 20), entry(1, 10)]));
@@ -339,7 +375,7 @@ fn discovery_replaces_the_selected_app_placeholder_without_switching_to_another_
         session.entries,
         [entry(1, 10), entry(2, 21), entry(3, 30), entry(2, 20)]
     );
-    session.step(false);
+    session.step(CycleDirection::Forward);
     assert!(session.refresh(vec![
         entry(2, 22),
         entry(2, 20),
@@ -358,7 +394,7 @@ fn discovery_replaces_the_selected_app_placeholder_without_switching_to_another_
             entry(2, 22)
         ]
     );
-    session.step(false);
+    session.step(CycleDirection::Forward);
     assert_eq!(session.entries[session.selected], entry(2, 20));
 }
 
@@ -370,32 +406,51 @@ fn windows_have_independent_recency_and_frozen_session_order() {
     history.observe(1, Some(12));
     let mut entries = vec![entry(1, 10), entry(1, 12), entry(1, 11)];
     history.order(&mut entries, Some((1, Some(12))));
-    let mut session = Session::new(Mode::AppWindows, entries, false, true).unwrap();
+    let mut session = Session::new(
+        Mode::AppWindows,
+        entries,
+        CycleDirection::Forward,
+        CurrentEntry::Present,
+    )
+    .unwrap();
     history.observe(1, Some(10));
     assert_eq!(session.entries[session.selected].window_id, Some(11));
-    session.step(false);
+    session.step(CycleDirection::Forward);
     assert_eq!(session.entries[session.selected].window_id, Some(10));
-    session.step(false);
+    session.step(CycleDirection::Forward);
     assert_eq!(session.entries[session.selected].window_id, Some(12));
-    session.step(true);
+    session.step(CycleDirection::Reverse);
     assert_eq!(session.entries[session.selected].window_id, Some(10));
 }
 
 #[test]
 fn empty_single_reverse_and_pid_reuse() {
-    assert!(Session::new(Mode::AllWindows, vec![], false, false).is_none());
+    assert!(
+        Session::new(
+            Mode::AllWindows,
+            vec![],
+            CycleDirection::Forward,
+            CurrentEntry::Absent
+        )
+        .is_none()
+    );
     assert_eq!(
-        Session::new(Mode::AllWindows, vec![entry(1, 1)], true, true)
-            .unwrap()
-            .selected,
+        Session::new(
+            Mode::AllWindows,
+            vec![entry(1, 1)],
+            CycleDirection::Reverse,
+            CurrentEntry::Present
+        )
+        .unwrap()
+        .selected,
         0
     );
     assert_eq!(
         Session::new(
             Mode::AllWindows,
             vec![entry(1, 1), entry(2, 2), entry(3, 3)],
-            true,
-            true
+            CycleDirection::Reverse,
+            CurrentEntry::Present
         )
         .unwrap()
         .selected,
@@ -412,8 +467,8 @@ fn missing_current_target_does_not_skip_most_recent() {
     let session = Session::new(
         Mode::AllWindows,
         vec![entry(2, 2), entry(3, 3)],
-        false,
-        false,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
     )
     .unwrap();
     assert_eq!(session.selected, 0);
@@ -431,12 +486,18 @@ fn global_switching_interleaves_windows_of_the_same_app_by_focus() {
         entries.iter().map(|e| e.window_id).collect::<Vec<_>>(),
         [Some(11), Some(20), Some(10)]
     );
-    let mut session = Session::new(Mode::AllWindows, entries, false, true).unwrap();
+    let mut session = Session::new(
+        Mode::AllWindows,
+        entries,
+        CycleDirection::Forward,
+        CurrentEntry::Present,
+    )
+    .unwrap();
     assert_eq!(session.entries[session.selected].window_id, Some(20));
     history.observe(1, Some(10));
-    session.step(false);
+    session.step(CycleDirection::Forward);
     assert_eq!(session.entries[session.selected].window_id, Some(10));
-    session.step(false);
+    session.step(CycleDirection::Forward);
     assert_eq!(session.entries[session.selected].window_id, Some(11));
 }
 
@@ -476,7 +537,13 @@ fn round_trip_ignores_intermediate_safari_windows_and_stale_activation_reads() {
     assert!(!history.observe_activation(1, Some(10)));
     let mut entries = vec![entry(1, 10), entry(1, 11), entry(2, 20)];
     history.order(&mut entries, Some((1, Some(11))));
-    let session = Session::new(Mode::AllWindows, entries.clone(), false, true).unwrap();
+    let session = Session::new(
+        Mode::AllWindows,
+        entries.clone(),
+        CycleDirection::Forward,
+        CurrentEntry::Present,
+    )
+    .unwrap();
     assert_eq!(session.entries[session.selected].window_id, Some(20));
 
     history.expect_focus(
@@ -486,7 +553,13 @@ fn round_trip_ignores_intermediate_safari_windows_and_stale_activation_reads() {
     );
     assert!(history.observe(2, Some(20)));
     history.order(&mut entries, Some((2, Some(20))));
-    let session = Session::new(Mode::AllWindows, entries, false, true).unwrap();
+    let session = Session::new(
+        Mode::AllWindows,
+        entries,
+        CycleDirection::Forward,
+        CurrentEntry::Present,
+    )
+    .unwrap();
     assert_eq!(session.entries[session.selected].window_id, Some(11));
     history.cancel_focus();
     assert!(history.observe(1, Some(10))); // A subsequent real user focus still counts.
@@ -556,7 +629,13 @@ fn cross_app_focus_bounces_do_not_enter_the_lru_round_trip() {
                     entries.iter().map(|entry| entry.pid).collect::<Vec<_>>(),
                     [target.pid, previous.pid, 3],
                 );
-                let session = Session::new(Mode::AllWindows, entries.clone(), false, true).unwrap();
+                let session = Session::new(
+                    Mode::AllWindows,
+                    entries.clone(),
+                    CycleDirection::Forward,
+                    CurrentEntry::Present,
+                )
+                .unwrap();
                 assert_eq!(session.entries[session.selected].pid, previous.pid);
             }
         }
@@ -618,7 +697,13 @@ fn closing_finder_then_round_tripping_keeps_its_placeholder_behind_both_windows(
         history.order(&mut entries, history.current_focus());
         assert_eq!(entries[0].pid, target.pid);
         assert_eq!(entries[2].pid, 3);
-        let session = Session::new(Mode::AllWindows, entries.clone(), false, true).unwrap();
+        let session = Session::new(
+            Mode::AllWindows,
+            entries.clone(),
+            CycleDirection::Forward,
+            CurrentEntry::Present,
+        )
+        .unwrap();
         assert_ne!(session.entries[session.selected].pid, 3);
     }
     assert!(history.observe_activation(3, None)); // A new activation still counts.
@@ -684,7 +769,13 @@ fn fullscreen_focus_bounce_after_confirmation_does_not_replace_previous_app() {
             assert!(history.settle_focus(Some((1, Some(10)))));
         }
         history.order(&mut entries, Some((1, Some(10))));
-        let session = Session::new(Mode::AllWindows, entries.clone(), false, true).unwrap();
+        let session = Session::new(
+            Mode::AllWindows,
+            entries.clone(),
+            CycleDirection::Forward,
+            CurrentEntry::Present,
+        )
+        .unwrap();
         assert_eq!(session.entries[session.selected].window_id, Some(20));
     }
     history.expect_focus(

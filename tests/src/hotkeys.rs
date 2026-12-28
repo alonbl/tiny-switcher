@@ -2,10 +2,22 @@ use super::*;
 
 #[test]
 fn registered_shortcuts_route_both_modes_and_directions() {
-    assert_eq!(action(1), Some(Action::Cycle(Mode::AllWindows, false)));
-    assert_eq!(action(2), Some(Action::Cycle(Mode::AllWindows, true)));
-    assert_eq!(action(3), Some(Action::Cycle(Mode::AppWindows, false)));
-    assert_eq!(action(4), Some(Action::Cycle(Mode::AppWindows, true)));
+    assert_eq!(
+        action(1),
+        Some(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+    );
+    assert_eq!(
+        action(2),
+        Some(Action::Cycle(Mode::AllWindows, CycleDirection::Reverse))
+    );
+    assert_eq!(
+        action(3),
+        Some(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+    );
+    assert_eq!(
+        action(4),
+        Some(Action::Cycle(Mode::AppWindows, CycleDirection::Reverse))
+    );
     assert_eq!(action(99), None);
 }
 
@@ -16,7 +28,7 @@ fn quick_release_commits_once_even_without_modifier_events() {
     let interval = Duration::from_millis(30);
     assert_eq!(
         hold.press(1, now, interval),
-        Some(Action::Cycle(Mode::AllWindows, false))
+        Some(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
     );
     assert_eq!(hold.poll(0, now, interval), Some(Action::Commit));
     assert_eq!(hold.poll(0, now + interval, interval), None);
@@ -98,7 +110,7 @@ fn mouse_retirement_stops_registered_repeats_but_preserves_a_newer_press() {
         if newer_press {
             assert_eq!(
                 next_input(&events).action,
-                Action::Cycle(Mode::AppWindows, false)
+                Action::Cycle(Mode::AppWindows, CycleDirection::Forward)
             );
         }
         assert!(events.try_recv().is_err());
@@ -143,11 +155,11 @@ fn registered_repeats_follow_shift_without_changing_the_held_shortcut() {
         let due = now + state.delay;
         state.poll_at(CMD | SHIFT, due, InputSequence(0));
         let reverse = next_input(&events);
-        assert_eq!(reverse.action, Action::Cycle(mode, true));
+        assert_eq!(reverse.action, Action::Cycle(mode, CycleDirection::Reverse));
         assert_eq!(reverse.sequence, press.sequence);
         state.poll_at(CMD, due + state.interval, InputSequence(0));
         let forward = next_input(&events);
-        assert_eq!(forward.action, Action::Cycle(mode, false));
+        assert_eq!(forward.action, Action::Cycle(mode, CycleDirection::Forward));
         assert_eq!(forward.sequence, press.sequence);
         state.hold.release(id);
         state.poll_at(CMD | SHIFT, due + state.interval * 2, InputSequence(0));

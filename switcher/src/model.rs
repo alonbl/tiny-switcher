@@ -44,6 +44,24 @@ pub enum Mode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CycleDirection {
+    Forward,
+    Reverse,
+}
+
+impl CycleDirection {
+    pub fn from_shift(shift: bool) -> Self {
+        if shift { Self::Reverse } else { Self::Forward }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurrentEntry {
+    Present,
+    Absent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     Left,
     Right,
@@ -281,8 +299,8 @@ impl Session {
     pub fn new(
         mode: Mode,
         entries: Vec<Entry>,
-        reverse: bool,
-        current_present: bool,
+        direction: CycleDirection,
+        current: CurrentEntry,
     ) -> Option<Self> {
         if entries.is_empty() {
             return None;
@@ -299,19 +317,19 @@ impl Session {
             columns: None,
             pending_navigation: Vec::new(),
         };
-        if current_present || reverse {
-            session.step(reverse);
+        if current == CurrentEntry::Present || direction == CycleDirection::Reverse {
+            session.step(direction);
         }
         Some(session)
     }
 
-    pub fn step(&mut self, reverse: bool) {
+    pub fn step(&mut self, direction: CycleDirection) {
         let count = self.entries.len();
         if count <= 1 {
             return;
         }
         self.implicit_selection = false;
-        self.selected = if reverse {
+        self.selected = if direction == CycleDirection::Reverse {
             (self.selected + count - 1) % count
         } else {
             (self.selected + 1) % count
@@ -326,7 +344,11 @@ impl Session {
             && matches!(direction, Direction::Left | Direction::Right)
         {
             let previous = self.selected;
-            self.step(direction == Direction::Left);
+            self.step(if direction == Direction::Left {
+                CycleDirection::Reverse
+            } else {
+                CycleDirection::Forward
+            });
             return Ok(self.selected != previous);
         }
         let Some(columns) = self.columns else {
@@ -392,8 +414,8 @@ impl Session {
             return;
         }
         match direction {
-            Direction::Left => self.step(true),
-            Direction::Right => self.step(false),
+            Direction::Left => self.step(CycleDirection::Reverse),
+            Direction::Right => self.step(CycleDirection::Forward),
             Direction::Up | Direction::Down => {
                 let columns = columns.get();
                 let rows = self.entries.len().div_ceil(columns);

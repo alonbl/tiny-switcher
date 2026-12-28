@@ -1,5 +1,6 @@
 use super::App;
 use crate::model::SessionGeneration;
+use crate::model::{CurrentEntry, CycleDirection};
 use crate::{
     input::{self, Action, Input},
     model::{CommitIntent, Direction, Entry, LayoutUpdate, Mode, Session, WindowKey},
@@ -130,9 +131,9 @@ impl App {
         Ok(())
     }
 
-    fn cycle(&mut self, mode: Mode, reverse: bool, input: Input) -> Result<()> {
+    fn cycle(&mut self, mode: Mode, direction: CycleDirection, input: Input) -> Result<()> {
         if let Some(session) = self.switching.session.as_mut().filter(|s| s.mode == mode) {
-            if session.navigate(if reverse {
+            if session.navigate(if direction == CycleDirection::Reverse {
                 Direction::Left
             } else {
                 Direction::Right
@@ -151,13 +152,13 @@ impl App {
         } else {
             native::frontmost()?
         };
-        self.cycle_for_frontmost(mode, reverse, input, front)
+        self.cycle_for_frontmost(mode, direction, input, front)
     }
 
     pub(super) fn cycle_for_frontmost(
         &mut self,
         mode: Mode,
-        reverse: bool,
+        direction: CycleDirection,
         input: Input,
         front: Option<i32>,
     ) -> Result<()> {
@@ -185,7 +186,7 @@ impl App {
                 return Ok(());
             }
         }
-        self.begin_cycle(mode, reverse, input, front)
+        self.begin_cycle(mode, direction, input, front)
     }
 
     fn focused_window_missing(&self, pid: i32) -> bool {
@@ -200,7 +201,7 @@ impl App {
     fn begin_cycle(
         &mut self,
         mode: Mode,
-        reverse: bool,
+        direction: CycleDirection,
         input: Input,
         front: Option<i32>,
     ) -> Result<()> {
@@ -211,7 +212,16 @@ impl App {
         let current_present = entries
             .first()
             .is_some_and(|entry| front == Some(entry.pid) && focused == entry.window_id);
-        self.switching.session = Session::new(mode, entries, reverse, current_present);
+        self.switching.session = Session::new(
+            mode,
+            entries,
+            direction,
+            if current_present {
+                CurrentEntry::Present
+            } else {
+                CurrentEntry::Absent
+            },
+        );
         self.switching.overlay_revision = self.tracker.revision();
         if let Some(session) = &self.switching.session {
             #[cfg(debug_assertions)]
@@ -293,8 +303,8 @@ impl App {
             Action::CloseRequested => {
                 self.watch_close(input.close_pid, input.pressed_at, now, native::frontmost)
             }
-            Action::Cycle(mode, reverse) => {
-                let result = self.cycle(mode, reverse, input);
+            Action::Cycle(mode, direction) => {
+                let result = self.cycle(mode, direction, input);
                 if self.switching.startup.is_none() {
                     input::acknowledge_cycle(input.sequence);
                 }
@@ -492,10 +502,10 @@ impl App {
             let Some(input) = self.switching.pending_actions.pop_front() else {
                 bail!("Missing initial switching input");
             };
-            let Action::Cycle(mode, reverse) = input.action else {
+            let Action::Cycle(mode, direction) = input.action else {
                 bail!("Expected a cycle at the start of a switching gesture");
             };
-            let result = self.begin_cycle(mode, reverse, input, Some(pid));
+            let result = self.begin_cycle(mode, direction, input, Some(pid));
             input::acknowledge_cycle(input.sequence);
             if let Err(error) = result {
                 return self.cancel_session(Some(&format!("{error:#}")));

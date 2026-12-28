@@ -64,7 +64,10 @@ fn tap_recovery_preserves_held_keyups_but_retires_missed_releases() {
     assert_eq!(keys.handle(11, 1, 0), (false, None));
     assert_eq!(
         keys.handle(10, 48, CMD),
-        (true, Some(Action::Cycle(Mode::AllWindows, false)))
+        (
+            true,
+            Some(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        )
     );
 }
 
@@ -120,13 +123,19 @@ fn terminal_keys_retire_held_cycles_until_their_own_keyup() {
         assert_eq!(keys.handle(FLAGS_CHANGED, 0, 0), (false, None));
         assert_eq!(
             keys.handle(KEY_DOWN, key::GRAVE, CMD),
-            (true, Some(Action::Cycle(Mode::AppWindows, false)))
+            (
+                true,
+                Some(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+            )
         );
         assert_eq!(keys.handle(KEY_DOWN, key::TAB, CMD), (true, None));
         assert_eq!(keys.handle(KEY_UP, key::TAB, CMD), (true, None));
         assert_eq!(
             keys.handle(KEY_DOWN, key::TAB, CMD),
-            (true, Some(Action::Cycle(Mode::AllWindows, false)))
+            (
+                true,
+                Some(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+            )
         );
     }
 }
@@ -279,7 +288,10 @@ fn snapshot_retirement_does_not_lose_a_held_gestures_command_release() {
     keys.handle(11, 48, CMD);
     assert_eq!(
         keys.handle(10, 50, CMD),
-        (true, Some(Action::Cycle(Mode::AppWindows, false)))
+        (
+            true,
+            Some(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+        )
     );
     keys.set_overlay_open(false);
     assert_eq!(keys.handle(11, 50, CMD), (true, None));
@@ -417,7 +429,10 @@ fn quick_press_release_and_keyup_are_paired() {
     let mut keys = Keys::default();
     assert_eq!(
         keys.handle(10, 48, CMD),
-        (true, Some(Action::Cycle(Mode::AllWindows, false)))
+        (
+            true,
+            Some(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        )
     );
     assert_eq!(keys.handle(12, 55, 0), (false, Some(Action::Commit)));
     assert_eq!(keys.handle(11, 48, 0), (true, None));
@@ -430,7 +445,10 @@ fn escape_never_commits_and_other_shortcuts_pass_through() {
     assert_eq!(keys.handle(10, 48, CMD | OTHER_MODIFIERS), (false, None));
     assert_eq!(
         keys.handle(10, 50, CMD | SHIFT),
-        (true, Some(Action::Cycle(Mode::AppWindows, true)))
+        (
+            true,
+            Some(Action::Cycle(Mode::AppWindows, CycleDirection::Reverse))
+        )
     );
     assert_eq!(keys.handle(10, 53, CMD), (true, Some(Action::Cancel)));
     assert_eq!(keys.handle(12, 55, 0), (false, None));

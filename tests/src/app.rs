@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::{CurrentEntry, CycleDirection};
 
 use crate::input::Input;
 use crate::model::{Direction, Entry, Mode, Session};
@@ -66,8 +67,12 @@ fn make_fixture(overlay: bool) -> (tempfile::TempDir, std::sync::mpsc::Receiver<
             Instant::now(),
         );
     } else {
-        app.switching.session =
-            Session::new(Mode::AllWindows, vec![entry(10), entry(20)], false, true);
+        app.switching.session = Session::new(
+            Mode::AllWindows,
+            vec![entry(10), entry(20)],
+            CycleDirection::Forward,
+            CurrentEntry::Present,
+        );
     }
     (directory, events, app)
 }
@@ -97,7 +102,8 @@ fn stale_activation_does_not_interrupt_the_current_startup_gesture() {
     let (_directory, _events, mut app) = make_fixture(true);
     let pid = std::process::id() as i32;
     app.tracker.fixture_initializing();
-    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+        .unwrap();
     let mut batch = EventBatch::default();
     app.activated(&mut batch, pid + 1, false, Some(pid))
         .unwrap();
@@ -112,8 +118,8 @@ fn stale_activation_does_not_interrupt_the_current_startup_gesture() {
 fn interrupted_startup_retires_newer_presses_before_a_trailing_repeat() {
     let (_directory, _events, mut app) = make_fixture(true);
     app.tracker.fixture_initializing();
-    let first = Input::new(Action::Cycle(Mode::AllWindows, false)).unwrap();
-    let second = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    let first = Input::new(Action::Cycle(Mode::AllWindows, CycleDirection::Forward)).unwrap();
+    let second = Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
     for input in [first, second, first] {
         app.apply_input(input).unwrap();
     }
@@ -142,7 +148,8 @@ fn known_activation_only_refreshes_the_affected_application() {
 #[test]
 fn rejected_refresh_retires_the_session_before_another_selection() {
     let (_directory, events, mut app) = make_fixture(true);
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     expect_layout(&mut app, &events);
     let generation = app.ui.generation();
     let pid = std::process::id() as i32;
@@ -158,7 +165,8 @@ fn rejected_refresh_retires_the_session_before_another_selection() {
 #[test]
 fn unchanged_inventory_skips_refresh_until_a_tracked_app_exits() {
     let (_directory, events, mut app) = make_fixture(true);
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     expect_layout(&mut app, &events);
     let deadline = app.switching.overlay_refresh;
     app.refresh_overlay(deadline).unwrap();
@@ -216,7 +224,12 @@ fn commit_reconciles_a_departed_app_before_the_overlay_refresh_deadline() {
         let (_directory, _events, mut app) = fixture();
         app.tracker.fixture_windows();
         let entries = app.entries(Mode::AllWindows, None);
-        app.switching.session = Session::new(Mode::AllWindows, entries, false, true);
+        app.switching.session = Session::new(
+            Mode::AllWindows,
+            entries,
+            CycleDirection::Forward,
+            CurrentEntry::Present,
+        );
         app.switching.overlay_revision = app.tracker.revision();
         app.ui
             .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
@@ -259,9 +272,14 @@ fn confirmed_closure_requires_fresh_focus_before_the_next_shortcut() {
     assert_eq!(app.history.window_rank(key.pid, key.id), 0);
     assert_eq!(app.history.pending_focus(), None);
     assert_eq!(app.activation_read.as_ref().unwrap().pid, key.pid);
-    let input = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
-    app.cycle_for_frontmost(Mode::AppWindows, false, input, Some(key.pid))
-        .unwrap();
+    let input = Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
+    app.cycle_for_frontmost(
+        Mode::AppWindows,
+        CycleDirection::Forward,
+        input,
+        Some(key.pid),
+    )
+    .unwrap();
     assert_eq!(app.activation_read.as_ref().unwrap().pid, key.pid);
     assert!(!app.tracker.enumerating(key.pid));
 }
@@ -318,7 +336,7 @@ fn shortcut_before_initial_inventory_reaches_swift_after_the_first_batch() {
             last_permissions: None,
         };
         let mut batch = EventBatch::default();
-        let mut input = Input::new(Action::Cycle(mode, false)).unwrap();
+        let mut input = Input::new(Action::Cycle(mode, CycleDirection::Forward)).unwrap();
         input.pressed_at = now - Duration::from_millis(350);
         assert!(
             app.handle_event(
@@ -348,8 +366,8 @@ fn shortcut_waits_for_missing_focus_and_replays_after_an_ax_observation() {
     let (_directory, events, mut app) = make_fixture(true);
     let pid = std::process::id() as i32;
     app.history = History::default();
-    let input = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
-    app.cycle_for_frontmost(Mode::AppWindows, false, input, Some(pid))
+    let input = Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
+    app.cycle_for_frontmost(Mode::AppWindows, CycleDirection::Forward, input, Some(pid))
         .unwrap();
     assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
     app.action(Action::Navigate(Direction::Down)).unwrap();
@@ -376,11 +394,13 @@ fn uncached_foreground_window_waits_for_enumeration_before_replaying_release() {
         let pid = std::process::id() as i32;
         app.tracker.apps.get_mut(&pid).unwrap().windows = Default::default();
         if focus_first {
-            app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+            app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+                .unwrap();
         } else {
             app.history = History::default();
-            let input = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
-            app.cycle_for_frontmost(Mode::AppWindows, false, input, Some(pid))
+            let input =
+                Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
+            app.cycle_for_frontmost(Mode::AppWindows, CycleDirection::Forward, input, Some(pid))
                 .unwrap();
             let mut batch = EventBatch::default();
             app.observe_focus(&mut batch, pid, Some(10));
@@ -413,7 +433,8 @@ fn cancelling_a_switch_releases_priority_without_dropping_the_refresh() {
     let (_directory, _events, mut app) = make_fixture(true);
     let pid = std::process::id() as i32;
     app.tracker.apps.get_mut(&pid).unwrap().windows = Default::default();
-    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+        .unwrap();
     app.prioritize_pending_switch();
     assert_eq!(app.tracker.fixture_priority(), Some(pid));
     app.action(Action::Cancel).unwrap();
@@ -425,7 +446,8 @@ fn cancelling_a_switch_releases_priority_without_dropping_the_refresh() {
 fn release_during_initial_inventory_can_be_cancelled_before_replay() {
     let (_directory, _events, mut app) = make_fixture(true);
     app.tracker.fixture_initializing();
-    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+        .unwrap();
     app.action(Action::Commit).unwrap();
     assert_eq!(app.switching.pending_actions.len(), 2);
     app.action(Action::Cancel).unwrap();
@@ -439,7 +461,8 @@ fn release_during_initial_inventory_can_be_cancelled_before_replay() {
 fn first_shortcut_prepares_and_reveals_the_previous_window_in_swift() {
     for mode in [Mode::AllWindows, Mode::AppWindows] {
         let (_directory, events, mut app) = make_fixture(true);
-        app.action(Action::Cycle(mode, false)).unwrap();
+        app.action(Action::Cycle(mode, CycleDirection::Forward))
+            .unwrap();
         expect_layout(&mut app, &events);
         app.ui
             .reveal(
@@ -456,7 +479,8 @@ fn first_shortcut_prepares_and_reveals_the_previous_window_in_swift() {
 #[test]
 fn arrow_updates_the_prepared_swift_selection_without_rebuilding() {
     let (_directory, events, mut app) = make_fixture(true);
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     expect_layout(&mut app, &events);
     app.action(Action::Navigate(Direction::Right)).unwrap();
     expect_selection(&app, &events, 10);
@@ -471,14 +495,14 @@ fn mode_change_waits_for_focus_without_restarting_the_reveal_delay() {
     ] {
         let (_directory, events, mut app) = make_fixture(true);
         let pid = std::process::id() as i32;
-        let mut initial = Input::new(Action::Cycle(first, false)).unwrap();
+        let mut initial = Input::new(Action::Cycle(first, CycleDirection::Forward)).unwrap();
         initial.pressed_at -= Duration::from_millis(250);
         app.apply_input(initial).unwrap();
         expect_layout(&mut app, &events);
         let retired = app.ui.generation();
         app.history = History::default();
-        let input = Input::new(Action::Cycle(next, false)).unwrap();
-        app.cycle_for_frontmost(next, false, input, Some(pid))
+        let input = Input::new(Action::Cycle(next, CycleDirection::Forward)).unwrap();
+        app.cycle_for_frontmost(next, CycleDirection::Forward, input, Some(pid))
             .unwrap();
         assert!(!app.ui.accepts(retired));
         assert!(app.switching.session.is_none());
@@ -503,7 +527,8 @@ fn mode_change_waits_for_focus_without_restarting_the_reveal_delay() {
 fn swift_receives_replacement_snapshots_before_and_after_reveal() {
     let (_directory, events, mut app) = make_fixture(true);
     for mode in [Mode::AllWindows, Mode::AppWindows, Mode::AllWindows] {
-        app.action(Action::Cycle(mode, false)).unwrap();
+        app.action(Action::Cycle(mode, CycleDirection::Forward))
+            .unwrap();
         expect_layout(&mut app, &events);
         if mode == Mode::AppWindows {
             app.ui
@@ -523,7 +548,8 @@ fn swift_receives_replacement_snapshots_before_and_after_reveal() {
 #[test]
 fn release_before_first_layout_ignores_the_retired_reply() {
     let (_directory, events, mut app) = make_fixture(true);
-    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+        .unwrap();
     app.tracker.apps.clear();
     assert!(app.action(Action::Commit).is_err());
     let Event::Layout {
@@ -555,7 +581,8 @@ fn rapid_cycle_and_release_retire_a_blocked_document_read() {
         .unwrap();
     let (events, results) = sync_channel(1);
     app.browser_icons.block_document_read(generation, events);
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     let error = app.action(Action::Commit).unwrap_err();
     assert!(error.to_string().contains("Selected window 10 has closed"));
     assert!(!app.ui.accepts(generation));
@@ -617,8 +644,8 @@ fn interaction_rechecks_guarded_focus_before_selecting_the_previous_window() {
     app.user_interaction(|| panic!("no transition to interrupt"))
         .unwrap();
     assert!(app.history.observe_activation(pid, Some(20)));
-    let input = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
-    app.cycle_for_frontmost(Mode::AppWindows, false, input, Some(pid))
+    let input = Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
+    app.cycle_for_frontmost(Mode::AppWindows, CycleDirection::Forward, input, Some(pid))
         .unwrap();
     let session = app.switching.session.as_ref().unwrap();
     assert_eq!(session.entries[session.selected].window_id, Some(10));
@@ -641,9 +668,14 @@ fn verification_timeout_requires_fresh_focus_before_cycling_in_the_same_app() {
     assert_eq!(app.history.pending_focus(), None);
     assert_eq!(app.history.current_focus(), Some((target.pid, None)));
     assert_eq!(app.activation_read.as_ref().unwrap().pid, target.pid);
-    let input = Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap();
-    app.cycle_for_frontmost(Mode::AppWindows, false, input, Some(target.pid))
-        .unwrap();
+    let input = Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
+    app.cycle_for_frontmost(
+        Mode::AppWindows,
+        CycleDirection::Forward,
+        input,
+        Some(target.pid),
+    )
+    .unwrap();
     assert!(app.switching.session.is_none());
     assert!(app.switching.active());
     app.observe_focus(&mut EventBatch::default(), target.pid, Some(20));
@@ -716,8 +748,12 @@ fn late_activation_failure_keeps_new_layout_and_navigation_active() {
         .unwrap();
     let previous = app.ui.generation();
     app.action(Action::Cancel).unwrap();
-    app.switching.session =
-        Session::new(Mode::AllWindows, vec![entry(10), entry(20)], false, false);
+    app.switching.session = Session::new(
+        Mode::AllWindows,
+        vec![entry(10), entry(20)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    );
     app.ui
         .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
         .unwrap();
@@ -818,14 +854,19 @@ fn command_release_after_tile_close_retires_the_overlay_and_dispatches_the_survi
 #[test]
 fn early_arrows_and_cycles_commit_in_order_only_after_the_current_layout_arrives() {
     let (_directory, _events, mut app) = fixture();
-    app.switching.session =
-        Session::new(Mode::AllWindows, (1..=8).map(entry).collect(), false, false);
+    app.switching.session = Session::new(
+        Mode::AllWindows,
+        (1..=8).map(entry).collect(),
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    );
     app.ui
         .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
         .unwrap();
     let generation = app.ui.generation();
     app.action(Action::Navigate(Direction::Up)).unwrap();
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     app.action(Action::Commit).unwrap();
     app.action(Action::Commit).unwrap();
     assert!(app.ui.accepts(generation));
@@ -854,7 +895,8 @@ fn linear_cycling_commits_without_a_layout_response() {
     app.ui
         .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
         .unwrap();
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     let error = app.action(Action::Commit).unwrap_err();
     assert!(error.to_string().contains("Selected window 10 has closed"));
     assert!(app.switching.session.is_none());
@@ -870,7 +912,8 @@ fn cancellation_retires_arrows_waiting_for_layout() {
     let generation = app.ui.generation();
     app.action(Action::Navigate(Direction::Down)).unwrap();
     app.action(Action::Commit).unwrap();
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     app.action(Action::Navigate(Direction::Right)).unwrap();
     app.action(Action::Cancel).unwrap();
     app.drain_actions().unwrap();
@@ -884,10 +927,11 @@ fn cancellation_retires_arrows_waiting_for_layout() {
 #[test]
 fn mode_change_cannot_replace_an_expired_layout_before_maintenance() {
     let (_directory, _events, mut app) = make_fixture(true);
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     let generation = app.ui.generation();
     app.apply_input_at(
-        Input::new(Action::Cycle(Mode::AppWindows, false)).unwrap(),
+        Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap(),
         Instant::now() + Duration::from_secs(3),
     )
     .unwrap();
@@ -957,7 +1001,8 @@ impl GestureSequence {
 fn cmd_w_monitor_never_follows_a_queued_switch_to_another_app() {
     let (_directory, _events, mut app) = make_fixture(true);
     app.tracker.fixture_initializing();
-    app.action(Action::Cycle(Mode::AppWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+        .unwrap();
     app.action(Action::Navigate(Direction::Down)).unwrap();
     app.action(Action::Commit).unwrap();
     app.action(Action::CloseRequested).unwrap();
@@ -966,12 +1011,13 @@ fn cmd_w_monitor_never_follows_a_queued_switch_to_another_app() {
     app.tracker.fixture_windows();
     app.resume_startup(Instant::now()).unwrap();
     assert!(app.switching.session.as_ref().unwrap().is_committing());
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     app.action(Action::CloseRequested).unwrap();
     assert_eq!(app.switching.pending_actions.len(), 1);
     assert_eq!(
         app.switching.pending_actions[0].action,
-        Action::Cycle(Mode::AllWindows, false)
+        Action::Cycle(Mode::AllWindows, CycleDirection::Forward)
     );
     assert!(app.pending_close.is_none());
     app.action(Action::Cancel).unwrap();
@@ -986,7 +1032,7 @@ fn startup_replays_queued_navigation_only_before_the_deadline() {
             now: Instant::now(),
         };
         sequence.app.tracker.fixture_initializing();
-        sequence.press(Action::Cycle(Mode::AppWindows, false));
+        sequence.press(Action::Cycle(Mode::AppWindows, CycleDirection::Forward));
         sequence.press(Action::Navigate(Direction::Down));
         sequence.press(Action::Commit);
         sequence.complete_inventory_after(Duration::from_millis(delay_ms));
@@ -1016,7 +1062,8 @@ fn missing_layout_cancels_waiting_and_queued_gestures_and_retires_late_replies()
     let generation = app.ui.generation();
     app.action(Action::Navigate(Direction::Down)).unwrap();
     app.action(Action::Commit).unwrap();
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     let now = Instant::now() + Duration::from_secs(3);
     assert!(app.check_gesture_timeout(now).unwrap());
     assert!(!app.check_gesture_timeout(now).unwrap());
@@ -1033,15 +1080,20 @@ fn missing_layout_cancels_waiting_and_queued_gestures_and_retires_late_replies()
 #[test]
 fn later_gesture_survives_a_deferred_commit_even_when_the_old_target_closed() {
     let (_directory, _events, mut app) = fixture();
-    app.switching.session =
-        Session::new(Mode::AllWindows, (1..=8).map(entry).collect(), false, false);
+    app.switching.session = Session::new(
+        Mode::AllWindows,
+        (1..=8).map(entry).collect(),
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    );
     app.ui
         .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
         .unwrap();
     let generation = app.ui.generation();
     app.action(Action::Navigate(Direction::Up)).unwrap();
     app.action(Action::Commit).unwrap();
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     app.action(Action::Navigate(Direction::Right)).unwrap();
     app.drain_actions().unwrap();
     assert_eq!(
@@ -1051,7 +1103,7 @@ fn later_gesture_survives_a_deferred_commit_even_when_the_old_target_closed() {
             .map(|input| input.action)
             .collect::<Vec<_>>(),
         [
-            Action::Cycle(Mode::AllWindows, false),
+            Action::Cycle(Mode::AllWindows, CycleDirection::Forward),
             Action::Navigate(Direction::Right)
         ]
     );
@@ -1063,8 +1115,12 @@ fn later_gesture_survives_a_deferred_commit_even_when_the_old_target_closed() {
     assert_eq!(app.switching.pending_actions.len(), 2);
 
     // Seed candidates for the next gesture without querying the real desktop.
-    app.switching.session =
-        Session::new(Mode::AllWindows, (1..=8).map(entry).collect(), false, false);
+    app.switching.session = Session::new(
+        Mode::AllWindows,
+        (1..=8).map(entry).collect(),
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    );
     app.switching
         .session
         .as_mut()
@@ -1090,9 +1146,10 @@ fn deferred_gesture_queue_overflow_cancels_instead_of_replaying_partial_input() 
     app.action(Action::Navigate(Direction::Down)).unwrap();
     app.action(Action::Commit).unwrap();
     for _ in 0..128 {
-        app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+        app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+            .unwrap();
     }
-    app.handle_input(Input::new(Action::Cycle(Mode::AllWindows, false)).unwrap())
+    app.handle_input(Input::new(Action::Cycle(Mode::AllWindows, CycleDirection::Forward)).unwrap())
         .unwrap();
     assert!(app.switching.session.is_none());
     assert!(app.switching.pending_actions.is_empty());
@@ -1107,7 +1164,8 @@ fn later_release_is_replayed_after_the_earlier_layout_commit() {
     let generation = app.ui.generation();
     app.action(Action::Navigate(Direction::Down)).unwrap();
     app.action(Action::Commit).unwrap();
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     app.action(Action::Commit).unwrap();
     assert_eq!(
         app.switching
@@ -1115,12 +1173,19 @@ fn later_release_is_replayed_after_the_earlier_layout_commit() {
             .iter()
             .map(|input| input.action)
             .collect::<Vec<_>>(),
-        [Action::Cycle(Mode::AllWindows, false), Action::Commit]
+        [
+            Action::Cycle(Mode::AllWindows, CycleDirection::Forward),
+            Action::Commit
+        ]
     );
     app.layout(generation, NonZeroUsize::new(1).unwrap(), Instant::now())
         .unwrap_err();
-    app.switching.session =
-        Session::new(Mode::AllWindows, vec![entry(10), entry(20)], false, false);
+    app.switching.session = Session::new(
+        Mode::AllWindows,
+        vec![entry(10), entry(20)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    );
     app.ui
         .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
         .unwrap();
@@ -1136,7 +1201,12 @@ fn unresolved_window_server_candidate_blocks_a_stale_quit() {
     app.tracker.fixture_windowless(pid, None);
     let entries = app.entries(Mode::AllWindows, None);
     assert!(entries[0].closed);
-    app.switching.session = Session::new(Mode::AllWindows, entries, false, false);
+    app.switching.session = Session::new(
+        Mode::AllWindows,
+        entries,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    );
     app.switching.overlay_revision = app.tracker.revision();
     app.ui
         .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
@@ -1162,7 +1232,12 @@ fn stale_app_close_is_ignored_after_windows_are_discovered() {
     app.tracker.fixture_initializing();
     let entries = app.entries(Mode::AllWindows, None);
     assert_eq!(entries[0].window_id, None);
-    app.switching.session = Session::new(Mode::AllWindows, entries, false, false);
+    app.switching.session = Session::new(
+        Mode::AllWindows,
+        entries,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    );
     app.ui
         .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
         .unwrap();
@@ -1197,7 +1272,12 @@ fn stale_click_does_not_commit_a_surviving_window_or_discard_input() {
     let pid = std::process::id() as i32;
     let mut entries = app.entries(Mode::AllWindows, None);
     entries.push(Entry { pid, ..entry(99) });
-    app.switching.session = Session::new(Mode::AllWindows, entries, false, false);
+    app.switching.session = Session::new(
+        Mode::AllWindows,
+        entries,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    );
     app.ui
         .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
         .unwrap();
@@ -1231,9 +1311,10 @@ fn mouse_selection_retires_only_older_input_and_commits_the_clicked_target() {
     let generation = app.ui.generation();
     app.action(Action::Navigate(Direction::Down)).unwrap();
     app.action(Action::Commit).unwrap();
-    app.action(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
     let click = input::next_sequence().unwrap();
-    let newer = Input::new(Action::Cycle(Mode::AllWindows, false)).unwrap();
+    let newer = Input::new(Action::Cycle(Mode::AllWindows, CycleDirection::Forward)).unwrap();
     app.apply_input(newer).unwrap();
     for (generation, id) in [(generation.next().unwrap(), 10), (generation, 99)] {
         app.mouse_action(ui::MouseAction {
@@ -1266,8 +1347,12 @@ fn mouse_selection_retires_only_older_input_and_commits_the_clicked_target() {
     );
 
     // Replay without querying or focusing the real desktop.
-    app.switching.session =
-        Session::new(Mode::AllWindows, vec![entry(10), entry(20)], false, false);
+    app.switching.session = Session::new(
+        Mode::AllWindows,
+        vec![entry(10), entry(20)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    );
     app.ui
         .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
         .unwrap();

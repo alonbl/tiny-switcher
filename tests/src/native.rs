@@ -5,6 +5,7 @@ use super::super::{
     window_cache::{RefreshOutcome, replace_window, retain_live_window},
 };
 use super::{AppStage, EnumerationReason};
+use crate::model::{CurrentEntry, CycleDirection};
 use crate::model::{Entry, History, Mode, Session};
 use crate::native::{
     Browser, OwnedCf, PageNode, Permission, Permissions, find_page_url, focused_window_id,
@@ -494,7 +495,13 @@ fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
         },
     ];
     history.order(&mut entries, Some((1, desktop)));
-    let session = Session::new(Mode::AllWindows, entries, false, true).unwrap();
+    let session = Session::new(
+        Mode::AllWindows,
+        entries,
+        CycleDirection::Forward,
+        CurrentEntry::Present,
+    )
+    .unwrap();
     assert_eq!(session.entries[session.selected].window_id, Some(20));
 
     let reopened = focused_window_id(1, Ok(11));

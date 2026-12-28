@@ -1,3 +1,4 @@
+use crate::model::CycleDirection;
 use crate::model::InputSequence;
 use std::ffi::c_void;
 use std::ptr;
@@ -22,11 +23,11 @@ const CARBON_SHIFT: u32 = 1 << 9;
 const NOT_HANDLED: i32 = -9874;
 const PRESSED: u32 = 5;
 const RELEASED: u32 = 6;
-const SWITCHES: [(i64, Mode, bool); 4] = [
-    (key::TAB, Mode::AllWindows, false),
-    (key::TAB, Mode::AllWindows, true),
-    (key::GRAVE, Mode::AppWindows, false),
-    (key::GRAVE, Mode::AppWindows, true),
+const SWITCHES: [(i64, Mode, CycleDirection); 4] = [
+    (key::TAB, Mode::AllWindows, CycleDirection::Forward),
+    (key::TAB, Mode::AllWindows, CycleDirection::Reverse),
+    (key::GRAVE, Mode::AppWindows, CycleDirection::Forward),
+    (key::GRAVE, Mode::AppWindows, CycleDirection::Reverse),
 ];
 const FIRST_CONTROL: u32 = 10;
 const MODIFIERS: [u32; 4] = [0, CARBON_CMD, CARBON_SHIFT, CARBON_CMD | CARBON_SHIFT];
@@ -96,8 +97,8 @@ pub fn command_down() -> bool {
 
 fn action(id: u32) -> Option<Action> {
     if id < FIRST_CONTROL {
-        let &(_, mode, reverse) = SWITCHES.get(id.checked_sub(1)? as usize)?;
-        return Some(Action::Cycle(mode, reverse));
+        let &(_, mode, direction) = SWITCHES.get(id.checked_sub(1)? as usize)?;
+        return Some(Action::Cycle(mode, direction));
     }
     CONTROLS
         .get((id - FIRST_CONTROL) as usize / MODIFIERS.len())
@@ -141,7 +142,9 @@ impl Hold {
         {
             self.repeating = Some((id, now + interval));
             return action(id).map(|action| match action {
-                Action::Cycle(mode, _) => Action::Cycle(mode, flags & SHIFT != 0),
+                Action::Cycle(mode, _) => {
+                    Action::Cycle(mode, CycleDirection::from_shift(flags & SHIFT != 0))
+                }
                 other => other,
             });
         }
@@ -314,8 +317,13 @@ impl Hotkeys {
             status == 0,
             "Cannot install Carbon hotkey handler: OSStatus {status}"
         );
-        for (index, (key, _, reverse)) in SWITCHES.into_iter().enumerate() {
-            let modifiers = CARBON_CMD | if reverse { CARBON_SHIFT } else { 0 };
+        for (index, (key, _, direction)) in SWITCHES.into_iter().enumerate() {
+            let modifiers = CARBON_CMD
+                | if direction == CycleDirection::Reverse {
+                    CARBON_SHIFT
+                } else {
+                    0
+                };
             result
                 .switching
                 .push(register(index as u32 + 1, key.try_into()?, modifiers)?);
