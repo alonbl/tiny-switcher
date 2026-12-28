@@ -154,6 +154,30 @@ fn unchanged_inventory_skips_refresh_until_a_tracked_app_exits() {
 }
 
 #[test]
+fn commit_reconciles_a_departed_app_before_the_overlay_refresh_deadline() {
+    for action in [Action::Commit, Action::Confirm] {
+        let (_directory, _events, mut app) = fixture();
+        app.tracker.fixture_windows();
+        let entries = app.entries(Mode::AllWindows, None);
+        app.switching.session = Session::new(Mode::AllWindows, entries, false, true);
+        app.switching.overlay_revision = app.tracker.revision();
+        app.ui
+            .begin_session(app.switching.session.as_ref().unwrap(), Instant::now())
+            .unwrap();
+        let generation = app.ui.generation();
+        let now = Instant::now();
+        app.switching.overlay_refresh = now + OVERLAY_REFRESH;
+        app.tracker.remove_app(std::process::id() as i32);
+        app.refresh_overlay(now).unwrap();
+        let session = app.switching.session.as_ref().unwrap();
+        assert!(session.commit_target().is_some());
+        app.action(action).unwrap();
+        assert!(app.switching.session.is_none());
+        assert!(!app.ui.accepts(generation));
+    }
+}
+
+#[test]
 fn shortcut_before_initial_inventory_reaches_swift_after_the_first_batch() {
     struct Controls;
     impl hotkeys::GestureControl for Controls {

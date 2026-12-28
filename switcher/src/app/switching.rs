@@ -311,6 +311,8 @@ impl App {
                 {
                     return Ok(());
                 }
+                // Only repainting is throttled; commit against the latest cached inventory.
+                self.refresh_session();
                 let session = self.switching.session.take();
                 self.ui.hide()?;
                 if let Some(session) = session
@@ -486,6 +488,18 @@ impl App {
         Ok(())
     }
 
+    fn refresh_session(&mut self) -> Option<bool> {
+        let session = self.switching.session.as_ref()?;
+        let revision = self.tracker.revision();
+        if revision == self.switching.overlay_revision {
+            return None;
+        }
+        let mut entries = self.entries(session.mode, session.scope_pid);
+        self.history.order(&mut entries, None);
+        self.switching.overlay_revision = revision;
+        Some(self.switching.session.as_mut()?.refresh(entries))
+    }
+
     pub(super) fn refresh_overlay(&mut self, now: Instant) -> Result<()> {
         let Some(session) = self.switching.session.as_mut() else {
             return Ok(());
@@ -493,27 +507,20 @@ impl App {
         if now < self.switching.overlay_refresh {
             return Ok(());
         }
-        let (mode, scope) = (session.mode, session.scope_pid);
         if session.awaiting_close(now) && !self.tracker.is_reconciling() {
             self.switching.overlay_refresh = now + super::OVERLAY_REFRESH;
             self.synchronize()?;
         }
-        let revision = self.tracker.revision();
-        if revision == self.switching.overlay_revision {
+        let Some(changed) = self.refresh_session() else {
             return Ok(());
-        }
-        let mut entries = self.entries(mode, scope);
-        self.history.order(&mut entries, None);
-        if let Some(session) = self.switching.session.as_mut()
-            && session.refresh(entries)
-        {
+        };
+        if changed && let Some(session) = self.switching.session.as_ref() {
             if let Err(error) = self.ui.update_snapshot(session) {
                 // Subsequent index-only selections require this exact snapshot.
                 return self.cancel_session(Some(&format!("Cannot update switcher: {error:#}")));
             }
             self.browser_icons.changed();
         }
-        self.switching.overlay_revision = revision;
         self.switching.overlay_refresh = now + super::OVERLAY_REFRESH;
         Ok(())
     }
