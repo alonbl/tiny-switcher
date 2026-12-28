@@ -37,6 +37,7 @@ pub struct Tracker {
     recovering: bool,
     sweep_active: bool,
     closed_windows: HashSet<WindowKey>,
+    newly_closed: Vec<WindowKey>,
     reconciliation: VecDeque<(WindowKey, Check)>,
     metadata_retries: HashMap<WindowKey, (Instant, Change)>,
     adoptions: HashMap<WindowKey, Adoption>,
@@ -205,10 +206,6 @@ impl Tracker {
                 &self.closed_windows,
             )
         })
-    }
-
-    pub fn closed_windows(&self) -> &HashSet<WindowKey> {
-        &self.closed_windows
     }
 
     pub fn live_windows(&self) -> HashSet<WindowKey> {

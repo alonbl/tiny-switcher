@@ -314,14 +314,19 @@ fn closing_a_pending_target_rechecks_the_actual_foreground_before_the_deadline()
     let front = target.pid + 1;
     assert!(!app.history.observe(front, Some(30)));
     app.tracker.fixture_close_window(target);
-    app.reconcile_closed_windows(|| Ok(Some(front))).unwrap();
+    let closed = app.tracker.reconcile().newly_closed;
+    assert_eq!(closed, [target]);
+    app.reconcile_closed_windows(closed, || Ok(Some(front)))
+        .unwrap();
     assert_eq!(app.history.pending_focus(), None);
     assert_eq!(app.history.current_focus(), Some((front, None)));
     assert_eq!(app.activation_read.as_ref().unwrap().pid, front);
     assert!(app.history.observe_activation(front, Some(40)));
     assert_eq!(app.history.current_window(front), Some(40));
     assert_eq!(app.history.window_rank(front, 30), 0);
-    app.reconcile_closed_windows(|| panic!("already reconciled"))
+    let closed = app.tracker.reconcile().newly_closed;
+    assert!(closed.is_empty());
+    app.reconcile_closed_windows(closed, || panic!("already reconciled"))
         .unwrap();
 }
 

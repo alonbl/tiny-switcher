@@ -42,6 +42,7 @@ impl Source {
 }
 
 pub struct ReconciliationResult {
+    pub newly_closed: Vec<WindowKey>,
     pub browser_metadata_changed: bool,
     pub sweep_completed: bool,
 }
@@ -102,6 +103,7 @@ impl Tracker {
             self.recovering = false;
         }
         ReconciliationResult {
+            newly_closed: std::mem::take(&mut self.newly_closed),
             browser_metadata_changed: changed,
             sweep_completed: idle && std::mem::take(&mut self.sweep_active),
         }
@@ -281,7 +283,9 @@ impl Tracker {
     fn record_retirement(&mut self, key: WindowKey, outcome: RefreshOutcome) -> bool {
         match outcome {
             RefreshOutcome::Closed => {
-                self.closed_windows.insert(key);
+                if self.closed_windows.insert(key) {
+                    self.newly_closed.push(key);
+                }
             }
             RefreshOutcome::Retired => {}
             RefreshOutcome::Missing | RefreshOutcome::Live | RefreshOutcome::Failed => {

@@ -63,10 +63,11 @@ impl App {
 
     pub(super) fn reconcile_closed_windows(
         &mut self,
+        newly_closed: Vec<WindowKey>,
         frontmost: impl FnOnce() -> Result<Option<i32>>,
     ) -> Result<()> {
         let mut failed = None;
-        for &key in self.tracker.closed_windows() {
+        for key in newly_closed {
             if self.history.current_window(key.pid) == Some(key.id) {
                 self.activation_read = Some(native::ActivationRead::new(key.pid));
             }

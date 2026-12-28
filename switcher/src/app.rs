@@ -398,7 +398,7 @@ impl App {
             }
             self.prioritize_pending_switch();
             let result = self.tracker.reconcile();
-            self.reconcile_closed_windows(native::frontmost)?;
+            self.reconcile_closed_windows(result.newly_closed, native::frontmost)?;
             if result.browser_metadata_changed {
                 self.browser_icons.changed();
             }
