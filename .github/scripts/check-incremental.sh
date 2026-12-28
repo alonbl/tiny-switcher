@@ -7,11 +7,17 @@ cmake=$3
 mkdir -m 700 "$scratch"
 trap 'rm -rf -- "$scratch"' EXIT
 
-# Only mutate a disposable copy of HEAD, never the caller's working tree.
+# Include both staged and unstaged edits, but not untracked files or build outputs.
+git diff --binary --no-ext-diff --no-textconv HEAD -- > "$scratch/tracked.patch"
+unset GIT_INDEX_FILE
 git -c advice.detachedHead=false clone --quiet --no-hardlinks . "$scratch/source"
 cd "$scratch/source"
+if [[ -s ../tracked.patch ]]; then
+  git apply --whitespace=nowarn ../tracked.patch
+fi
 # Keep the revision dirty throughout so BuildInfo cannot mask a missing dependency.
-printf '\n' >> README.md
+[[ -f CMakeLists.txt && ! -L CMakeLists.txt ]]
+printf '\n' >> CMakeLists.txt
 "$cmake" -S . -B build "-DCMAKE_BUILD_TYPE=$profile" -DSIGNING_IDENTITY=-
 rebuild() {
   "$cmake" --build build --target app

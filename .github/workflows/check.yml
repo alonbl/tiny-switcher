@@ -22,6 +22,8 @@ jobs:
         run: ruby .github/scripts/check-release-test.rb
       - name: Test signed build and artifact selection
         run: ruby .github/scripts/select-artifact-test.rb
+      - name: Test incremental source isolation
+        run: bash .github/scripts/check-incremental-test.sh
       - name: Validate GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
