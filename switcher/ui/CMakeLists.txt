@@ -8,6 +8,9 @@ set(
 		"${CMAKE_CURRENT_SOURCE_DIR}/WindowCard.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/Capture.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/LoginItem.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/MenuBar.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Overlay.swift"
+		"${CMAKE_CURRENT_SOURCE_DIR}/PreviewScheduler.swift"
 		"${CMAKE_CURRENT_SOURCE_DIR}/TinySwitcherUI.swift"
 )
 set(
