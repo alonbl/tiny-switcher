@@ -54,6 +54,26 @@ fn delayed_command_w_uses_the_original_press_for_polling_and_expiry() {
 }
 
 #[test]
+fn queued_activation_round_trip_cancels_handoff_without_recording_stale_focus() {
+    let (_directory, _events, mut app) = super::super::tests::fixture();
+    app.action(Action::Cancel).unwrap();
+    app.tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    app.history.observe(pid, Some(10));
+    let now = Instant::now();
+    app.watch_close(Some(pid), now, now, || Ok(Some(pid)))
+        .unwrap();
+    let mut batch = super::super::EventBatch::default();
+    app.activated(&mut batch, pid, true, Some(pid)).unwrap();
+    assert!(app.pending_close.is_some());
+    app.activated(&mut batch, pid + 1, false, Some(pid))
+        .unwrap();
+    assert_eq!(app.history.current_focus(), Some((pid, Some(10))));
+    app.activated(&mut batch, pid, true, Some(pid)).unwrap();
+    assert!(app.pending_close.is_none());
+}
+
+#[test]
 fn ready_handoff_waits_for_queued_interaction_without_extending_its_deadline() {
     let (_directory, _events, mut app) = super::super::tests::fixture();
     app.action(Action::Cancel).unwrap();

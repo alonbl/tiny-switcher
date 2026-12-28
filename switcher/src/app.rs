@@ -235,6 +235,8 @@ impl App {
         if regular && !self.tracker.apps.contains_key(&pid) {
             self.sync_membership(batch)?;
         }
+        // An intervening activation cancels Cmd-W even if the source is frontmost again.
+        self.pending_close.take_if(|pending| pending.pid() != pid);
         if front != Some(pid) {
             return Ok(());
         }
@@ -243,7 +245,6 @@ impl App {
             self.awaiting_workspace_activation = false;
             batch.resume_workspace = true;
         }
-        self.pending_close.take_if(|pending| pending.pid() != pid);
         self.history.observe_activation(pid, None);
         self.activation_read = regular.then(|| native::ActivationRead::new(pid));
         self.tracker.prioritize_startup(pid);

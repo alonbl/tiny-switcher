@@ -321,6 +321,8 @@ handoff without abandoning the tracker's work. A ready handoff waits for
 queued events to drain without extending the original two-second deadline.
 After blocking AX checks, the core rechecks the foreground PID, deadline,
 shutdown and queued events before restoring or activating the target.
+An intervening app activation cancels the handoff even if the source app
+has already returned to the foreground when the notification is processed.
 Cmd-W monitoring is discarded during an active or deferred switch. The key
 already went to its original app, so replaying it could monitor the wrong PID.
 Partial lists do not delete cached windows; AX liveness distinguishes
