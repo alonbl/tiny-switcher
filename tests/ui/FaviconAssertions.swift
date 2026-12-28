@@ -124,7 +124,8 @@ extension WindowCard {
     try await wait { !card.browserBadge.isHidden }
     let previous = card.icon.image
     let missing = Favicon(
-      pid: entry.pid, windowID: 1, pageID: 1, data: Data([1, 2, 3]), status: "Updated icon")
+      pid: entry.pid, windowID: 1, pageID: 1, data: Data(repeating: 0, count: data.count),
+      status: "Page icon")
     card.favicon(missing, images: images, now: 1)
     guard card.icon.image === previous else {
       throw UiError("Refresh cleared the existing favicon")
@@ -137,6 +138,8 @@ extension WindowCard {
     card.favicon(missing, images: images, now: 1.1)
     card.favicon(missing, images: images, now: 1.5)
     try await wait { retries == 2 }
+    card.favicon(initial, images: images, now: 1.6)
+    try await wait { card.icon.toolTip == "Page icon" }
     card.favicon(
       Favicon(
         pid: entry.pid, windowID: 1, pageID: 1, data: data, status: "Updated icon"),

@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 @MainActor
 final class CloseButton: NSButton {
@@ -22,7 +23,12 @@ final class WindowCard: NSView {
   let browserBadge = NSImageView()
   var appIcon: NSImage?
   private var faviconTask: Task<Void, Never>?
-  private var faviconResult: Favicon?
+  private struct FaviconIdentity: Equatable {
+    let pageID: UInt64?
+    let digest: SHA256.Digest?
+    let status: String
+  }
+  private var faviconIdentity: FaviconIdentity?
   private var faviconRetryAt: TimeInterval?
   private var faviconError: String?
   var onFaviconRetry: (() -> Void)?
@@ -171,7 +177,7 @@ final class WindowCard: NSView {
   func clearFavicon() {
     faviconTask?.cancel()
     faviconTask = nil
-    faviconResult = nil
+    faviconIdentity = nil
     faviconRetryAt = nil
     faviconError = nil
     icon.image = appIcon
@@ -195,13 +201,16 @@ final class WindowCard: NSView {
     _ result: Favicon, images: FaviconImages,
     now: TimeInterval = ProcessInfo.processInfo.systemUptime
   ) {
-    guard faviconResult != result || (faviconRetryAt.map { now >= $0 } ?? false) else { return }
-    if result.pageID == nil || faviconResult?.pageID != result.pageID {
+    let identity = FaviconIdentity(
+      pageID: result.pageID, digest: result.data.map { SHA256.hash(data: $0) },
+      status: result.status)
+    guard faviconIdentity != identity || (faviconRetryAt.map { now >= $0 } ?? false) else { return }
+    if result.pageID == nil || faviconIdentity?.pageID != result.pageID {
       clearFavicon()
     } else {
       faviconTask?.cancel()
     }
-    faviconResult = result
+    faviconIdentity = identity
     faviconRetryAt = nil
     if browserBadge.isHidden { icon.toolTip = result.status }
     guard let pageID = result.pageID else { return }
