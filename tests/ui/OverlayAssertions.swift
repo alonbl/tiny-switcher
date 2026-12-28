@@ -1,6 +1,33 @@
 import AppKit
 
 extension SwitcherUI {
+  func testResizedLayout() throws {
+    @MainActor final class Display {
+      var frame = NSRect(x: 0, y: 0, width: 900, height: 450)
+    }
+    let display = Display()
+    let overlay = OverlayController(
+      capture: FixtureCapture(), output: ResponseOutput { _ in }, panelFrame: { display.frame })
+    defer { overlay.hide() }
+    let entries = (1...40).map {
+      Entry(
+        pid: getpid(), windowID: UInt32($0), title: "Fixture", appName: "Test",
+        minimized: false, closed: false, fullscreen: nil)
+    }
+    overlay.prepare(generation: 1, mode: .allWindows, entries: entries, selected: 32)
+    display.frame.size.width = 500
+    overlay.prepare(generation: 1, mode: .allWindows, entries: entries, selected: 32)
+    guard overlay.scroll.documentVisibleRect.contains(overlay.cards[32].frame) else {
+      throw UiError("Narrower grid lost the previously visible selection")
+    }
+    overlay.rows.scrollToVisible(overlay.cards[0].frame)
+    display.frame.size.width = 900
+    overlay.prepare(generation: 1, mode: .allWindows, entries: entries, selected: 32)
+    guard overlay.scroll.documentVisibleRect.contains(overlay.cards[0].frame) else {
+      throw UiError("Resize undid manual scrolling away from the selection")
+    }
+  }
+
   func testLayout() throws {
     let entries = (0..<40).map {
       Entry(

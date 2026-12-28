@@ -33,11 +33,16 @@ final class OverlayController: NSObject {
   private let gap: CGFloat = 10
   private let cardHeight: CGFloat = 180
   private var gridSize: NSSize = .zero
+  private let panelFrame: @MainActor () -> NSRect
   private var requestedFrame: NSRect = .zero
   private var reportedLayout: LayoutResponse?
   private var rendering = false
 
-  init(capture: any WindowCapturing, output: ResponseOutput) {
+  init(
+    capture: any WindowCapturing, output: ResponseOutput,
+    panelFrame: @escaping @MainActor () -> NSRect = OverlayController.screenFrame
+  ) {
+    self.panelFrame = panelFrame
     self.output = output
     previews = PreviewScheduler(capture: capture)
     panel = OverlayPanel(
@@ -122,7 +127,7 @@ final class OverlayController: NSObject {
           windowID: card.entry.windowID)))
   }
 
-  private func panelFrame() -> NSRect {
+  private static func screenFrame() -> NSRect {
     let screen =
       NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })
       ?? NSScreen.main
@@ -173,13 +178,18 @@ final class OverlayController: NSObject {
     }
     let previousSelection =
       cards.indices.contains(selectedIndex) ? cards[selectedIndex].entry.identity : nil
+    let selectionWasVisible =
+      previousSelection != nil
+      && scroll.documentVisibleRect.intersects(cards[selectedIndex].frame)
+    requestedFrame = frame
+    layoutPanel(frame)
     let revealSelection =
       newSession || previousSelection == nil
+      || (gridSize != scroll.contentSize && selectionWasVisible
+        && entries.indices.contains(selected) && entries[selected].identity == previousSelection)
       || (entries.indices.contains(selected)
         && entries[selected].identity != previousSelection
         && entries.contains { $0.identity == previousSelection })
-    requestedFrame = frame
-    layoutPanel(frame)
     if newSession {
       previews.stop()
       for card in cards {

@@ -69,6 +69,7 @@ struct Main {
         try ui.testLoginItem()
         try WindowCard.testWindowStates()
         try ui.testLayout()
+        try ui.testResizedLayout()
         try ui.testLayoutReporting()
         try await ui.testHiddenPreparation()
         try ui.testMouseActions()
