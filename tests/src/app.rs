@@ -115,22 +115,6 @@ fn stale_activation_does_not_interrupt_the_current_startup_gesture() {
 }
 
 #[test]
-fn interrupted_startup_retires_newer_presses_before_a_trailing_repeat() {
-    let (_directory, _events, mut app) = make_fixture(true);
-    app.tracker.fixture_initializing();
-    let first = Input::new(Action::Cycle(Mode::AllWindows, CycleDirection::Forward)).unwrap();
-    let second = Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
-    for input in [first, second, first] {
-        app.apply_input(input).unwrap();
-    }
-    assert_eq!(app.switching.pending_actions.len(), 3);
-    app.interrupt_startup(None).unwrap();
-    assert!(second.is_cancelled());
-    assert!(app.switching.pending_actions.is_empty());
-    assert!(!app.switching.active());
-}
-
-#[test]
 fn known_activation_only_refreshes_the_affected_application() {
     let (_directory, _events, mut app) = fixture();
     app.tracker.fixture_windows();

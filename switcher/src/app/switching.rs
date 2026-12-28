@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DEFERRED_INPUTS: usize = 128;
 
+#[cfg(test)]
+#[path = "../../../tests/src/switching.rs"]
+mod tests;
+
 struct PendingStartup {
     pid: i32,
     deadline: Instant,

@@ -638,6 +638,22 @@ fn targeted_checks_do_not_report_a_periodic_sweep() {
 }
 
 #[test]
+fn subscriptions_between_periodic_passes_do_not_steal_sweep_completion() {
+    let mut tracker = Tracker::default();
+    let key = WindowKey { pid: 7, id: 10 };
+    for id in 1..=3 {
+        tracker.synchronize_apps(Vec::new());
+        tracker.reconciliation.push_back((key, Check::Live));
+        tracker.reconciliation.push_back((key, Check::SubscribeNew));
+        assert!(tracker.reconcile().sweep_completed);
+        tracker
+            .reconciliation
+            .push_back((WindowKey { id, ..key }, Check::SubscribeNew));
+        assert!(!tracker.reconcile().sweep_completed);
+    }
+}
+
+#[test]
 fn individual_refreshes_do_not_restart_the_periodic_sweep_clock() {
     let mut tracker = Tracker::default();
     let app = tracked_app();
