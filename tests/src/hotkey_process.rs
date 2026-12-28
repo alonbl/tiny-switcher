@@ -151,6 +151,23 @@ fn shutdown_timeout_preserves_the_child_for_restoration_and_later_join() {
 }
 
 #[test]
+fn restoration_failure_is_reported_after_an_orderly_shutdown() {
+    let mut fixture = Fixture::new();
+    fixture
+        .start(
+            "restore-fails",
+            Duration::from_secs(3),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+    let mut hotkeys = crate::hotkeys::Hotkeys::without_registrations(fixture.guard.take().unwrap());
+    let error = hotkeys.shutdown().unwrap_err();
+    assert!(fixture.directory.join("eof").exists());
+    assert!(error.to_string().contains("24"), "{error:#}");
+    hotkeys.shutdown().unwrap();
+}
+
+#[test]
 fn unexpected_exit_after_readiness_is_reported_with_status() {
     let mut fixture = Fixture::new();
     fixture

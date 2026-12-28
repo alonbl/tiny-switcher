@@ -263,10 +263,20 @@ pub struct Hotkeys {
     handler: Handle,
     switching: Vec<Handle>,
     controls: Vec<Handle>,
-    guard: Guard,
+    guard: Option<Guard>,
 }
 
 impl Hotkeys {
+    pub(super) fn without_registrations(guard: Guard) -> Self {
+        Self {
+            handler: ptr::null_mut(),
+            switching: Vec::new(),
+            controls: Vec::new(),
+            guard: Some(guard),
+            state: None,
+        }
+    }
+
     pub fn start(sender: SyncSender<Event>) -> Result<Self> {
         let guard = Guard::start()?;
         let delay: f64 = unsafe { msg_send![class!(NSEvent), keyRepeatDelay] };
@@ -282,13 +292,7 @@ impl Hotkeys {
             delay: Duration::from_secs_f64(delay),
             interval: Duration::from_secs_f64(interval),
         });
-        let mut result = Self {
-            handler: ptr::null_mut(),
-            switching: Vec::new(),
-            controls: Vec::new(),
-            guard,
-            state: None,
-        };
+        let mut result = Self::without_registrations(guard);
         let types = [
             EventType {
                 class: u32::from_be_bytes(*b"keyb"),
@@ -329,7 +333,10 @@ impl Hotkeys {
     }
 
     pub fn poll(&mut self, overlay_open: bool) -> Result<()> {
-        self.guard.check_running()?;
+        self.guard
+            .as_mut()
+            .context("Hotkeys already shut down")?
+            .check_running()?;
         let state = self
             .state
             .as_mut()
@@ -401,29 +408,53 @@ fn register(id: u32, key: u32, modifiers: u32) -> Result<Handle> {
 
 fn unregister(keys: &mut Vec<Handle>) -> Result<()> {
     while let Some(&key) = keys.last() {
-        let status = unsafe { UnregisterEventHotKey(key) };
-        ensure!(status == 0, "Cannot unregister hotkey: OSStatus {status}");
+        unregister_key(key)?;
         keys.pop();
     }
     Ok(())
 }
 
-impl Drop for Hotkeys {
-    fn drop(&mut self) {
+fn unregister_key(key: Handle) -> Result<()> {
+    let status = unsafe { UnregisterEventHotKey(key) };
+    ensure!(status == 0, "Cannot unregister hotkey: OSStatus {status}");
+    Ok(())
+}
+
+impl Hotkeys {
+    pub fn shutdown(&mut self) -> Result<()> {
+        let Some(mut guard) = self.guard.take() else {
+            return Ok(());
+        };
+        let mut failures = Vec::new();
         for keys in [&mut self.controls, &mut self.switching] {
-            if let Err(error) = unregister(keys) {
-                eprintln!("tiny-switcher: {error:#}");
+            for key in keys.drain(..).rev() {
+                if let Err(error) = unregister_key(key) {
+                    failures.push(error.to_string());
+                }
             }
         }
         if !self.handler.is_null() {
             let status = unsafe { RemoveEventHandler(self.handler) };
             if status != 0 {
-                eprintln!("tiny-switcher: cannot remove hotkey handler: OSStatus {status}");
+                failures.push(format!("Cannot remove hotkey handler: OSStatus {status}"));
                 // A handler that could still run must not retain a dangling pointer.
                 if let Some(state) = self.state.take() {
                     Box::leak(state);
                 }
             }
+        }
+        if let Err(error) = guard.shutdown() {
+            failures.push(format!("{error:#}"));
+        }
+        ensure!(failures.is_empty(), "{}", failures.join("; "));
+        Ok(())
+    }
+}
+
+impl Drop for Hotkeys {
+    fn drop(&mut self) {
+        if let Err(error) = self.shutdown() {
+            eprintln!("tiny-switcher: {error:#}");
         }
     }
 }

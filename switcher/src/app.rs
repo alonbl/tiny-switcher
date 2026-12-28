@@ -617,7 +617,7 @@ fn run_core() -> Result<()> {
                 Ok(())
             })?;
         }
-        Ok(())
+        hotkeys.shutdown()
     })();
     STOP.store(true, Ordering::Relaxed);
     tap.join()

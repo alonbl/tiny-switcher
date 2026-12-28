@@ -37,7 +37,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "partial" => stdout.write_all(b"\"Ready\"")?,
         "no-ready" => {}
         "early-exit" => std::process::exit(23),
-        "hold-after-eof" | "exit-after-release" => stdout.write_all(b"\"Ready\"\n")?,
+        "hold-after-eof" | "exit-after-release" | "restore-fails" => {
+            stdout.write_all(b"\"Ready\"\n")?
+        }
         _ => return Err("Unknown guard fixture mode".into()),
     }
     stdout.flush()?;
@@ -50,6 +52,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Unexpected data on fixture lifetime pipe".into());
     }
     std::fs::write(directory.join("eof"), b"received")?;
+    if mode == "restore-fails" {
+        std::process::exit(24);
+    }
     if mode == "hold-after-eof" {
         await_release(directory)?;
     }

@@ -126,7 +126,7 @@ impl Guard {
         Ok(())
     }
 
-    fn shutdown(&mut self) -> Result<()> {
+    pub(super) fn shutdown(&mut self) -> Result<()> {
         drop(self.child.stdin.take());
         let deadline = Instant::now() + self.shutdown_timeout;
         loop {
@@ -155,7 +155,9 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        if let Err(error) = self.shutdown() {
+        if self.child.stdin.is_some()
+            && let Err(error) = self.shutdown()
+        {
             eprintln!("tiny-switcher: {error:#}");
         }
     }
