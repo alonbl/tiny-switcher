@@ -115,6 +115,26 @@ fn terminal_keys_retire_held_cycles_until_their_own_keyup() {
 }
 
 #[test]
+fn command_release_retires_held_shortcuts_across_a_new_gesture() {
+    for (held, fresh) in [(key::TAB, key::GRAVE), (key::GRAVE, key::TAB)] {
+        let mut keys = Keys::default();
+        let first = keys.handle(KEY_DOWN, held, CMD);
+        keys.set_overlay_open(true);
+        assert_eq!(
+            keys.handle(FLAGS_CHANGED, 0, 0),
+            (false, Some(Action::Commit))
+        );
+        assert!(matches!(
+            keys.handle(KEY_DOWN, fresh, CMD),
+            (true, Some(Action::Cycle(..)))
+        ));
+        assert_eq!(keys.handle(KEY_DOWN, held, CMD), (true, None));
+        assert_eq!(keys.handle(KEY_UP, held, CMD), (true, None));
+        assert_eq!(keys.handle(KEY_DOWN, held, CMD), first);
+    }
+}
+
+#[test]
 fn arrows_navigate_and_other_keys_are_blocked_until_the_overlay_closes() {
     let mut keys = Keys::default();
     keys.handle(10, 48, CMD);

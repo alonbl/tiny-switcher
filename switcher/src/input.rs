@@ -211,6 +211,7 @@ impl Keys {
             return (self.swallowed.remove(&key), None);
         }
         if kind == FLAGS_CHANGED && flags & CMD == 0 && self.active {
+            self.retire_cycles();
             self.active = false;
             return (false, Some(Action::Commit));
         }
