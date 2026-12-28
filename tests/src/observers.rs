@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn focus_identity_failure_retries_the_whole_read_with_the_original_budget() {
+    let start = Instant::now();
+    let mut recovery = FocusRecovery::start(start);
+    for n in 0..3 {
+        let now = start + Duration::from_secs(n * 2);
+        recovery.attempt(now, || Ok(())).unwrap().unwrap();
+        let error = ax_result(kAXErrorCannotComplete, "resolve WindowServer ID").unwrap_err();
+        assert!(
+            recovery
+                .resolve(now, 42, Err(error.context("focus")))
+                .is_err()
+        );
+        assert!(recovery.attempt(now, || Ok(())).is_none());
+    }
+    assert!(
+        recovery
+            .attempt(start + Duration::from_secs(6), || Ok(()))
+            .is_none()
+    );
+
+    let mut recovery = FocusRecovery::start(start);
+    recovery.attempt(start, || Ok(())).unwrap().unwrap();
+    let desktop = ax_result(kAXErrorFailure, "resolve WindowServer ID").unwrap_err();
+    assert_eq!(recovery.resolve(start, 42, Err(desktop)).unwrap(), None);
+    assert!(
+        recovery
+            .attempt(start + Duration::from_secs(2), || Ok(()))
+            .is_none()
+    );
+}
+
+#[test]
 fn focus_recovery_retries_transient_failures_but_stops_after_success_or_exhaustion() {
     let now = Instant::now();
     let delay = Duration::from_secs(2);

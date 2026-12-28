@@ -323,7 +323,9 @@ impl AppTask {
             }
             AppStage::Focus | AppStage::FocusId(_) => {
                 if let AppStage::FocusId(window) = &self.stage {
-                    Observer::report_recovered_focus(pid, window);
+                    if let Some(observer) = &mut tracked.observer {
+                        observer.report_recovered_focus(pid, window);
+                    }
                 } else if let Some(observer) = &mut tracked.observer
                     && let Some(window) = observer
                         .recover_focus(pid, tracked.app.as_ref().context("Missing AX application")?)

@@ -220,7 +220,9 @@ waits for its arrival or the end of that enumeration under the same startup
 deadline. Workspace recovery discards pre-sleep changes.
 When focus notifications recover, a fresh focused-window read resynchronizes
 the foreground app. Transient read failures get up to two further attempts,
-at least two seconds apart. New foreground focus evidence cancels outstanding
+at least two seconds apart. A messaging failure or stale AX element during
+WindowServer ID resolution retries the whole read within that same budget.
+New foreground focus evidence cancels outstanding
 recovery for that app. Missed historical focus order is not reconstructed.
 Recovering window-creation notifications also forces enumeration, even for
 an app with a previously readable list. Activating a known application does

@@ -16,6 +16,7 @@ use objc::declare::ClassDecl;
 use objc::runtime::{BOOL, Object, Sel, YES};
 use objc::{msg_send, sel, sel_impl};
 
+use super::accessibility::AxFailure;
 use super::{
     Element, Id, OwnedCf, ax_result, class, focused_window_id, frontmost, string, workspace,
 };
@@ -198,10 +199,32 @@ impl FocusRecovery {
         self.due.take_if(|due| *due <= now)?;
         let result = read();
         self.attempts -= 1;
-        if result.is_err() && self.attempts > 0 {
-            self.due = Some(now + Duration::from_secs(2));
+        if result.is_err() {
+            self.retry(now);
         }
         Some(result)
+    }
+
+    fn retry(&mut self, now: Instant) {
+        if self.attempts > 0 {
+            self.due = Some(now + Duration::from_secs(2));
+        }
+    }
+
+    fn resolve(&mut self, now: Instant, pid: i32, identity: Result<u32>) -> Result<Option<u32>> {
+        match identity {
+            Err(error)
+                if error.downcast_ref::<AxFailure>().is_some_and(|failure| {
+                    failure.status == kAXErrorCannotComplete
+                        || failure.status == kAXErrorInvalidUIElement
+                }) =>
+            {
+                // Retry from AXFocusedWindow, not the potentially stale retained element.
+                self.retry(now);
+                Err(error)
+            }
+            other => Ok(focused_window_id(pid, other)),
+        }
     }
 }
 
@@ -268,21 +291,20 @@ impl Observer {
         None
     }
 
-    pub(super) fn report_recovered_focus(pid: i32, window: &Element) {
-        if Self::is_frontmost(pid) {
-            emit(Event::Focus(
-                pid,
-                focused_window_id(pid, window.window_id()),
-            ));
-        }
-    }
-
-    fn is_frontmost(pid: i32) -> bool {
+    pub(super) fn report_recovered_focus(&mut self, pid: i32, window: &Element) {
         match frontmost() {
-            Ok(front) => front == Some(pid),
+            Ok(Some(front)) if front == pid => {
+                match self.resync.resolve(Instant::now(), pid, window.window_id()) {
+                    Ok(id) => emit(Event::Focus(pid, id)),
+                    Err(error) => {
+                        eprintln!("tiny-switcher: focus identity for PID {pid}: {error:#}")
+                    }
+                }
+            }
+            Ok(_) => {}
             Err(error) => {
+                self.resync.retry(Instant::now());
                 eprintln!("tiny-switcher: frontmost app after observer recovery: {error:#}");
-                false
             }
         }
     }
