@@ -12,6 +12,14 @@ extension Message {
       return try decoder.decode(Message.self, from: line)
     }
     try send(.ready)
+    for scenario in ["missing app PID", "zero window ID", "invalid selection"] {
+      do {
+        _ = try next()
+      } catch let error as UiError where error.description == "Invalid show message" {
+        continue
+      }
+      throw UiError("Accepted invalid snapshot: \(scenario)")
+    }
     guard case .prepare(.appWindows, 0, let entries, 42) = try next(),
       entries.first?.windowID == 10, entries.first?.fullscreen == true,
       case .show(.appWindows, 0, let shown, 42, 123) = try next(),

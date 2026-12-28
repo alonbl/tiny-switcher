@@ -76,6 +76,41 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
         closed: false,
         fullscreen: Some(true),
     }];
+    let entry = &entries[0];
+    let missing_app = Entry {
+        pid: -1,
+        window_id: None,
+        fullscreen: None,
+        ..entry.clone()
+    };
+    let zero_window = Entry {
+        window_id: Some(0),
+        ..entry.clone()
+    };
+    for message in [
+        Message::Prepare {
+            generation,
+            mode: Mode::AllWindows,
+            selected: 0,
+            entries: std::slice::from_ref(&missing_app),
+        },
+        Message::Show {
+            generation,
+            mode: Mode::AllWindows,
+            selected: 0,
+            entries: std::slice::from_ref(&zero_window),
+            shortcut_ns: None,
+        },
+        Message::Show {
+            generation,
+            mode: Mode::AppWindows,
+            selected: entries.len(),
+            entries: &entries,
+            shortcut_ns: None,
+        },
+    ] {
+        enqueue(ui, encode(message)?)?;
+    }
     let pages = [PageBinding {
         pid: 7,
         window_id: 10,
