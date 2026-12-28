@@ -6,11 +6,14 @@ final class PreviewScheduler {
   private let capture: any WindowCapturing
   var allowed: Bool { capture.allowed }
   private(set) var generation: UInt64 = 0
-  private(set) var pending: [WindowCard] = []
+  private var visibleCards: Set<WindowCard> = []
+  private(set) var pending: ArraySlice<WindowCard> = []
   private(set) var inFlight: WindowCard?
   private var inFlightRevision: UInt64 = 0
   private(set) var capturing = false
   private(set) var refreshTimer: Timer?
+  private(set) var refreshDeadline: TimeInterval?
+  private let refreshInterval: TimeInterval = 3
 
   init(capture: any WindowCapturing) {
     self.capture = capture
@@ -19,66 +22,91 @@ final class PreviewScheduler {
   func stop() {
     generation &+= 1
     pending.removeAll()
-    refreshTimer?.invalidate()
-    refreshTimer = nil
+    visibleCards.removeAll()
+    scheduleRefresh(at: nil)
     capture.clear()
   }
 
-  func startPreviews() {
-    requestPreviews()
-    if refreshTimer == nil {
-      refreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
-        guard let self else {
-          timer.invalidate()
-          return
-        }
-        MainActor.assumeIsolated {
-          self.requestPreviews()
-        }
+  private func scheduleRefresh(at deadline: TimeInterval?) {
+    guard deadline != refreshDeadline else { return }
+    refreshTimer?.invalidate()
+    refreshTimer = nil
+    refreshDeadline = deadline
+    guard let deadline else { return }
+    let delay = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+    refreshTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.refreshDeadline = nil
+        self?.refreshTimer = nil
+        self?.requestPreviews()
       }
     }
   }
 
   func requestPreviews() {
     pending.removeAll()
-    guard let overlay, overlay.visible, !overlay.cards.isEmpty else { return }
-    let viewport = overlay.scroll.documentVisibleRect
-    let allowed = capture.allowed
+    guard let overlay, overlay.visible else { return }
+    let cards = overlay.visibleCards.filter { $0.entry.windowID != nil }
+    let current = Set(cards)
+    for card in visibleCards.subtracting(current) { card.retireOffscreenPreview() }
+    visibleCards = current
+    guard !cards.isEmpty else {
+      scheduleRefresh(at: nil)
+      return
+    }
     let now = ProcessInfo.processInfo.systemUptime
-    var eligible: [WindowCard] = []
-    for card in overlay.cards {
-      guard viewport.intersects(card.frame) else {
-        card.retireOffscreenPreview()
-        continue
-      }
-      guard card.entry.windowID != nil else { continue }
-      guard allowed else {
-        card.denyPreview()
-        continue
-      }
-      if card === inFlight && card.previewRevision == inFlightRevision { continue }
-      if card.lastAttempt == nil || now - (card.lastAttempt ?? now) >= 3 {
-        eligible.append(card)
-      }
+    guard capture.allowed else {
+      for card in cards { card.denyPreview() }
+      scheduleRefresh(at: min(refreshDeadline ?? .infinity, now + refreshInterval))
+      return
     }
     let selected = overlay.cards[overlay.selectedIndex]
-    pending = eligible.sorted {
-      if ($0.lastAttempt == nil) != ($1.lastAttempt == nil) { return $0.lastAttempt == nil }
+    var fresh: [WindowCard] = []
+    var refresh: [WindowCard] = []
+    var next = TimeInterval.infinity
+    for card in cards {
+      if card === inFlight && card.previewRevision == inFlightRevision {
+        let deadline = (card.lastAttempt ?? now) + refreshInterval
+        if deadline > now { next = min(next, deadline) }
+        continue
+      }
+      if let attempt = card.lastAttempt {
+        let deadline = attempt + refreshInterval
+        if deadline > now {
+          next = min(next, deadline)
+        } else {
+          refresh.append(card)
+        }
+      } else if card === selected {
+        fresh.insert(card, at: 0)
+      } else {
+        fresh.append(card)
+      }
+    }
+    scheduleRefresh(at: next.isFinite ? next : nil)
+    refresh.sort {
       if ($0 === selected) != ($1 === selected) { return $0 === selected }
       return ($0.lastAttempt ?? 0) < ($1.lastAttempt ?? 0)
     }
+    pending = (fresh + refresh)[...]
     guard !capturing, !pending.isEmpty else { return }
     capturing = true
     Task {
-      while !pending.isEmpty {
-        let card = pending.removeFirst()
+      while let card = pending.popFirst() {
         guard self.overlay?.isVisible(card) == true, let id = card.entry.windowID
         else { continue }
         let token = generation
         let revision = card.previewRevision
         inFlight = card
         inFlightRevision = revision
-        defer { inFlight = nil }
+        defer {
+          inFlight = nil
+          if generation == token, card.previewRevision == revision,
+            self.overlay?.isVisible(card) == true, let attempt = card.lastAttempt
+          {
+            scheduleRefresh(at: min(refreshDeadline ?? .infinity, attempt + refreshInterval))
+          }
+        }
         card.lastAttempt = ProcessInfo.processInfo.systemUptime
         if card.preview.image == nil && card.lastError == nil {
           card.status("Loading preview...")
@@ -105,6 +133,7 @@ final class PreviewScheduler {
           card.previewMessage.toolTip = message
         }
       }
+      pending = []
       capturing = false
     }
   }
@@ -112,7 +141,7 @@ final class PreviewScheduler {
   func resetPreviews() {
     generation &+= 1
     capture.clear()
-    for card in overlay?.cards ?? [] { card.lastAttempt = nil }
+    for card in visibleCards { card.lastAttempt = nil }
     requestPreviews()
   }
 }

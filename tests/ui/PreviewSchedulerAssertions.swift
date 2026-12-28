@@ -25,14 +25,14 @@ extension SwitcherUI {
     }
     fixture.paused = true
     ui.overlay.show(mode: .allWindows, entries: entries, selected: 0)
-    ui.overlay.previews.refreshTimer?.invalidate()
     try await waitUntil { fixture.requests == [1] }
     let first = ui.overlay.cards[0]
     let last = ui.overlay.cards[63]
     let revision = first.previewRevision
     ui.overlay.rows.scrollToVisible(last.frame)
     let viewport = ui.overlay.scroll.documentVisibleRect
-    guard first.previewRevision != revision, first.lastAttempt == nil,
+    guard ui.overlay.visibleCards == ui.overlay.cards.filter({ viewport.intersects($0.frame) }),
+      first.previewRevision != revision, first.lastAttempt == nil,
       ui.overlay.previews.pending.contains(where: { $0 === last }),
       ui.overlay.previews.pending.allSatisfy({ viewport.intersects($0.frame) })
     else { throw UiError("Scrolling did not immediately retire and reprioritize previews") }
@@ -74,6 +74,12 @@ extension SwitcherUI {
     guard ui.overlay.cards.allSatisfy({ $0.preview.image != nil }) else {
       throw UiError("Changing selection discarded other tiles' captures")
     }
+    let timer = ui.overlay.previews.refreshTimer
+    ui.overlay.previews.requestPreviews()
+    guard let firstAttempt = ui.overlay.cards.compactMap(\.lastAttempt).min(),
+      ui.overlay.previews.refreshDeadline == firstAttempt + 3,
+      timer?.isValid == true, timer?.timeInterval == 0, ui.overlay.previews.refreshTimer === timer
+    else { throw UiError("The next refresh did not keep the earliest one-shot deadline") }
     let previousImages = ui.overlay.cards.map(\.preview.image)
     fixture.paused = true
     fixture.failIDs = [2]
@@ -157,6 +163,9 @@ extension SwitcherUI {
         "Closed, unresolved and failed previews were not distinguished inside the preview")
     }
     ui.overlay.show(mode: .allWindows, entries: [closed, unresolved], selected: 0)
+    guard ui.overlay.previews.refreshTimer == nil else {
+      throw UiError("Windowless tiles kept a preview timer alive")
+    }
     fixture.failIDs = []
     ui.overlay.show(mode: .allWindows, entries: [entries[0], unresolved], selected: 0)
     try await waitUntil { !ui.overlay.previews.capturing }

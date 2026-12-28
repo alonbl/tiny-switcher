@@ -31,6 +31,8 @@ final class OverlayController: NSObject {
   private let faviconImages = FaviconImages()
   private var cardsByIdentity: [Entry.Identity: WindowCard] = [:]
   private var columns = 1
+  private let gap: CGFloat = 10
+  private let cardHeight: CGFloat = 180
   private var gridSize: NSSize = .zero
   private var requestedFrame: NSRect = .zero
   private var reportedLayout: LayoutResponse?
@@ -81,6 +83,16 @@ final class OverlayController: NSObject {
   func isVisible(_ card: WindowCard) -> Bool {
     visible && cardsByIdentity[card.entry.identity] === card
       && scroll.documentVisibleRect.intersects(card.frame)
+  }
+
+  var visibleCards: [WindowCard] {
+    let viewport = scroll.documentVisibleRect
+    guard visible, !viewport.isEmpty else { return [] }
+    let stride = cardHeight + gap
+    let first = max(0, Int(floor(viewport.minY / stride))) * columns
+    let end = min(cards.count, Int(ceil(viewport.maxY / stride)) * columns)
+    guard first < end else { return [] }
+    return cards[first..<end].filter { viewport.intersects($0.frame) }
   }
 
   func setNotice(_ message: String?) {
@@ -210,8 +222,6 @@ final class OverlayController: NSObject {
     renderedSessionGeneration = sessionGeneration
     self.mode = mode
     selectedIndex = selected
-    let gap: CGFloat = 10
-    let cardHeight: CGFloat = 180
     gridSize = scroll.contentSize
     let width = gridSize.width
     let columns = max(1, Int((width + gap) / 200))
@@ -249,7 +259,7 @@ final class OverlayController: NSObject {
     prepare(mode: mode, entries: entries, selected: selected)
     presentation = .visible
     panel.orderFrontRegardless()
-    previews.startPreviews()
+    previews.requestPreviews()
   }
 
   func hide() {

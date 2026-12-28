@@ -14,7 +14,7 @@ protocol WindowCapturing: AnyObject {
 
 @MainActor
 final class Capture: WindowCapturing {
-  private var windows: [SCWindow]?
+  private var windows: [Entry.Identity: SCWindow]?
   var generation: UInt64 = 0
 
   var allowed: Bool { CGPreflightScreenCaptureAccess() }
@@ -39,13 +39,14 @@ final class Capture: WindowCapturing {
       let content = try await SCShareableContent.excludingDesktopWindows(
         true, onScreenWindowsOnly: false)
       guard generation == token else { throw CancellationError() }
-      windows = content.windows
+      var inventory: [Entry.Identity: SCWindow] = [:]
+      for window in content.windows {
+        guard let owner = window.owningApplication else { continue }
+        inventory[Entry.Identity(pid: owner.processID, windowID: window.windowID)] = window
+      }
+      windows = inventory
     }
-    guard
-      let window = windows?.first(where: {
-        $0.windowID == id && $0.owningApplication?.processID == pid
-      })
-    else {
+    guard let window = windows?[Entry.Identity(pid: pid, windowID: id)] else {
       windows = nil
       throw UiError("This window is not currently available to ScreenCaptureKit.")
     }
