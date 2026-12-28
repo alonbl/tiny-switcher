@@ -95,24 +95,27 @@ pub fn frontmost() -> Result<Option<i32>> {
     }
 }
 
-pub(super) fn is_finder(pid: i32) -> Result<bool> {
+fn running_application(pid: i32) -> Result<Option<Id>> {
     let application_class = class("NSRunningApplication")?;
+    let app: Id =
+        unsafe { msg_send![application_class, runningApplicationWithProcessIdentifier: pid] };
+    Ok((!app.is_null()).then_some(app))
+}
+
+pub(super) fn is_finder(pid: i32) -> Result<bool> {
+    let Some(app) = running_application(pid)? else {
+        return Ok(false);
+    };
     unsafe {
-        let app: Id = msg_send![application_class, runningApplicationWithProcessIdentifier: pid];
-        if app.is_null() {
-            return Ok(false);
-        }
         let bundle: Id = msg_send![app, bundleIdentifier];
         Ok(string(bundle) == "com.apple.finder")
     }
 }
 
 pub fn reopen(pid: i32, generation: SessionGeneration) -> Result<()> {
-    let application_class = class("NSRunningApplication")?;
+    let app = running_application(pid)?.with_context(|| format!("Application {pid} has exited"))?;
     let workspace = workspace()?;
     unsafe {
-        let app: Id = msg_send![application_class, runningApplicationWithProcessIdentifier: pid];
-        ensure!(!app.is_null(), "Application {pid} has exited");
         let url: Id = msg_send![app, bundleURL];
         ensure!(
             !url.is_null(),
@@ -151,10 +154,8 @@ pub fn reopen(pid: i32, generation: SessionGeneration) -> Result<()> {
 }
 
 pub fn quit(pid: i32) -> Result<()> {
-    let application_class = class("NSRunningApplication")?;
+    let app = running_application(pid)?.with_context(|| format!("Application {pid} has exited"))?;
     unsafe {
-        let app: Id = msg_send![application_class, runningApplicationWithProcessIdentifier: pid];
-        ensure!(!app.is_null(), "Application {pid} has exited");
         let accepted: BOOL = msg_send![app, terminate];
         ensure!(
             accepted == YES,
