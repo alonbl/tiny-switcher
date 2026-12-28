@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn mouse_downs_signal_user_interaction_without_consuming_the_click() {
+    use core_graphics::event::CGEventType;
+
+    let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+    let mut state = TapState {
+        keys: Keys::default(),
+        sender,
+        tap: ptr::null_mut(),
+    };
+    for kind in [
+        CGEventType::LeftMouseDown,
+        CGEventType::RightMouseDown,
+        CGEventType::OtherMouseDown,
+    ] {
+        let event = core_graphics::event::CGEvent::new(
+            core_graphics::event_source::CGEventSource::new(
+                core_graphics::event_source::CGEventSourceStateID::Private,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let raw = ptr::from_ref(&*event).cast_mut().cast();
+        let result = callback(
+            ptr::null_mut(),
+            kind as u32,
+            raw,
+            ptr::from_mut(&mut state).cast(),
+        );
+        assert_eq!(result, raw);
+        assert!(matches!(receiver.try_recv(), Ok(Event::UserInteraction)));
+    }
+}
+
+#[test]
 fn tap_recovery_preserves_held_keyups_but_retires_missed_releases() {
     let mut keys = Keys::default();
     keys.handle(10, 1, 0);

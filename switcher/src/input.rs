@@ -58,6 +58,8 @@ const SHIFT: u64 = 1 << 17;
 const OTHER_MODIFIERS: u64 = (1 << 18) | (1 << 19);
 const LEFT_DOWN: u32 = 1;
 const RIGHT_DOWN: u32 = 3;
+const OTHER_DOWN: u32 = 25;
+const MOUSE_DOWN_MASK: u64 = (1 << LEFT_DOWN) | (1 << RIGHT_DOWN) | (1 << OTHER_DOWN);
 const KEY_DOWN: u32 = 10;
 const KEY_UP: u32 = 11;
 const FLAGS_CHANGED: u32 = 12;
@@ -319,7 +321,7 @@ extern "C" fn callback(
     if event.is_null() {
         return event;
     }
-    if matches!(kind, LEFT_DOWN | RIGHT_DOWN) {
+    if (1_u64.checked_shl(kind).unwrap_or(0) & MOUSE_DOWN_MASK) != 0 {
         if state.sender.try_send(Event::UserInteraction).is_err() {
             eprintln!("tiny-switcher: cannot queue user interaction; stopping");
             STOP.store(true, Ordering::Relaxed);
@@ -370,11 +372,7 @@ pub fn start(sender: SyncSender<Event>) -> Result<Option<JoinHandle<()>>> {
             0,
             0,
             0,
-            (1 << LEFT_DOWN)
-                | (1 << RIGHT_DOWN)
-                | (1 << KEY_DOWN)
-                | (1 << KEY_UP)
-                | (1 << FLAGS_CHANGED),
+            MOUSE_DOWN_MASK | (1 << KEY_DOWN) | (1 << KEY_UP) | (1 << FLAGS_CHANGED),
             callback,
             (&mut *state as *mut TapState).cast(),
         );
