@@ -334,6 +334,25 @@ fn refreshed_or_reused_browser_windows_reject_stale_url_results() {
 }
 
 #[test]
+fn close_confirmation_does_not_wait_for_an_unrelated_application() {
+    let mut tracker = Tracker::default();
+    let mut app = tracked_app();
+    let window = cached_window(10, "Closing");
+    let key = window.key;
+    app.adopt(vec![window]);
+    tracker.apps.insert(key.pid, app);
+    tracker.reconciliation.push_back(WindowKey {
+        pid: key.pid + 1,
+        id: 2,
+    });
+    tracker.prioritize_close(key.pid);
+    assert!(tracker.reconciling_pid(key.pid));
+    assert_eq!(tracker.reconciliation.pop_front(), Some(key));
+    assert!(!tracker.reconciling_pid(key.pid));
+    assert!(tracker.is_reconciling());
+}
+
+#[test]
 fn failed_title_update_retries_without_another_notification() {
     let now = Instant::now();
     let mut tracker = Tracker::default();

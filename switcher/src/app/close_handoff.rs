@@ -66,18 +66,16 @@ impl App {
                 return Ok(());
             }
             pending.awaiting_inventory = true;
-            self.tracker.refresh(pid)?;
-            self.synchronize()?;
+            self.tracker.prioritize_close(pid);
             // Let bounded reconciliation retire stale handles before deciding.
             return Ok(());
         }
-        if self.tracker.is_reconciling() {
+        if self.tracker.reconciling_pid(pid) {
             return Ok(());
         }
         let deadline = pending.deadline;
         self.pending_close = None;
-        self.tracker.refresh(pid)?;
-        self.synchronize()?;
+        self.tracker.refresh_after_close(pid)?;
         if Instant::now() >= deadline || native::frontmost()? != Some(pid) {
             return Ok(());
         }

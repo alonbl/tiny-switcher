@@ -329,6 +329,25 @@ impl Tracker {
         !self.reconciliation.is_empty()
     }
 
+    pub fn reconciling_pid(&self, pid: i32) -> bool {
+        self.reconciliation.iter().any(|key| key.pid == pid)
+    }
+
+    pub fn prioritize_close(&mut self, pid: i32) {
+        self.reconciliation.retain(|key| key.pid != pid);
+        if let Some(app) = self.apps.get(&pid) {
+            for window in &app.windows {
+                self.reconciliation.push_front(window.key);
+            }
+        }
+    }
+
+    pub fn refresh_after_close(&mut self, pid: i32) -> Result<()> {
+        self.refresh(pid)?;
+        self.inventory = inventory()?;
+        Ok(())
+    }
+
     pub fn resume(&mut self) {
         observers::reset_changes();
         self.metadata_retries.clear();
