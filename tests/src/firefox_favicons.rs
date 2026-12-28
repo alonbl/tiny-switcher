@@ -59,6 +59,10 @@ fn locked_wal_snapshot_reads_committed_icons_and_refreshes_without_touching_fire
         ._directory
         .path()
         .to_owned();
+    assert_eq!(
+        fs::metadata(&snapshot_path).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
     cache.refresh(&stop).unwrap();
     assert_eq!(
         snapshot_path,

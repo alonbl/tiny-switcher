@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -198,6 +198,8 @@ impl Snapshot {
         );
         let directory = tempfile::Builder::new()
             .prefix("tiny-switcher-firefox-")
+            // The copied cache lists visited pages.
+            .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
         let deadline = Instant::now() + QUERY_TIMEOUT;
         for (index, source) in sources.iter().enumerate() {
