@@ -1173,6 +1173,29 @@ fn changed_safari_page_precedes_revalidation_of_other_cached_pages() {
 }
 
 #[test]
+fn missing_url_retries_cannot_starve_an_overdue_cached_page() {
+    let now = Instant::now();
+    let mut windows = [cached_window(10, "Loading"), cached_window(11, "Cached")];
+    windows[1].document_url = Some("https://example.test/cached".into());
+    for window in &mut windows {
+        window.document_retry_at = Some(now);
+    }
+    retry_document(windows.iter_mut(), now, |window| {
+        assert_eq!(window.key.id, 10);
+        Ok(None)
+    });
+    let retry = windows[0].document_retry_at.unwrap();
+    retry_document(windows.iter_mut(), retry, |window| {
+        assert_eq!(window.key.id, 11);
+        Ok(Some("https://example.test/updated".into()))
+    });
+    retry_document(windows.iter_mut(), retry, |window| {
+        assert_eq!(window.key.id, 10);
+        Ok(None)
+    });
+}
+
+#[test]
 fn missing_safari_urls_retry_one_at_a_time_and_stop_after_recovery() {
     let now = Instant::now();
     let mut windows = [cached_window(10, "Loading"), cached_window(11, "Timed out")];

@@ -1,7 +1,9 @@
 use super::{Tracker, Window};
 use crate::native::DocumentTarget;
 use anyhow::Result;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const NEW_PAGE_PRIORITY: Duration = Duration::from_millis(250);
 
 impl Tracker {
     pub fn queue_browser_documents(&mut self, scope: Option<i32>) {
@@ -67,13 +69,19 @@ pub(super) fn next_document<'a>(
 ) -> (Option<&'a mut Window>, Option<Instant>) {
     let mut earliest = None;
     let window = windows
-        .filter(|window| {
-            let Some(due) = window.document_retry_at else {
-                return false;
-            };
+        .filter_map(|window| {
+            let due = window.document_retry_at?;
             earliest = Some(earliest.map_or(due, |at: Instant| at.min(due)));
-            due <= now
+            (due <= now).then_some((due, window))
         })
-        .min_by_key(|window| (window.document_url.is_some(), window.document_retry_at));
+        // Bias ordering only: a lone cached page is still eligible immediately.
+        .min_by_key(|(due, window)| {
+            if window.document_url.is_some() {
+                *due + NEW_PAGE_PRIORITY
+            } else {
+                *due
+            }
+        })
+        .map(|(_, window)| window);
     (window, earliest)
 }

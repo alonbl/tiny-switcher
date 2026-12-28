@@ -366,8 +366,9 @@ Shutdown cancels and joins the worker. A separate Rust worker queries
 `~/Library/Safari/Favicon Cache/favicons.db` read-only. Missing URLs retry while
 the switcher is open; discovery never waits for icons. URL reads start as soon
 as the overlay opens, with one window read per pass and a 50 ms pause between
-reads. Missing or changed page URLs take priority over revalidating known URLs,
-so a tab change does not wait behind every other Safari window.
+reads. Missing or changed page URLs get a 250 ms advantage when ordering due
+reads. Older revalidations therefore outrank repeated failures without delaying
+a cached page when no other read is due.
 Discovered window URLs stay in memory and are not logged or sent to the UI. Swift decodes images
 off-main with size/cache limits and preserves their aspect ratio.
 The tracker keeps opaque page IDs with live windows, independent of overlay
