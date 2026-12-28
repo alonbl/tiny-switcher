@@ -127,9 +127,15 @@ jobs:
           previous_sha="$(gh api "repos/${GH_REPO}/contents/Casks?ref=${DEFAULT_BRANCH}" \
             --jq '.[] | select(.name == "tiny-switcher.rb") | .sha')"
           previous=()
+          comparison=(release/published.json)
+          gh api --paginate --slurp "repos/${GH_REPO}/releases?per_page=100" > release/published.json
           if [[ -n "${previous_sha}" ]]; then
             previous=(-f "sha=${previous_sha}")
+            gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/${GH_REPO}/git/blobs/${previous_sha}" > release/previous.rb
+            comparison+=(release/previous.rb)
           fi
+          ruby .github/scripts/check-release.rb "${comparison[@]}"
           gh release create "${RELEASE_TAG}" "release/${ARCHIVE}" \
             --draft --verify-tag --title "tiny-switcher ${RELEASE_TAG}" \
             --notes "Signed Apple Silicon build. Install with Homebrew using the instructions in README.md. macOS permission approval is manual; this build is not Apple-notarized."

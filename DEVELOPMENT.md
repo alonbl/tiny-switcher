@@ -625,11 +625,16 @@ approved update instead.
 Use a new version/build and tag for each release. The job verifies that the tag
 still identifies the built commit, and refuses to replace an existing release.
 Publishing jobs are serialized, and cask updates target the default branch,
-not the release tag. The workflow publishes the ZIP before updating the cask
+not the release tag. Before creating a release, the job requires a strictly
+newer numeric `(major, minor, patch, build)` than every published stable release
+(including Latest) and the current cask. It reads the cask at the same blob SHA
+used for the conditional update, so a concurrent edit cannot be overwritten.
+The workflow publishes the ZIP before updating the cask
 so the tap never intentionally references an unpublished asset. Publishing saves
 the generated cask in a separate `homebrew-cask-...` artifact before creating the
 release. If the cask update fails after publication, download `tiny-switcher.rb`
-from that artifact and commit it to `Casks/` after reviewing it; do not rebuild
+from that artifact and commit it to `Casks/` only after reviewing it and
+confirming no newer version has been published or tapped; do not rebuild
 or replace the published ZIP. If publication fails with a draft release
 remaining, inspect and remove that draft before rerunning the workflow.
 Preserve the release tag and its original commit.
