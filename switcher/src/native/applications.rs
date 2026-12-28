@@ -38,6 +38,10 @@ pub struct AppInfo {
     pub browser: Option<Browser>,
 }
 
+pub(super) fn regular_pid(policy: isize, pid: i32) -> Option<i32> {
+    (policy == 0 && pid > 0).then_some(pid)
+}
+
 pub fn apps() -> Result<Vec<AppInfo>> {
     let workspace = workspace()?;
     unsafe {
@@ -51,10 +55,9 @@ pub fn apps() -> Result<Vec<AppInfo>> {
         for i in 0..count {
             let app: Id = msg_send![apps, objectAtIndex: i];
             let policy: isize = msg_send![app, activationPolicy];
-            if policy != 0 {
+            let Some(pid) = regular_pid(policy, msg_send![app, processIdentifier]) else {
                 continue;
-            }
-            let pid: i32 = msg_send![app, processIdentifier];
+            };
             let name: Id = msg_send![app, localizedName];
             let hidden: BOOL = msg_send![app, isHidden];
             let bundle_id: Id = msg_send![app, bundleIdentifier];

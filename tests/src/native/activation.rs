@@ -103,6 +103,15 @@ fn accessibility_setup_precedes_optional_input_monitoring() {
 }
 
 #[test]
+fn only_addressable_regular_apps_enter_the_switcher() {
+    let pids: Vec<_> = [(0, -1), (0, 42), (1, 43), (0, 0), (0, 44)]
+        .into_iter()
+        .filter_map(|(policy, pid)| crate::native::applications::regular_pid(policy, pid))
+        .collect();
+    assert_eq!(pids, [42, 44]);
+}
+
+#[test]
 fn finder_desktop_without_a_window_id_still_switches_to_the_previous_app() {
     let mut history = History::default();
     history.observe(2, Some(20));
