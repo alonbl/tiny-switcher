@@ -449,7 +449,8 @@ and the selection, at up to 512 by 320 pixels. Images are released when tiles
 scroll out of view or the overlay closes; retired results are rejected.
 The shareable-content inventory is indexed by PID and window ID. Each cached
 window is consumed once so the next capture can pick up resized frames. Unused
-entries expire after three seconds; a miss reloads the inventory immediately.
+entries expire after three seconds. Missing windows share a 250 ms negative
+cache without evicting other entries. Consumed windows bypass that delay.
 Within an overlay session, cards are reconciled by PID/window ID. Metadata
 updates and additions retain other cards' previews and favicons; removed cards
 release their images. Per-card revisions reject captures started before a

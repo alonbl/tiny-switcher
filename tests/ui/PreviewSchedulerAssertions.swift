@@ -87,6 +87,11 @@ extension SwitcherUI {
     let initial = CGSize(width: 120, height: 80)
     let resized = CGSize(width: 400, height: 800)
     let fullscreen = CGSize(width: 1920, height: 1080)
+    inventory.replace([other: resized], now: 0)
+    guard inventory.take(key, now: 0) == nil, inventory.recentlyMissing(key, now: 0.1),
+      inventory.take(other, now: 0.1) == resized, !inventory.recentlyMissing(other, now: 0.1),
+      !inventory.recentlyMissing(key, now: 0.3)
+    else { throw UiError("A missing window discarded other frames or blocked a fresh lookup") }
     inventory.replace([key: initial, other: resized], now: 0)
     guard inventory.take(key, now: 0) == initial,
       inventory.take(key, now: 0.1) == nil, inventory.take(other, now: 0.1) == resized

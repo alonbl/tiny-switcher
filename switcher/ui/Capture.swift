@@ -17,16 +17,25 @@ protocol WindowCapturing: AnyObject {
 // must not supply the same cached frame for that window's next refresh.
 struct CaptureInventory<Window> {
   private var windows: [Entry.Identity: Window] = [:]
+  private var consumed: Set<Entry.Identity> = []
+  private var retryMissingAt: TimeInterval = 0
   private var expiresAt: TimeInterval = 0
 
   mutating func replace(_ windows: [Entry.Identity: Window], now: TimeInterval) {
     self.windows = windows
+    consumed.removeAll(keepingCapacity: true)
+    retryMissingAt = now + 0.25
     expiresAt = now + 3
   }
 
+  func recentlyMissing(_ identity: Entry.Identity, now: TimeInterval) -> Bool {
+    now < retryMissingAt && windows[identity] == nil && !consumed.contains(identity)
+  }
+
   mutating func take(_ identity: Entry.Identity, now: TimeInterval) -> Window? {
-    guard now < expiresAt else { return nil }
-    return windows.removeValue(forKey: identity)
+    guard now < expiresAt, let window = windows.removeValue(forKey: identity) else { return nil }
+    consumed.insert(identity)
+    return window
   }
 }
 
@@ -65,9 +74,12 @@ final class Capture: WindowCapturing {
   private func window(for identity: Entry.Identity, metrics: OverlayMetrics?) async throws
     -> SCWindow
   {
-    if let window = inventory.take(identity, now: ProcessInfo.processInfo.systemUptime) {
+    let start = ProcessInfo.processInfo.systemUptime
+    if let window = inventory.take(identity, now: start) {
       return window
     }
+    let unavailable = UiError("This window is not currently available to ScreenCaptureKit.")
+    guard !inventory.recentlyMissing(identity, now: start) else { throw unavailable }
     let token = generation
     metrics?.inventoryReloads += 1
     let content = try await SCShareableContent.excludingDesktopWindows(
@@ -80,10 +92,7 @@ final class Capture: WindowCapturing {
     }
     let now = ProcessInfo.processInfo.systemUptime
     inventory.replace(windows, now: now)
-    guard let window = inventory.take(identity, now: now) else {
-      inventory = CaptureInventory()
-      throw UiError("This window is not currently available to ScreenCaptureKit.")
-    }
+    guard let window = inventory.take(identity, now: now) else { throw unavailable }
     return window
   }
 
