@@ -73,84 +73,106 @@ fn queued_activation_round_trip_cancels_handoff_without_recording_stale_focus() 
     assert!(app.pending_close.is_none());
 }
 
-#[test]
-fn ready_handoff_waits_for_queued_interaction_without_extending_its_deadline() {
-    let (_directory, _events, mut app) = super::super::tests::fixture();
+fn start_close(app: &mut App, pressed: Instant) -> WindowKey {
     app.action(Action::Cancel).unwrap();
     app.tracker.fixture_windows();
     let pid = std::process::id() as i32;
+    let source = WindowKey {
+        pid: pid + 1,
+        id: 30,
+    };
+    app.tracker.fixture_close_source(source);
     app.history.observe(pid, Some(10));
-    let now = Instant::now();
-    for expire in [false, true] {
-        app.watch_close(Some(pid), now, now, || Ok(Some(pid)))
-            .unwrap();
-        let pending = app.pending_close.as_mut().unwrap();
-        pending.stage = CloseStage::Ready;
-        let deadline = pending.deadline;
-        app.check_closed_window(now, || true).unwrap();
-        assert_eq!(app.pending_close.as_ref().unwrap().deadline, deadline);
-        if expire {
-            app.check_closed_window(deadline, || true).unwrap();
-        } else {
-            app.user_interaction(|| panic!("no pending focus")).unwrap();
-        }
-        assert!(app.pending_close.is_none());
-        assert!(app.history.pending_focus().is_none());
-    }
+    app.history.observe(pid, Some(20));
+    app.history.observe(source.pid, Some(source.id));
+    app.watch_close(Some(source.pid), pressed, pressed, || Ok(Some(source.pid)))
+        .unwrap();
+    let poll = |app: &mut App, now, live| {
+        app.poll_close(
+            now,
+            || false,
+            || Ok(Some(source.pid)),
+            |window| {
+                assert_eq!(window.key, source);
+                Ok(live)
+            },
+            |_| panic!("inventory before confirmation"),
+        )
+        .unwrap()
+    };
+    assert!(poll(app, pressed + CLOSE_POLL, true).is_none());
+    assert!(!app.tracker.enumerating(source.pid));
+    app.tracker.fixture_close_window(source);
+    let closed = pressed + 2 * CLOSE_POLL;
+    assert!(poll(app, closed, false).is_none());
+    assert!(poll(app, closed, false).is_none());
+    assert!(app.tracker.enumerating(source.pid));
+    source
 }
 
 #[test]
-fn ready_handoff_waits_for_a_new_periodic_pass_under_the_original_deadline() {
-    let (_directory, _events, mut app) = super::super::tests::fixture();
-    app.action(Action::Cancel).unwrap();
-    app.tracker.fixture_windows();
-    let pid = std::process::id() as i32;
-    app.history.observe(pid, Some(10));
-    let now = Instant::now();
-    app.watch_close(Some(pid), now, now, || Ok(Some(pid)))
-        .unwrap();
-    let pending = app.pending_close.as_mut().unwrap();
-    pending.stage = CloseStage::Ready;
-    let deadline = pending.deadline;
-
-    app.tracker.fixture_initializing();
-    app.check_closed_window(now + CLOSE_POLL, || false).unwrap();
-    let pending = app.pending_close.as_ref().unwrap();
-    assert!(matches!(pending.stage, CloseStage::Enumerating));
-    assert_eq!(pending.deadline, deadline);
-    app.check_closed_window(deadline, || false).unwrap();
-    assert!(app.pending_close.is_none());
-    assert!(app.tracker.enumerating(pid));
+fn handoff_requests_the_previous_window_once_only_after_fresh_closure_evidence() {
+    for (complete, unresolved, fast) in [
+        (true, None, false),
+        (false, None, false),
+        (true, None, true),
+        (true, Some(31), true),
+    ] {
+        let (_directory, _events, mut app) = super::super::tests::fixture();
+        let pressed = Instant::now();
+        let pid = start_close(&mut app, pressed).pid;
+        let now = pressed + 3 * CLOSE_POLL;
+        let poll = |app: &mut App, queued| {
+            app.poll_close(
+                now,
+                || queued,
+                || Ok(Some(pid)),
+                |_| panic!("polled a closed window"),
+                |tracker| {
+                    assert!(!queued && !tracker.enumerating(pid));
+                    tracker.fixture_inventory(pid, unresolved);
+                    Ok(())
+                },
+            )
+            .unwrap()
+            .map(|(_, target)| target)
+        };
+        assert_eq!(poll(&mut app, false), None);
+        app.tracker.fixture_finish_enumeration(pid, true);
+        assert_eq!(poll(&mut app, true), None);
+        app.tracker.queue_refresh(pid);
+        if !fast {
+            assert_eq!(poll(&mut app, false), None);
+        }
+        app.tracker.fixture_finish_enumeration(pid, complete);
+        let previous = WindowKey {
+            pid: std::process::id() as i32,
+            id: 20,
+        };
+        assert_eq!(
+            poll(&mut app, false),
+            (complete && unresolved.is_none()).then_some(previous)
+        );
+        assert!(app.pending_close.is_none());
+        assert_eq!(poll(&mut app, false), None);
+    }
 }
 
 #[test]
 fn late_enumeration_cannot_resume_an_expired_or_cancelled_handoff() {
     for cancel in [false, true] {
         let (_directory, _events, mut app) = super::super::tests::fixture();
-        app.action(Action::Cancel).unwrap();
-        app.tracker.fixture_windows();
-        let pid = std::process::id() as i32;
-        let window = app.tracker.apps[&pid]
-            .windows
-            .iter()
-            .next()
-            .unwrap()
-            .clone();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        app.tracker.queue_close_confirmation(pid);
-        app.pending_close = Some(PendingClose {
-            window,
-            stage: CloseStage::Enumerating,
-            deadline,
-        });
+        let pressed = Instant::now();
+        let pid = start_close(&mut app, pressed).pid;
+        let deadline = pressed + CLOSE_CONFIRMATION_TIMEOUT;
         if cancel {
-            app.action(Action::Cancel).unwrap();
+            app.user_interaction(|| panic!("no pending focus")).unwrap();
         } else {
             app.check_closed_window(deadline, || false).unwrap();
         }
         assert!(app.pending_close.is_none());
         assert!(app.tracker.enumerating(pid));
-        app.tracker.fixture_windows();
+        app.tracker.fixture_finish_enumeration(pid, true);
         app.check_closed_window(deadline, || false).unwrap();
         assert!(app.history.pending_focus().is_none());
     }

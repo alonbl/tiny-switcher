@@ -1,5 +1,6 @@
 use super::App;
-use crate::{model::Mode, native};
+use crate::model::{Mode, WindowKey};
+use crate::native;
 use anyhow::Result;
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,6 @@ enum CloseStage {
     WaitingForClose { next_check: Instant },
     Reconciling,
     Enumerating,
-    Ready,
 }
 
 impl PendingClose {
@@ -68,84 +68,82 @@ impl App {
         now: Instant,
         mut events_waiting: impl FnMut() -> bool,
     ) -> Result<()> {
-        let Some(pending) = self.pending_close.as_mut() else {
+        let Some((pending, target)) = self.poll_close(
+            now,
+            &mut events_waiting,
+            native::frontmost,
+            native::Window::is_live,
+            native::Tracker::refresh_inventory,
+        )?
+        else {
             return Ok(());
         };
+        let mut deferred = false;
+        self.focus_window(target, |app| {
+            if native::frontmost()? != Some(pending.pid())
+                || app.stopping()
+                || Instant::now() >= pending.deadline
+            {
+                return Ok(false);
+            }
+            deferred = events_waiting();
+            Ok(!deferred)
+        })?;
+        if deferred {
+            self.pending_close = Some(pending);
+        }
+        Ok(())
+    }
+
+    fn poll_close(
+        &mut self,
+        now: Instant,
+        events_waiting: impl FnOnce() -> bool,
+        frontmost: impl FnOnce() -> Result<Option<i32>>,
+        is_live: impl FnOnce(&native::Window) -> Result<bool>,
+        refresh_inventory: impl FnOnce(&mut native::Tracker) -> Result<()>,
+    ) -> Result<Option<(PendingClose, WindowKey)>> {
+        let Some(mut pending) = self.pending_close.take() else {
+            return Ok(None);
+        };
+        let pid = pending.pid();
         if now >= pending.deadline {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "tiny-switcher: Cmd-W closure was not confirmed for {:?}",
-                pending.window.key
-            );
-            self.pending_close = None;
-            return Ok(());
+            return Ok(None);
         }
         if matches!(pending.stage, CloseStage::WaitingForClose { next_check } if now < next_check) {
-            return Ok(());
+            self.pending_close = Some(pending);
+            return Ok(None);
         }
-        let pid = pending.window.key.pid;
-        if matches!(pending.stage, CloseStage::Ready) && self.tracker.enumerating(pid) {
-            // Recheck WindowServer inventory after the newer source pass finishes.
-            pending.stage = CloseStage::Enumerating;
-            return Ok(());
-        }
-        // A click or key press beyond the batch boundary can still cancel this handoff.
-        if matches!(pending.stage, CloseStage::Ready) && events_waiting() {
-            return Ok(());
-        }
-        if native::frontmost()? != Some(pid) {
-            self.pending_close = None;
-            return Ok(());
+        if frontmost()? != Some(pid) {
+            return Ok(None);
         }
         match pending.stage {
             CloseStage::WaitingForClose { ref mut next_check } => {
-                if pending.window.is_live()? {
+                if is_live(&pending.window)? {
                     *next_check = now + CLOSE_POLL;
                 } else {
                     self.tracker.prioritize_close(pid);
                     pending.stage = CloseStage::Reconciling;
                 }
-                return Ok(());
             }
-            CloseStage::Reconciling => {
-                if !self.tracker.reconciling_pid(pid) {
-                    self.tracker.queue_close_confirmation(pid);
-                    pending.stage = CloseStage::Enumerating;
+            CloseStage::Reconciling if !self.tracker.reconciling_pid(pid) => {
+                self.tracker.queue_close_confirmation(pid);
+                pending.stage = CloseStage::Enumerating;
+            }
+            CloseStage::Enumerating if !self.tracker.enumerating(pid) && !events_waiting() => {
+                refresh_inventory(&mut self.tracker)?;
+                if self.stopping() || Instant::now() >= pending.deadline {
+                    return Ok(None);
                 }
-                return Ok(());
+                let entries = self.entries(Mode::AllWindows, None);
+                return Ok(self
+                    .history
+                    .next_window_after_close(pid, entries)
+                    .map(|key| (pending, key)));
             }
-            CloseStage::Enumerating => {
-                if !self.tracker.enumerating(pid) {
-                    self.tracker.refresh_inventory()?;
-                    pending.stage = CloseStage::Ready;
-                }
-                return Ok(());
-            }
-            CloseStage::Ready => {}
+            _ => {}
         }
-        let deadline = pending.deadline;
-        if self.stopping() || Instant::now() >= deadline || !self.tracker.app_windows_closed(pid) {
-            self.pending_close = None;
-            return Ok(());
-        }
-        if let Some(target) = self
-            .history
-            .next_window_after_close(pid, self.entries(Mode::AllWindows, None))
-        {
-            let mut deferred = false;
-            self.focus_window(target, |app| {
-                if native::frontmost()? != Some(pid) || app.stopping() || Instant::now() >= deadline
-                {
-                    return Ok(false);
-                }
-                deferred = events_waiting();
-                Ok(!deferred)
-            })?;
-            if deferred {
-                return Ok(());
-            }
-        }
-        self.pending_close = None;
-        Ok(())
+        self.pending_close = Some(pending);
+        Ok(None)
     }
 }

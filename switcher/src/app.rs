@@ -420,7 +420,6 @@ impl App {
             return Ok(());
         }
         if let Err(error) = self.check_closed_window(now, events_waiting) {
-            self.pending_close = None;
             eprintln!("tiny-switcher: close handoff: {error:#}");
             self.ui.error(&format!(
                 "Cannot switch after closing the last window: {error:#}"

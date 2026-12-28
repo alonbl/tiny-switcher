@@ -36,11 +36,32 @@ impl Tracker {
         app.info.pid = pid;
         app.windows_readable = true;
         self.apps.insert(pid, app);
+        self.fixture_inventory(pid, candidate);
+    }
+
+    pub(crate) fn fixture_inventory(&mut self, pid: i32, candidate: Option<u32>) {
         let mut inventory = Inventory::default();
         if let Some(id) = candidate {
             inventory.candidates.insert(pid, HashSet::from([id]));
         }
         self.replace_inventory(inventory);
+    }
+
+    pub(crate) fn fixture_close_source(&mut self, key: WindowKey) {
+        let mut app = tracked_app();
+        app.info.pid = key.pid;
+        let mut window = cached_window(key.id, "Closing");
+        window.key = key;
+        app.adopt(vec![window]);
+        self.apps.insert(key.pid, app);
+    }
+
+    pub(crate) fn fixture_finish_enumeration(&mut self, pid: i32, complete: bool) {
+        assert_eq!(self.applications.pop_front(), Some(pid));
+        let task = self.apps.get_mut(&pid).unwrap().task.as_mut().unwrap();
+        task.stage = AppStage::Enumerate;
+        task.cursor = WindowElements::Done(complete);
+        self.step_app(pid, Instant::now());
     }
 
     pub(crate) fn fixture_priority(&self) -> Option<i32> {
@@ -811,13 +832,10 @@ fn close_confirmation_waits_for_a_fresh_complete_list_not_an_older_pass() {
     assert_eq!(tracker.applications.pop_front(), Some(pid));
     tracker.step_app(pid, now);
     assert!(tracker.enumerating(pid));
-    let task = tracker.apps.get_mut(&pid).unwrap().task.as_mut().unwrap();
+    let task = tracker.apps[&pid].task.as_ref().unwrap();
     assert_eq!(task.reason, EnumerationReason::CloseConfirmation);
     assert!(matches!(task.cursor, WindowElements::List));
-    task.stage = AppStage::Enumerate;
-    task.cursor = WindowElements::Done(false);
-    assert_eq!(tracker.applications.pop_front(), Some(pid));
-    tracker.step_app(pid, now);
+    tracker.fixture_finish_enumeration(pid, false);
     assert!(!tracker.enumerating(pid));
     assert!(!tracker.app_windows_closed(pid));
 }

@@ -314,12 +314,12 @@ disappears, the session ends or two seconds elapse.
 Partial or unavailable `AXWindows` lists cannot establish closure. The HID tap
 samples the foreground PID on Cmd-W using the legacy Process Manager calls
 `GetFrontProcess` and `GetProcessPID` without accessing AppKit. An unknown PID
-or a mismatch with the foreground app at delivery skips the handoff. Cmd-W
-prioritizes the source PID and waits for a fresh queued enumeration before
-checking WindowServer inventory. Timeout or user interaction cancels the
-handoff without abandoning the tracker's work. A ready handoff waits for
-queued events to drain and rechecks WindowServer inventory after any new
-source enumeration, without extending the original two-second deadline.
+or a mismatch with the foreground app at delivery skips the handoff.
+Once the watched window closes, the tracker checks the source app's retained
+windows and enumerates its windows again. When enumeration and queued events
+have drained, the core refreshes WindowServer inventory and selects a target
+in the same pass. Cancellation or the original two-second deadline ends the
+handoff without abandoning the tracker's work.
 After blocking AX checks, the core rechecks the foreground PID, deadline,
 shutdown and queued events before restoring or activating the target.
 An intervening app activation cancels the handoff even if the source app
