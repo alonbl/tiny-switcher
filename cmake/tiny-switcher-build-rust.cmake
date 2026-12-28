@@ -29,7 +29,7 @@ function(tiny_switcher_build_rust)
 				--unset=MAKEFLAGS
 				--unset=MFLAGS
 				--unset=CARGO_MAKEFLAGS
-				"MACOSX_DEPLOYMENT_TARGET=14.0"
+				"MACOSX_DEPLOYMENT_TARGET=${TINY_SWITCHER_MACOS_MINIMUM}"
 				--
 			"${CARGO}"
 				build
@@ -72,7 +72,7 @@ function(tiny_switcher_check_rust)
 				--unset=MAKEFLAGS
 				--unset=MFLAGS
 				--unset=CARGO_MAKEFLAGS
-				"MACOSX_DEPLOYMENT_TARGET=14.0"
+				"MACOSX_DEPLOYMENT_TARGET=${TINY_SWITCHER_MACOS_MINIMUM}"
 				--
 			"${CARGO}"
 				check
@@ -85,7 +85,7 @@ function(tiny_switcher_check_rust)
 				--unset=MAKEFLAGS
 				--unset=MFLAGS
 				--unset=CARGO_MAKEFLAGS
-				"MACOSX_DEPLOYMENT_TARGET=14.0"
+				"MACOSX_DEPLOYMENT_TARGET=${TINY_SWITCHER_MACOS_MINIMUM}"
 				--
 			"${CARGO}"
 				clippy
@@ -100,7 +100,7 @@ function(tiny_switcher_check_rust)
 				--unset=MAKEFLAGS
 				--unset=MFLAGS
 				--unset=CARGO_MAKEFLAGS
-				"MACOSX_DEPLOYMENT_TARGET=14.0"
+				"MACOSX_DEPLOYMENT_TARGET=${TINY_SWITCHER_MACOS_MINIMUM}"
 				"TINY_SWITCHER_TEST_UI=$<TARGET_PROPERTY:app,TINY_SWITCHER_UI>"
 				"TINY_SWITCHER_TEST_GUARD=${CARGO_BINARY_DIRECTORY}/tiny-switcher-guard-fixture"
 				"TINY_SWITCHER_TEST_UI_FIXTURE=${CARGO_BINARY_DIRECTORY}/tiny-switcher-ui-fixture"

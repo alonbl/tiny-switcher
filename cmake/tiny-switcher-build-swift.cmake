@@ -38,10 +38,11 @@ function(tiny_switcher_build_swift)
 		message(FATAL_ERROR "tiny_switcher_build_swift requires TARGET, OUTPUT_BINARY and SOURCES")
 	endif()
 	get_filename_component(output_directory "${ARG_OUTPUT_BINARY}" DIRECTORY)
+	set(target_triple "${CMAKE_HOST_SYSTEM_PROCESSOR}-apple-macosx${TINY_SWITCHER_MACOS_MINIMUM}")
 	file(
 		GENERATE
 		OUTPUT "${ARG_OUTPUT_BINARY}.config"
-		CONTENT "${SWIFTC}\n${MACOS_SDK}\n${SWIFT_OPTIMIZATION}\n${CMAKE_HOST_SYSTEM_PROCESSOR}\n${ARG_SOURCES}\n"
+		CONTENT "${SWIFTC}\n${MACOS_SDK}\n${SWIFT_OPTIMIZATION}\n${target_triple}\n${ARG_SOURCES}\n"
 	)
 	add_custom_command(
 		OUTPUT
@@ -55,7 +56,7 @@ function(tiny_switcher_build_swift)
 				-swift-version 6
 				-warnings-as-errors
 				-sdk "${MACOS_SDK}"
-				-target "${CMAKE_HOST_SYSTEM_PROCESSOR}-apple-macosx14.0"
+				-target "${target_triple}"
 				${SWIFT_OPTIMIZATION}
 				-framework AppKit
 				-framework ScreenCaptureKit

@@ -1,4 +1,5 @@
 function(tiny_switcher_build_config_setup)
+	set(TINY_SWITCHER_MACOS_MINIMUM "14.0" PARENT_SCOPE)
 	set(OUTPUT_ROOT "${CMAKE_BINARY_DIR}/out" CACHE PATH "Output root")
 	set(
 		ENV_COMMAND

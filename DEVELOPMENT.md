@@ -31,6 +31,8 @@ export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 ```
 
 Intel and Apple Silicon source builds use the host architecture.
+`TINY_SWITCHER_MACOS_MINIMUM` in `cmake/tiny-switcher-build-config.cmake`
+sets the Rust and Swift deployment targets and both bundles' minimum OS.
 
 ### Build, install and launch
 
