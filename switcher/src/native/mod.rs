@@ -429,7 +429,7 @@ fn make_key_window(key: WindowKey, mut post: impl FnMut(&mut [u8; 0x100]) -> i32
     Ok(())
 }
 
-pub fn reopen(pid: i32) -> Result<()> {
+pub fn reopen(pid: i32, generation: u64) -> Result<()> {
     let application_class = class("NSRunningApplication")?;
     let workspace = workspace()?;
     unsafe {
@@ -460,7 +460,7 @@ pub fn reopen(pid: i32) -> Result<()> {
             } else {
                 None
             };
-            emit(Event::ReopenFinished(error));
+            emit(Event::ReopenFinished(generation, error));
         });
         // Use the application API, not a generic file/URL open of the app bundle.
         let _: () = msg_send![workspace,

@@ -51,6 +51,23 @@ fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
 }
 
 #[test]
+fn late_activation_failure_keeps_new_layout_and_navigation_active() {
+    let (_directory, _events, mut app) = fixture();
+    app.ui.show(app.session.as_ref().unwrap()).unwrap();
+    let previous = app.ui.generation();
+    app.action(Action::Cancel).unwrap();
+    app.session = Session::new(Mode::AllWindows, vec![entry(10), entry(20)], false, false);
+    app.ui.show(app.session.as_ref().unwrap()).unwrap();
+    let current = app.ui.generation();
+    app.action(Action::Navigate(Direction::Down)).unwrap();
+    app.report_activation_error(previous, "Previous switch failed")
+        .unwrap();
+    assert!(app.ui.accepts(current));
+    app.layout(current, NonZeroUsize::new(1).unwrap()).unwrap();
+    assert_eq!(app.session.as_ref().unwrap().selected, 1);
+}
+
+#[test]
 fn favicon_image_retries_coalesce_and_reject_hidden_or_retired_sessions() {
     let (_directory, _events, mut app) = fixture();
     app.ui.show(app.session.as_ref().unwrap()).unwrap();

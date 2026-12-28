@@ -46,7 +46,7 @@ pub(crate) enum Event {
     DiscoveryFinished {
         more: bool,
     },
-    ReopenFinished(Option<String>),
+    ReopenFinished(u64, Option<String>),
     Favicons(favicons::Loaded),
     RequestFaviconAccess,
     RetryFavicons(u64),
@@ -73,7 +73,7 @@ struct App {
     discovery_restart: bool,
     discovery_retry_at: Option<Instant>,
     awaiting_workspace_activation: bool,
-    focus_deadline: Option<Instant>,
+    focus_deadline: Option<(Instant, u64)>,
     pending_close: Option<PendingClose>,
     overlay_refresh: Instant,
     favicons: favicons::Worker,
@@ -323,7 +323,7 @@ impl App {
                         None => {
                             self.history.cancel_focus();
                             self.focus_deadline = None;
-                            native::reopen(selected.pid)?;
+                            native::reopen(selected.pid, self.ui.generation())?;
                         }
                     }
                     // Requests do not change MRU. Only observed focus does.
@@ -507,7 +507,10 @@ impl App {
 
     fn focus_window(&mut self, target: WindowKey) -> Result<()> {
         self.history.expect_focus(target);
-        self.focus_deadline = Some(Instant::now() + Duration::from_secs(2));
+        self.focus_deadline = Some((
+            Instant::now() + Duration::from_secs(2),
+            self.ui.generation(),
+        ));
         if let Err(error) = self.tracker.focus(target) {
             self.history.cancel_focus();
             self.focus_deadline = None;
@@ -570,12 +573,12 @@ impl App {
             self.focus_deadline = None;
             return Ok(());
         };
-        if !self
+        let Some((_, generation)) = self
             .focus_deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
+            .filter(|(due, _)| Instant::now() >= *due)
+        else {
             return Ok(());
-        }
+        };
         self.focus_deadline = None;
         let observed = (|| -> Result<_> {
             let front = native::frontmost()?;
@@ -597,8 +600,16 @@ impl App {
                 format!("Cannot verify selected window focus: {error:#}")
             }
         };
+        self.report_activation_error(generation, &message)
+    }
+
+    fn report_activation_error(&mut self, generation: u64, message: &str) -> Result<()> {
         eprintln!("tiny-switcher: {message}");
-        self.ui.error(&message)
+        if generation != self.ui.generation() || self.session.is_some() {
+            self.ui.notice(message)
+        } else {
+            self.ui.error(message)
+        }
     }
 }
 
@@ -822,10 +833,9 @@ pub fn run() -> Result<()> {
                                 && (more || app.discovery_restart))
                                 .then(|| Instant::now() + Duration::from_millis(50));
                         }
-                        Event::ReopenFinished(error) => {
+                        Event::ReopenFinished(generation, error) => {
                             if let Some(message) = error {
-                                eprintln!("tiny-switcher: {message}");
-                                app.ui.error(&message)?;
+                                app.report_activation_error(generation, &message)?;
                             }
                         }
                         Event::Favicons(loaded) => {
