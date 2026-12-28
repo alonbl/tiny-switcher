@@ -66,6 +66,7 @@ function(tiny_switcher_bundle)
 		endforeach()
 	endif()
 	set(helper_names)
+	get_filename_component(executable_name "${ARG_EXECUTABLE}" NAME)
 	foreach(helper IN LISTS ARG_HELPERS)
 		get_filename_component(name "${helper}" NAME)
 		list(APPEND helper_names "${name}")
@@ -129,6 +130,9 @@ function(tiny_switcher_bundle)
 				--verify --deep --strict "${staged}"
 		COMMAND
 			"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
+				--verify-runtime "${staged}" "${executable_name}" ${helper_names}
+		COMMAND
+			"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
 				--publish-bundle "${CMAKE_BINARY_DIR}" "${staged}" "${ARG_BUNDLE}"
 		COMMAND
 			"${CMAKE_COMMAND}"
@@ -156,6 +160,9 @@ function(tiny_switcher_bundle)
 		COMMAND
 			"${CODESIGN}"
 				--verify --deep --strict "${ARG_BUNDLE}"
+		COMMAND
+			"${CARGO_BINARY_DIRECTORY}/tiny-switcher-tools"
+				--verify-runtime "${ARG_BUNDLE}" "${executable_name}" ${helper_names}
 		DEPENDS
 			${outputs}
 		VERBATIM

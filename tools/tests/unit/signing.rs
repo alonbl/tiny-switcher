@@ -34,19 +34,7 @@ fn local_p12_signs_without_trust_and_preserves_private_credentials() {
                         .arg(&fixture),
                 )
             })
-            .and_then(|_| {
-                let output = checked(
-                    Command::new("/usr/bin/codesign")
-                        .args(["--display", "--verbose=2"])
-                        .arg(&fixture),
-                )?;
-                let details = String::from_utf8_lossy(&output.stderr);
-                ensure!(
-                    details.contains("(runtime)"),
-                    "Signature lacks the hardened runtime: {details}"
-                );
-                Ok(output)
-            });
+            .and_then(|_| verify_runtime(&fixture));
         fs::remove_file(fixture).unwrap();
         keychain.clean().unwrap();
     }
@@ -67,6 +55,23 @@ fn local_p12_signs_without_trust_and_preserves_private_credentials() {
     fs::remove_file(directory.join("identity.p12")).unwrap();
     fs::remove_dir(directory).unwrap();
     signing_result.unwrap();
+}
+
+#[test]
+fn ad_hoc_signature_requires_explicit_hardened_runtime() {
+    let material = Material::new().unwrap();
+    let fixture = material.file("signing-fixture");
+    fs::copy(std::env::current_exe().unwrap(), &fixture).unwrap();
+    for (options, hardened) in [("0", false), ("runtime", true)] {
+        checked(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-", "--options", options])
+                .arg(&fixture),
+        )
+        .unwrap();
+        assert_eq!(verify_runtime(&fixture).is_ok(), hardened);
+    }
+    fs::remove_file(fixture).unwrap();
 }
 
 #[test]

@@ -450,7 +450,9 @@ permission grants after rebuilds. Changing signing identities can also require
 renewed permission approval.
 
 Every signing path enables the hardened runtime, so other local processes cannot
-load code into the app and use its permissions.
+load code into the app and use its permissions. Packaging checks the signed
+CodeDirectory runtime flag on the primary executable and each helper before
+publishing and on every verification of the final bundle.
 
 The explicit `create-signing-p12` CMake target runs the build-only Rust utility.
 It generates an RSA code-signing identity and an encrypted P12 using system

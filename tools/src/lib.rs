@@ -15,6 +15,16 @@ pub fn run() -> anyhow::Result<()> {
         [flag, directory, bundle, helpers @ ..] if flag == "--sign-bundle" => {
             signing::sign_bundle(directory.as_ref(), bundle.as_ref(), helpers)
         }
+        [flag, bundle, names @ ..] if flag == "--verify-runtime" && !names.is_empty() => {
+            for name in names {
+                signing::verify_runtime(
+                    &std::path::Path::new(bundle)
+                        .join("Contents/MacOS")
+                        .join(name),
+                )?;
+            }
+            Ok(())
+        }
         [flag, source, prefix] if flag == "--install-bundle" => {
             installation::install(source.as_ref(), prefix.as_ref())
         }
@@ -34,6 +44,7 @@ pub fn run() -> anyhow::Result<()> {
         _ => Err(anyhow::anyhow!(
             "Expected --create-signing-p12 <directory>, \
              --sign-bundle <directory> <bundle> [helper-name ...], \
+             --verify-runtime <bundle> <executable-name> [helper-name ...], \
              --install-bundle <source> <prefix>, --uninstall-bundle <prefix>, \
              --prepare-bundle <build-root> <staged.app> <executable> <plist> [helper ...], or \
              --publish-bundle <build-root> <staged.app> <destination.app>"

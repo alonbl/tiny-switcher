@@ -392,6 +392,27 @@ fn sign_command(keychain: &Path, hash: &str, path: &Path) -> Command {
     command
 }
 
+pub fn verify_runtime(path: &Path) -> Result<()> {
+    let output = checked(
+        Command::new("/usr/bin/codesign")
+            .args(["--display", "--verbose=2"])
+            .arg(path),
+    )?;
+    let details = String::from_utf8_lossy(&output.stderr);
+    let flags = details
+        .lines()
+        .find(|line| line.starts_with("CodeDirectory "))
+        .and_then(|line| line.split_once(" flags="))
+        .and_then(|(_, field)| field.split_once('('))
+        .and_then(|(_, list)| list.split_once(')'));
+    ensure!(
+        flags.is_some_and(|(list, _)| list.split(',').any(|flag| flag == "runtime")),
+        "{} lacks a hardened runtime signature: {details}",
+        path.display()
+    );
+    Ok(())
+}
+
 pub fn sign_bundle(directory: &Path, bundle: &Path, helpers: &[OsString]) -> Result<()> {
     let mut paths = Vec::new();
     for helper in helpers {
