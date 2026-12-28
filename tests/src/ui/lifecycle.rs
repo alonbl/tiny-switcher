@@ -211,7 +211,7 @@ fn only_explicit_quit_is_a_successful_unsolicited_shutdown() -> Result<()> {
         ("quit", None),
         ("clean-eof", Some("unexpected EOF")),
         ("bad-response", Some("Invalid UI response")),
-        ("duplicate-ready", Some("Duplicate or late UI readiness")),
+        ("duplicate-ready", Some("Duplicate UI readiness")),
     ] {
         let mut fixture = Fixture::new();
         fixture.start(mode, Duration::from_secs(3), Duration::from_secs(2))?;

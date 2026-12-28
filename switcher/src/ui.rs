@@ -279,6 +279,52 @@ impl Response {
     }
 }
 
+fn read_responses(
+    reader: &mut impl BufRead,
+    sender: &SyncSender<Event>,
+    ready: SyncSender<Result<(), String>>,
+    cancelled: &AtomicBool,
+    shutting_down: &AtomicBool,
+) -> Result<()> {
+    let mut next = || {
+        read_line(reader, cancelled)?
+            .as_deref()
+            .map(Response::parse)
+            .transpose()
+            .context("Invalid UI response")
+    };
+    let startup = next().and_then(|response| {
+        ensure!(
+            matches!(response, Some(Response::Ready)),
+            "UI did not report ready"
+        );
+        Ok(())
+    });
+    ready
+        .try_send(
+            startup
+                .as_ref()
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}")),
+        )
+        .map_err(|_| anyhow::anyhow!("Late UI readiness"))?;
+    startup?;
+    while let Some(response) = next()? {
+        match response {
+            Response::Ready => bail!("Duplicate UI readiness"),
+            Response::Quit => return Ok(()),
+            Response::Event(event) => sender
+                .try_send(event)
+                .map_err(|error| anyhow::anyhow!("Cannot queue UI response: {error}"))?,
+        }
+    }
+    ensure!(
+        shutting_down.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire),
+        "UI closed stdout without QUIT (unexpected EOF)"
+    );
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "lowercase", deny_unknown_fields)]
 enum StructuredResponse {
@@ -440,37 +486,13 @@ impl Ui {
         let cancelled = Arc::clone(&ui.cancelled);
         let shutting_down = Arc::clone(&ui.shutting_down);
         ui.reader = Some(std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut ready = false;
-            let result = (|| -> Result<()> {
-                while let Some(line) = read_line(&mut reader, &cancelled)? {
-                    match Response::parse(&line).context("Invalid UI response")? {
-                        Response::Ready => {
-                            ensure!(
-                                !ready && ready_tx.try_send(Ok(())).is_ok(),
-                                "Duplicate or late UI readiness"
-                            );
-                            ready = true;
-                        }
-                        Response::Quit => return Ok(()),
-                        Response::Event(event) => {
-                            ensure!(ready, "UI response before readiness");
-                            sender.try_send(event).map_err(|error| {
-                                anyhow::anyhow!("Cannot queue UI response: {error}")
-                            })?;
-                        }
-                    }
-                }
-                ensure!(ready, "UI did not report ready before EOF");
-                ensure!(
-                    shutting_down.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire),
-                    "UI closed stdout without QUIT (unexpected EOF)"
-                );
-                Ok(())
-            })();
-            if !ready && let Err(error) = &result {
-                let _ = ready_tx.try_send(Err(format!("{error:#}")));
-            }
+            let result = read_responses(
+                &mut BufReader::new(stdout),
+                &sender,
+                ready_tx,
+                &cancelled,
+                &shutting_down,
+            );
             notify_closed(&sender, &cancelled);
             result
         }));
