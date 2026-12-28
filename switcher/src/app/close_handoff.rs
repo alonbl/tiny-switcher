@@ -32,6 +32,7 @@ impl PendingClose {
 impl App {
     pub(super) fn watch_close(
         &mut self,
+        source_pid: Option<i32>,
         pressed_at: Instant,
         now: Instant,
         frontmost: impl FnOnce() -> Result<Option<i32>>,
@@ -43,6 +44,7 @@ impl App {
         let front = frontmost()?;
         self.user_interaction(|| Ok(front))?;
         if let Some(pid) = front
+            && source_pid == Some(pid)
             && let Some(app) = self.tracker.apps.get(&pid)
             && let Some(window) = app.windows.iter().find(|window| {
                 self.history.current_window(pid) == Some(window.key.id) || app.windows.len() == 1

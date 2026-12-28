@@ -12,6 +12,7 @@ use accessibility::{Element, OwnedCf, ax_result};
 #[cfg(test)]
 use accessibility::{PageNode, find_page_url};
 use activation::activate_window;
+pub use activation::foreground_pid_at_press;
 #[cfg(test)]
 use activation::make_key_window;
 use applications::{AppInfo, Id, class, string, workspace};

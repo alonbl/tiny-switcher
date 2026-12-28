@@ -12,6 +12,8 @@ const WINDOW_ID: std::ops::Range<usize> = 0x3c..0x40;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
+    fn GetFrontProcess(psn: *mut ProcessSerialNumber) -> i16;
+    fn GetProcessPID(psn: *const ProcessSerialNumber, pid: *mut i32) -> i32;
     fn GetProcessForPID(pid: i32, psn: *mut ProcessSerialNumber) -> i32;
 }
 
@@ -20,6 +22,16 @@ unsafe extern "C" {
 struct ProcessSerialNumber {
     high: u32,
     low: u32,
+}
+
+pub fn foreground_pid_at_press() -> Result<i32> {
+    let mut psn = ProcessSerialNumber::default();
+    let status = unsafe { GetFrontProcess(&mut psn) };
+    ensure!(status == 0, "GetFrontProcess failed: {status}");
+    let mut pid = 0;
+    let status = unsafe { GetProcessPID(&psn, &mut pid) };
+    ensure!(status == 0 && pid > 0, "GetProcessPID: {status}, PID {pid}");
+    Ok(pid)
 }
 
 pub(super) fn activate_window(key: WindowKey) -> Result<()> {

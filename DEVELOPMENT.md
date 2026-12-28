@@ -311,7 +311,10 @@ budget; AX reads have a 200 ms timeout. Input is processed between batches.
 The overlay skips rebuilding candidates when the tracker revision is unchanged.
 Successful tile close requests accelerate reconciliation until the target
 disappears, the session ends or two seconds elapse.
-Partial or unavailable `AXWindows` lists cannot establish closure. Cmd-W
+Partial or unavailable `AXWindows` lists cannot establish closure. The HID tap
+samples the foreground PID on Cmd-W using the legacy Process Manager calls
+`GetFrontProcess` and `GetProcessPID` without accessing AppKit. An unknown PID
+or a mismatch with the foreground app at delivery skips the handoff. Cmd-W
 prioritizes the source PID and waits for a fresh queued enumeration before
 checking WindowServer inventory. Timeout or user interaction cancels the
 handoff without abandoning the tracker's work.

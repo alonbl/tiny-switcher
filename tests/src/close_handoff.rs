@@ -14,7 +14,8 @@ fn command_w_does_not_watch_a_stale_window_after_interrupting_a_switch() {
         app.ui.generation(),
         now,
     );
-    app.watch_close(now, now, || Ok(Some(pid))).unwrap();
+    app.watch_close(Some(pid), now, now, || Ok(Some(pid)))
+        .unwrap();
     assert!(app.pending_close.is_none());
     assert_eq!(app.history.pending_focus(), None);
     assert_eq!(app.activation_read.as_ref().unwrap().pid, pid);
@@ -30,7 +31,12 @@ fn delayed_command_w_uses_the_original_press_for_polling_and_expiry() {
     let pressed = Instant::now();
     let delivered = pressed + Duration::from_millis(1500);
     let deadline = pressed + Duration::from_secs(2);
-    app.watch_close(pressed, delivered, || Ok(Some(pid)))
+    for source in [None, Some(pid + 1)] {
+        app.watch_close(source, pressed, delivered, || Ok(Some(pid)))
+            .unwrap();
+        assert!(app.pending_close.is_none());
+    }
+    app.watch_close(Some(pid), pressed, delivered, || Ok(Some(pid)))
         .unwrap();
     let pending = app.pending_close.as_ref().unwrap();
     assert_eq!(pending.deadline, deadline);
@@ -40,8 +46,10 @@ fn delayed_command_w_uses_the_original_press_for_polling_and_expiry() {
     ));
     app.check_closed_window(deadline).unwrap();
     assert!(app.pending_close.is_none());
-    app.watch_close(pressed, deadline, || panic!("expired input queried focus"))
-        .unwrap();
+    app.watch_close(Some(pid), pressed, deadline, || {
+        panic!("expired input queried focus")
+    })
+    .unwrap();
     assert!(app.pending_close.is_none());
 }
 

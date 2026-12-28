@@ -96,6 +96,7 @@ unsafe extern "C" {
 #[derive(Clone, Copy, Debug)]
 pub struct Input {
     pub action: Action,
+    pub close_pid: Option<i32>,
     pub sequence: InputSequence,
     pub pressed_at: Instant,
     pub uptime_ns: u64,
@@ -109,6 +110,7 @@ impl Input {
     fn at_press(action: Action, sequence: InputSequence) -> Self {
         Self {
             action,
+            close_pid: None,
             sequence,
             pressed_at: Instant::now(),
             uptime_ns: unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) },
@@ -321,7 +323,13 @@ struct TapState {
 
 impl TapState {
     fn send(&mut self, action: Action) -> Result<()> {
-        let input = self.keys.input(action)?;
+        let mut input = self.keys.input(action)?;
+        if action == Action::CloseRequested {
+            match crate::native::foreground_pid_at_press() {
+                Ok(pid) => input.close_pid = Some(pid),
+                Err(error) => eprintln!("tiny-switcher: skipping Cmd-W handoff: {error:#}"),
+            }
+        }
         self.sender
             .try_send(Event::Input(input))
             .map_err(|error| anyhow!("Input queue full or closed: {error}"))
