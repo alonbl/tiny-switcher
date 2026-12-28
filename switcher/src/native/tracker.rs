@@ -87,8 +87,7 @@ fn replace_window(existing: &mut Window, mut update: Window, change: Change) -> 
     }
     let visible = update.title != existing.title
         || update.minimized != existing.minimized
-        || update.fullscreen != existing.fullscreen
-        || update.page_id != existing.page_id;
+        || update.fullscreen != existing.fullscreen;
     *existing = update;
     Delta {
         visible,
@@ -304,10 +303,7 @@ impl Tracker {
             && app.info.browser == Some(target.browser)
             && let Some(window) = app.windows.by_key_mut(target.key)
         {
-            let previous = window.page_id;
-            let accepted = window.finish_document(target, result, now);
-            self.revision += u64::from(previous != window.page_id);
-            return accepted;
+            return window.finish_document(target, result, now);
         }
         false
     }

@@ -533,6 +533,21 @@ fn revision_tracks_visible_changes_independently_of_browser_revalidation() {
     tracker.apps.get_mut(&pid).unwrap().info.browser = Some(Browser::Firefox);
     let key = WindowKey { pid, id: 10 };
     let start = tracker.revision();
+    tracker.queue_browser_documents(None);
+    let target = tracker
+        .next_browser_document(Instant::now(), None)
+        .0
+        .unwrap();
+    assert!(tracker.finish_browser_document(target, Ok(Some("https://example.test/".into())), now));
+    assert!(
+        tracker.apps[&pid]
+            .windows
+            .by_key(target.key)
+            .unwrap()
+            .page_id
+            .is_some()
+    );
+    assert_eq!(tracker.revision(), start);
     assert!(tracker.refresh_changed_window(
         key,
         Change::Document,
