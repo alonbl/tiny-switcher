@@ -155,6 +155,29 @@ fn last_window_close_does_not_reopen_an_app_without_explicit_selection() {
 }
 
 #[test]
+fn simultaneous_discovery_cannot_inherit_a_closed_window_selection() {
+    let mut placeholder = entry(2, 20);
+    placeholder.window_id = None;
+    for initial in [vec![entry(1, 10)], vec![entry(1, 10), placeholder.clone()]] {
+        let mut session = Session::new(Mode::AllWindows, initial, false, false).unwrap();
+        session.refresh(vec![entry(2, 20)]);
+        assert!(session.commit_target().is_none());
+        session.select(0);
+        assert_eq!(session.commit_target().unwrap().window_id, Some(20));
+    }
+
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10), placeholder, entry(3, 30)],
+        false,
+        false,
+    )
+    .unwrap();
+    session.refresh(vec![entry(2, 20), entry(3, 30)]);
+    assert_eq!(session.commit_target().unwrap().window_id, Some(30));
+}
+
+#[test]
 fn discovery_does_not_turn_a_fallback_highlight_into_a_switch() {
     let mut session = Session::new(Mode::AllWindows, vec![entry(1, 10)], false, false).unwrap();
     let mut placeholder = entry(1, 10);

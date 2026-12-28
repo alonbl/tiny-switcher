@@ -438,30 +438,27 @@ impl Session {
             }
         }
         let old_selected = self.selected;
-        let mut retained = false;
+        let mut selected_slot = old_selected;
+        if !self.implicit_selection && slots.get(old_selected).is_none_or(Option::is_none) {
+            // Only windows present in both snapshots can inherit a removed selection.
+            let survivor = (old_selected..slots.len())
+                .chain((0..old_selected).rev())
+                .find(|&index| slots[index].is_some() && self.entries[index].window_id.is_some());
+            self.implicit_selection = survivor.is_none();
+            if let Some(index) = survivor {
+                selected_slot = index;
+            }
+        }
         let mut next = Vec::with_capacity(slots.len() + additions.len());
         for (index, entry) in slots.into_iter().enumerate() {
-            if index == old_selected {
+            if index == selected_slot {
                 self.selected = next.len();
-                retained = entry.is_some();
             }
             if let Some(entry) = entry {
                 next.push(entry);
             }
         }
-        let survivors = next.len();
         next.extend(additions);
-        if !retained && !self.implicit_selection {
-            // Once no window remains, discovery alone cannot authorize a switch.
-            let window = (self.selected..survivors)
-                .chain((0..self.selected).rev())
-                .chain(survivors..next.len())
-                .find(|&index| next[index].window_id.is_some());
-            self.implicit_selection = window.is_none();
-            if let Some(index) = window {
-                self.selected = index;
-            }
-        }
         self.selected = self.selected.min(next.len().saturating_sub(1));
         let changed = next != self.entries || self.selected != old_selected;
         self.entries = next;
