@@ -103,10 +103,10 @@ fn accessibility_setup_precedes_optional_input_monitoring() {
 }
 
 #[test]
-fn only_addressable_regular_apps_enter_the_switcher() {
-    let pids: Vec<_> = [(0, -1), (0, 42), (1, 43), (0, 0), (0, 44)]
+fn workspace_process_ids_exclude_missing_and_zero_identifiers() {
+    let pids: Vec<_> = [-1, 42, 0, 44]
         .into_iter()
-        .filter_map(|(policy, pid)| crate::native::applications::regular_pid(policy, pid))
+        .filter_map(crate::native::applications::valid_pid)
         .collect();
     assert_eq!(pids, [42, 44]);
 }

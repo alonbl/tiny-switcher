@@ -409,7 +409,10 @@ extern "C" fn workspace_notification(_: &Object, _: Sel, notification: Id) {
             eprintln!("tiny-switcher: workspace notification has no application");
             return;
         }
-        let pid: i32 = msg_send![app, processIdentifier];
+        let Some(pid) = super::applications::application_pid(app) else {
+            emit(Event::ApplicationsChanged);
+            return;
+        };
         if name == "NSWorkspaceDidActivateApplicationNotification" {
             let bundle: Id = msg_send![app, bundleIdentifier];
             let login_window = !bundle.is_null() && string(bundle) == "com.apple.loginwindow";

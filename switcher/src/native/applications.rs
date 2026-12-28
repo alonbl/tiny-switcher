@@ -38,8 +38,12 @@ pub struct AppInfo {
     pub browser: Option<Browser>,
 }
 
-pub(super) fn regular_pid(policy: isize, pid: i32) -> Option<i32> {
-    (policy == 0 && pid > 0).then_some(pid)
+pub(super) fn valid_pid(pid: i32) -> Option<i32> {
+    (pid > 0).then_some(pid)
+}
+
+pub(super) unsafe fn application_pid(app: Id) -> Option<i32> {
+    valid_pid(unsafe { msg_send![app, processIdentifier] })
 }
 
 pub fn apps() -> Result<Vec<AppInfo>> {
@@ -55,7 +59,10 @@ pub fn apps() -> Result<Vec<AppInfo>> {
         for i in 0..count {
             let app: Id = msg_send![apps, objectAtIndex: i];
             let policy: isize = msg_send![app, activationPolicy];
-            let Some(pid) = regular_pid(policy, msg_send![app, processIdentifier]) else {
+            if policy != 0 {
+                continue;
+            }
+            let Some(pid) = application_pid(app) else {
                 continue;
             };
             let name: Id = msg_send![app, localizedName];
@@ -84,8 +91,7 @@ pub fn frontmost() -> Result<Option<i32>> {
         if app.is_null() {
             return Ok(None);
         }
-        let pid: i32 = msg_send![app, processIdentifier];
-        Ok(Some(pid))
+        Ok(application_pid(app))
     }
 }
 
