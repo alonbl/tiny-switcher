@@ -329,39 +329,41 @@ impl Session {
         }
     }
 
-    pub fn refresh(&mut self, mut updates: Vec<Entry>) -> bool {
-        let old = self.entries.clone();
-        let old_selected = self.selected;
-        let mut target = old
-            .get(old_selected)
-            .map(|entry| (entry.pid, entry.window_id));
-        self.entries.clear();
-        for entry in &old {
-            if let Some(index) = updates
-                .iter()
-                .position(|update| (update.pid, update.window_id) == (entry.pid, entry.window_id))
-                .or_else(|| {
-                    if entry.window_id.is_none() {
-                        updates.iter().position(|update| update.pid == entry.pid)
-                    } else {
-                        None
-                    }
-                })
-            {
-                let update = updates.remove(index);
-                if target == Some((entry.pid, entry.window_id)) {
-                    target = Some((update.pid, update.window_id));
-                }
-                self.entries.push(update);
-            }
-        }
-        self.entries.extend(updates);
-        self.selected = self
+    pub fn refresh(&mut self, updates: Vec<Entry>) -> bool {
+        let mut positions: HashMap<_, _> = self
             .entries
             .iter()
-            .position(|entry| Some((entry.pid, entry.window_id)) == target)
-            .unwrap_or(old_selected.min(self.entries.len().saturating_sub(1)));
-        self.entries != old || self.selected != old_selected
+            .enumerate()
+            .map(|(index, entry)| ((entry.pid, entry.window_id), index))
+            .collect();
+        let mut slots: Vec<_> = (0..self.entries.len()).map(|_| None).collect();
+        let mut additions = Vec::new();
+        for update in updates {
+            // The first newly resolved window inherits its app-only slot.
+            let position = positions
+                .remove(&(update.pid, update.window_id))
+                .or_else(|| positions.remove(&(update.pid, None)));
+            if let Some(index) = position {
+                slots[index] = Some(update);
+            } else {
+                additions.push(update);
+            }
+        }
+        let old_selected = self.selected;
+        let mut next = Vec::with_capacity(slots.len() + additions.len());
+        for (index, entry) in slots.into_iter().enumerate() {
+            if let Some(entry) = entry {
+                if index == old_selected {
+                    self.selected = next.len();
+                }
+                next.push(entry);
+            }
+        }
+        next.extend(additions);
+        self.selected = self.selected.min(next.len().saturating_sub(1));
+        let changed = next != self.entries || self.selected != old_selected;
+        self.entries = next;
+        changed
     }
 }
 
