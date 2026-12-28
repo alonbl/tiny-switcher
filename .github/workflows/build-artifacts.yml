@@ -39,18 +39,9 @@ jobs:
           persist-credentials: false
 
       - name: Prepare toolchain
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
-        run: |
-          if [[ "$(uname -m)" != "${EXPECTED_ARCH}" ]]; then
-            echo "::error::Runner architecture does not match ${EXPECTED_ARCH}"
-            exit 1
-          fi
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
-          xcrun --find swift-format
-          cmake --version
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+        uses: ./.github/actions/prepare-toolchain
+        with:
+          arch: ${{ matrix.arch }}
 
       - name: Prepare signing identity
         id: signing

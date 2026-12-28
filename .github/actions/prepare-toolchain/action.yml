@@ -1,0 +1,22 @@
+name: Prepare macOS toolchain
+description: Check the selected Xcode installation and install stable Rust with lint tools.
+inputs:
+  arch:
+    description: Expected host architecture
+    default: arm64
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        EXPECTED_ARCH: ${{ inputs.arch }}
+      run: |
+        if [[ "$(uname -m)" != "${EXPECTED_ARCH}" ]]; then
+          echo "::error::Runner architecture does not match ${EXPECTED_ARCH}"
+          exit 1
+        fi
+        xcodebuild -version
+        xcrun --sdk macosx --show-sdk-version
+        xcrun --find swift-format
+        cmake --version
+        rustup toolchain install stable --profile minimal --component rustfmt --component clippy

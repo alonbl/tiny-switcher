@@ -45,16 +45,7 @@ jobs:
           persist-credentials: false
 
       - name: Prepare toolchain
-        run: |
-          if [[ "$(uname -m)" != "arm64" ]]; then
-            echo "::error::Runner architecture does not match arm64"
-            exit 1
-          fi
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
-          xcrun --find swift-format
-          cmake --version
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+        uses: ./.github/actions/prepare-toolchain
 
       - name: Build and check ${{ matrix.profile }}
         env:
@@ -99,11 +90,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Prepare toolchain
+        uses: ./.github/actions/prepare-toolchain
+
       - name: Build and smoke-test without requesting permissions
         shell: bash
         run: |
-          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 15.* ]]
-          rustup toolchain install stable --profile minimal
+          [[ "$(sw_vers -productVersion)" == 15.* ]]
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSIGNING_IDENTITY=-
           cmake --build build --target app swift-check
           for name in tiny-switcher tiny-switcher-hotkey-guard tiny-switcher-ui; do
