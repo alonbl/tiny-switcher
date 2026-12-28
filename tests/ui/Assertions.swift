@@ -159,9 +159,9 @@ extension WindowCard {
     var reopenedRetries = 0
     reopened.onFaviconRetry = { reopenedRetries += 1 }
     reopened.favicon(cacheMiss, images: images)
-    try await wait { reopenedRetries == 1 }
-    guard !reopened.browserBadge.isHidden,
-      reopened.icon.toolTip?.contains("Previous favicon") == true
+    try await wait { !reopened.browserBadge.isHidden }
+    guard reopenedRetries == 0,
+      reopened.icon.toolTip == "Previous favicon; Cache temporarily missing"
     else { throw UiError("Reopened overlay lost a cached icon during a lookup failure") }
 
     let changed = Favicon(
@@ -170,12 +170,14 @@ extension WindowCard {
     guard reopened.browserBadge.isHidden, reopened.icon.image === reopened.appIcon else {
       throw UiError("Page change retained the old page's favicon")
     }
-    try await wait { reopenedRetries == 2 }
-    guard reopened.browserBadge.isHidden else { throw UiError("Old cached page icon reappeared") }
+    try await Task.sleep(for: .milliseconds(20))
+    guard reopened.browserBadge.isHidden, reopenedRetries == 0,
+      reopened.icon.toolTip == changed.status
+    else { throw UiError("A cache miss requested a duplicate retry or restored a stale icon") }
     reopened.favicon(initial, images: images)
     reopened.clearFavicon()
     try await Task.sleep(for: .milliseconds(20))
-    guard reopened.browserBadge.isHidden, reopenedRetries == 2 else {
+    guard reopened.browserBadge.isHidden, reopenedRetries == 0 else {
       throw UiError("Cancelled favicon task changed a retired card")
     }
     card.clearFavicon()

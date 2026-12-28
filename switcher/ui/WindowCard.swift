@@ -209,6 +209,13 @@ final class WindowCard: NSView {
       if let previous, let self, self.browserBadge.isHidden {
         self.showFavicon(previous)
       }
+      guard result.data != nil else {
+        // Rust already schedules retries for cache misses.
+        if let self, !self.browserBadge.isHidden {
+          self.icon.toolTip = "Previous favicon; \(result.status)"
+        }
+        return
+      }
       do {
         let image = try await images.image(for: result)
         guard !Task.isCancelled, let self else { return }
