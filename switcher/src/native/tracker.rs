@@ -35,6 +35,18 @@ impl<'a> IntoIterator for &'a WindowCache {
 }
 
 impl WindowCache {
+    fn adopt_window(&mut self, update: Window) -> Delta {
+        if let Some(existing) = self.by_key_mut(update.key) {
+            return replace_window(existing, update, Change::Revalidate);
+        }
+        self.positions.insert(update.key, self.items.len());
+        self.items.push(update);
+        Delta {
+            visible: true,
+            document: true,
+        }
+    }
+
     pub fn by_key(&self, key: WindowKey) -> Option<&Window> {
         self.items.get(*self.positions.get(&key)?)
     }
@@ -98,13 +110,7 @@ fn replace_window(existing: &mut Window, mut update: Window, change: Change) -> 
 fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) -> bool {
     let mut visible = false;
     for update in updates {
-        if let Some(existing) = cached.by_key_mut(update.key) {
-            visible |= replace_window(existing, update, Change::Revalidate).visible;
-        } else {
-            visible = true;
-            cached.positions.insert(update.key, cached.items.len());
-            cached.items.push(update);
-        }
+        visible |= cached.adopt_window(update).visible;
     }
     visible
 }
@@ -533,9 +539,10 @@ impl Tracker {
                         if self.closed_windows.contains(&key) {
                             return false;
                         }
-                        self.revision += u64::from(app.adopt(vec![window]));
+                        let delta = app.windows.adopt_window(window);
+                        self.revision += u64::from(delta.visible);
                         self.subscribe_new(key);
-                        self.apps[&pid].info.browser.is_some()
+                        delta.document && self.apps[&pid].info.browser.is_some()
                     }
                     Ok(_) => false,
                     Err(error) => {
@@ -857,9 +864,9 @@ impl Tracker {
         }) {
             Ok(mut window) => {
                 window.remote_id = Some(item.element_id);
-                app.adopt(vec![window]);
-                self.revision += 1;
-                let changed = app.info.browser.is_some();
+                let delta = app.windows.adopt_window(window);
+                self.revision += u64::from(delta.visible);
+                let changed = delta.document && app.info.browser.is_some();
                 self.subscribe_new(key);
                 changed
             }
