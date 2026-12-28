@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
+use crate::browser_icons::BrowserIcons;
 use crate::input::{Action, Input};
 use crate::model::{Direction, Entry, History, LayoutUpdate, Mode, Session, WindowKey};
 use crate::{discovery, favicons, hotkeys, input, native, ui};
@@ -76,11 +77,7 @@ struct App {
     focus_deadline: Option<(Instant, u64)>,
     pending_close: Option<PendingClose>,
     overlay_refresh: Instant,
-    favicons: favicons::Worker,
-    favicon_request: Option<favicons::Request>,
-    favicon_access_pending: bool,
-    favicon_retry_at: Instant,
-    favicon_reload_at: Option<Instant>,
+    browser_icons: BrowserIcons,
 }
 
 struct PendingClose {
@@ -140,6 +137,7 @@ impl App {
         if self.awaiting_workspace_activation || self.discovery_restart {
             return;
         }
+        self.browser_icons.changed();
         for window in windows {
             if let Err(error) = self.tracker.discovered(window) {
                 eprintln!("tiny-switcher: adopt discovered window: {error:#}");
@@ -159,6 +157,7 @@ impl App {
         eprintln!("tiny-switcher: refreshing window discovery and preview inventory");
         self.discovery_restart = true;
         self.tracker.resume();
+        self.browser_icons.changed();
         self.ui.reset_previews()?;
         let pids: Vec<_> = self.tracker.apps.keys().copied().collect();
         for pid in pids {
@@ -225,8 +224,6 @@ impl App {
                 session.entries[session.selected].pid, session.entries[session.selected].window_id
             );
             self.ui.show(session)?;
-            self.tracker.queue_browser_documents(session.scope_pid);
-            self.favicon_retry_at = Instant::now();
         } else {
             self.ui.error(match mode {
                 Mode::AllWindows => "No accessible windows or running applications",
@@ -483,68 +480,10 @@ impl App {
         if let Some(session) = self.session.as_mut()
             && session.refresh(entries)
         {
+            self.browser_icons.changed();
             self.ui.show(session)?;
         }
         self.overlay_refresh = Instant::now() + Duration::from_millis(500);
-        Ok(())
-    }
-
-    fn retry_favicons(&mut self, generation: u64, now: Instant) {
-        if self.ui.accepts(generation) {
-            self.favicon_reload_at
-                .get_or_insert(now + Duration::from_millis(500));
-        }
-    }
-
-    fn request_favicons(&mut self) -> Result<()> {
-        if self.favicon_access_pending {
-            if self.favicons.submit(favicons::Request {
-                generation: 0,
-                windows: Vec::new(),
-            })? {
-                self.favicon_access_pending = false;
-            }
-            return Ok(());
-        }
-        let Some(session) = &self.session else {
-            self.favicon_request = None;
-            return Ok(());
-        };
-        let now = Instant::now();
-        if now >= self.favicon_retry_at {
-            self.tracker.retry_browser_document(now, session.scope_pid);
-            self.favicon_retry_at = Instant::now() + Duration::from_millis(50);
-        }
-        let mut windows = Vec::new();
-        for entry in &session.entries {
-            if let Some(app) = self.tracker.apps.get(&entry.pid)
-                && let Some(browser) = app.info.browser
-                && let Some(window) = app
-                    .windows
-                    .iter()
-                    .find(|window| Some(window.key.id) == entry.window_id)
-            {
-                windows.push(favicons::WindowRequest {
-                    key: window.key,
-                    browser,
-                    page_id: window.page_id,
-                    url: window.document_url.clone(),
-                    url_pending: window.document_url_pending(),
-                });
-            }
-        }
-        let request = favicons::Request {
-            generation: self.ui.generation(),
-            windows,
-        };
-        if !request.windows.is_empty()
-            && (self.favicon_request.as_ref() != Some(&request)
-                || self.favicon_reload_at.is_some_and(|due| now >= due))
-            && self.favicons.submit(request.clone())?
-        {
-            self.favicon_request = Some(request);
-            self.favicon_reload_at = None;
-        }
         Ok(())
     }
 
@@ -686,11 +625,7 @@ pub fn run() -> Result<()> {
         focus_deadline: None,
         pending_close: None,
         overlay_refresh: Instant::now(),
-        favicons: favicons::Worker::start(sender.clone())?,
-        favicon_request: None,
-        favicon_access_pending: false,
-        favicon_retry_at: Instant::now(),
-        favicon_reload_at: None,
+        browser_icons: BrowserIcons::start(sender.clone())?,
     };
     if !native::Permissions::read().accessibility {
         native::Permission::Accessibility.request();
@@ -732,13 +667,8 @@ pub fn run() -> Result<()> {
             match event {
                 Event::UiClosed => return Ok(()),
                 Event::RequestPermission(permission) => permission.request(),
-                Event::RequestFaviconAccess => {
-                    app.favicon_access_pending = true;
-                    app.request_favicons()?;
-                }
-                Event::Favicons(loaded) if loaded.request.generation == 0 => {
-                    app.ui.favicon_access(loaded.cache_available)?;
-                }
+                Event::RequestFaviconAccess => app.browser_icons.request_access()?,
+                Event::Favicons(loaded) => app.browser_icons.loaded(&mut app.ui, loaded)?,
                 _ => {}
             }
         }
@@ -854,6 +784,7 @@ pub fn run() -> Result<()> {
                         Event::Terminated(pid) => {
                             app.history.forget(pid);
                             app.tracker.apps.remove(&pid);
+                            app.browser_icons.changed();
                         }
                         Event::UiClosed => {
                             STOP.store(true, Ordering::Relaxed);
@@ -866,24 +797,10 @@ pub fn run() -> Result<()> {
                                 app.report_activation_error(generation, &message)?;
                             }
                         }
-                        Event::Favicons(loaded) => {
-                            if loaded.request.generation == 0 {
-                                app.favicon_request = None;
-                                app.ui.favicon_access(loaded.cache_available)?;
-                                continue;
-                            }
-                            if app.ui.accepts(loaded.request.generation)
-                                && app.favicon_request.as_ref() == Some(&loaded.request)
-                            {
-                                app.ui.favicons(loaded.request.generation, loaded.icons)?;
-                                app.favicon_reload_at = loaded
-                                    .retry
-                                    .then(|| Instant::now() + Duration::from_millis(500));
-                            }
-                        }
-                        Event::RequestFaviconAccess => app.favicon_access_pending = true,
+                        Event::Favicons(loaded) => app.browser_icons.loaded(&mut app.ui, loaded)?,
+                        Event::RequestFaviconAccess => app.browser_icons.request_access()?,
                         Event::RetryFavicons(generation) => {
-                            app.retry_favicons(generation, Instant::now());
+                            app.browser_icons.retry(&app.ui, generation, Instant::now());
                         }
                     }
                     if !STOP.load(Ordering::Relaxed) {
@@ -913,6 +830,7 @@ pub fn run() -> Result<()> {
                         app.discover()?;
                     }
                     for pid in refresh {
+                        app.browser_icons.changed();
                         if let Err(error) = app.tracker.refresh(pid) {
                             eprintln!("tiny-switcher: refresh PID {pid}: {error:#}");
                         }
@@ -934,7 +852,12 @@ pub fn run() -> Result<()> {
                     app.ui
                         .reveal(session, Instant::now(), hotkeys::command_down())?;
                 }
-                app.request_favicons()?;
+                app.browser_icons.tick(
+                    &mut app.tracker,
+                    &app.ui,
+                    app.session.as_ref(),
+                    Instant::now(),
+                )?;
                 // Reconcile application lifecycle only, not a substitute for focus notifications.
                 if !app.tracker.is_reconciling()
                     && reconciliation.elapsed() >= Duration::from_secs(2)

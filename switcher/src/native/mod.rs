@@ -643,7 +643,7 @@ impl Tracker {
         }
     }
 
-    pub fn retry_browser_document(&mut self, now: Instant, scope: Option<i32>) {
+    pub fn retry_browser_document(&mut self, now: Instant, scope: Option<i32>) -> Option<Instant> {
         let firefox_apps: HashMap<_, _> = self
             .apps
             .values()
@@ -671,7 +671,7 @@ impl Tracker {
                 }
                 window.element.document_url()
             },
-        );
+        )
     }
 
     pub fn synchronize(&mut self) -> Result<Vec<i32>> {
@@ -879,15 +879,24 @@ fn retry_document<'a>(
     windows: impl Iterator<Item = &'a mut Window>,
     now: Instant,
     read: impl FnOnce(&Window) -> Result<Option<String>>,
-) {
-    let Some(window) = windows
-        .filter(|window| window.document_retry_at.is_some_and(|due| due <= now))
-        .min_by_key(|window| (window.document_url.is_some(), window.document_retry_at))
-    else {
-        return;
-    };
-    let result = read(window);
-    window.update_document(result, now);
+) -> Option<Instant> {
+    let mut earliest = None;
+    let window = windows
+        .filter(|window| {
+            let Some(due) = window.document_retry_at else {
+                return false;
+            };
+            earliest = Some(earliest.map_or(due, |at: Instant| at.min(due)));
+            due <= now
+        })
+        .min_by_key(|window| (window.document_url.is_some(), window.document_retry_at));
+    if let Some(window) = window {
+        let result = read(window);
+        window.update_document(result, now);
+        Some(Instant::now() + Duration::from_millis(50))
+    } else {
+        earliest
+    }
 }
 
 impl TrackedApp {

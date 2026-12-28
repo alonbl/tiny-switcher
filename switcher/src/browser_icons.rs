@@ -1,0 +1,163 @@
+use std::sync::mpsc::SyncSender;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+
+use crate::{Event, favicons, model::Session, native::Tracker, ui::Ui};
+
+#[derive(Default)]
+struct Schedule {
+    changed: bool,
+    documents_at: Option<Instant>,
+    reload_at: Option<Instant>,
+}
+
+impl Schedule {
+    fn due(&self, now: Instant) -> bool {
+        self.changed
+            || self.documents_at.is_some_and(|at| at <= now)
+            || self.reload_at.is_some_and(|at| at <= now)
+    }
+}
+
+pub struct BrowserIcons {
+    worker: favicons::Worker,
+    access_pending: bool,
+    busy: bool,
+    generation: Option<u64>,
+    schedule: Schedule,
+    submitted: Option<favicons::Request>,
+}
+
+impl BrowserIcons {
+    pub fn start(events: SyncSender<Event>) -> Result<Self> {
+        Ok(Self {
+            worker: favicons::Worker::start(events)?,
+            access_pending: false,
+            busy: false,
+            generation: None,
+            schedule: Schedule::default(),
+            submitted: None,
+        })
+    }
+
+    pub fn changed(&mut self) {
+        self.schedule.changed = true;
+    }
+
+    pub fn request_access(&mut self) -> Result<()> {
+        self.access_pending = true;
+        self.submit_access()
+    }
+
+    fn submit_access(&mut self) -> Result<()> {
+        if self.access_pending && !self.busy {
+            self.busy = self.worker.submit(favicons::Request {
+                generation: 0,
+                windows: Vec::new(),
+            })?;
+            self.access_pending = !self.busy;
+        }
+        Ok(())
+    }
+
+    pub fn retry(&mut self, ui: &Ui, generation: u64, now: Instant) -> Option<Instant> {
+        if ui.accepts(generation) {
+            Some(
+                *self
+                    .schedule
+                    .reload_at
+                    .get_or_insert(now + Duration::from_millis(500)),
+            )
+        } else {
+            None
+        }
+    }
+
+    pub fn loaded(&mut self, ui: &mut Ui, loaded: favicons::Loaded) -> Result<()> {
+        self.busy = false;
+        let generation = loaded.request.generation;
+        if generation == 0 {
+            ui.favicon_access(loaded.cache_available)?;
+            self.submitted = None;
+            self.changed();
+        } else if ui.accepts(generation) && self.submitted.as_ref() == Some(&loaded.request) {
+            ui.favicons(generation, loaded.icons)?;
+            if loaded.retry {
+                self.retry(ui, generation, Instant::now());
+            }
+        }
+        self.submit_access()
+    }
+
+    pub fn tick(
+        &mut self,
+        tracker: &mut Tracker,
+        ui: &Ui,
+        session: Option<&Session>,
+        now: Instant,
+    ) -> Result<()> {
+        let session = session.filter(|_| ui.accepts(ui.generation()));
+        let generation = session.map(|_| ui.generation());
+        if generation != self.generation {
+            self.generation = generation;
+            self.submitted = None;
+            self.schedule = Schedule::default();
+            if let Some(session) = session {
+                tracker.queue_browser_documents(session.scope_pid);
+                self.changed();
+            }
+        }
+        let Some(session) = session else {
+            return Ok(());
+        };
+        if self.busy || !self.schedule.due(now) {
+            return Ok(());
+        }
+        if self.schedule.changed || self.schedule.documents_at.is_some_and(|due| now >= due) {
+            self.schedule.documents_at = tracker.retry_browser_document(now, session.scope_pid);
+        }
+        let mut windows = Vec::new();
+        for entry in &session.entries {
+            if let Some(app) = tracker.apps.get(&entry.pid)
+                && let Some(browser) = app.info.browser
+                && let Some(id) = entry.window_id
+                && let Some(window) = app
+                    .windows
+                    .by_key(crate::model::WindowKey { pid: entry.pid, id })
+            {
+                windows.push(favicons::WindowRequest {
+                    key: window.key,
+                    browser,
+                    page_id: window.page_id,
+                    url: window.document_url.clone(),
+                    url_pending: window.document_url_pending(),
+                });
+            }
+        }
+        let request = favicons::Request {
+            generation: ui.generation(),
+            windows,
+        };
+        self.schedule.changed = false;
+        if request.windows.is_empty() {
+            self.submitted = None;
+            self.schedule.reload_at = None;
+        } else if self.submitted.as_ref() != Some(&request)
+            || self.schedule.reload_at.is_some_and(|due| now >= due)
+        {
+            self.busy = self.worker.submit(request.clone())?;
+            if self.busy {
+                self.submitted = Some(request);
+                self.schedule.reload_at = None;
+            } else {
+                self.changed();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/src/browser_icons.rs"]
+mod tests;

@@ -284,6 +284,10 @@ Suspending the workspace cancels an open switch or pending close handoff.
 
 ## Favicons
 
+`browser_icons.rs` schedules work on session, inventory and metadata changes
+and explicit retry deadlines. Stable sessions do not rebuild cache requests on
+each event-loop pass. Only one cache job is outstanding, including access probes.
+
 A bounded AX search reads Safari and Firefox `AXWebArea` URLs without traversing
 page contents or raising windows. A Rust worker queries
 `~/Library/Safari/Favicon Cache/favicons.db` read-only. Missing URLs retry while

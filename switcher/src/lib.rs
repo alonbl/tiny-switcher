@@ -1,4 +1,5 @@
 mod app;
+mod browser_icons;
 mod discovery;
 mod favicons;
 pub mod hotkey_guard;

@@ -41,11 +41,7 @@ fn fixture() -> (tempfile::TempDir, std::sync::mpsc::Receiver<Event>, App) {
         focus_deadline: None,
         pending_close: None,
         overlay_refresh: Instant::now(),
-        favicons: favicons::Worker::start(sender).unwrap(),
-        favicon_request: None,
-        favicon_access_pending: false,
-        favicon_retry_at: Instant::now(),
-        favicon_reload_at: None,
+        browser_icons: BrowserIcons::start(sender).unwrap(),
     };
     (directory, events, app)
 }
@@ -104,18 +100,20 @@ fn favicon_image_retries_coalesce_and_reject_hidden_or_retired_sessions() {
     app.ui.show(app.session.as_ref().unwrap()).unwrap();
     let generation = app.ui.generation();
     let now = Instant::now();
-    app.retry_favicons(generation, now);
-    app.retry_favicons(generation, now + Duration::from_millis(100));
+    let due = Some(now + Duration::from_millis(500));
+    assert_eq!(app.browser_icons.retry(&app.ui, generation, now), due);
     assert_eq!(
-        app.favicon_reload_at,
-        Some(now + Duration::from_millis(500))
+        app.browser_icons
+            .retry(&app.ui, generation, now + Duration::from_millis(100)),
+        due
     );
-    app.favicon_reload_at = None;
-    app.retry_favicons(generation + 1, now);
-    assert!(app.favicon_reload_at.is_none());
+    assert!(
+        app.browser_icons
+            .retry(&app.ui, generation + 1, now)
+            .is_none()
+    );
     app.ui.hide().unwrap();
-    app.retry_favicons(generation, now);
-    assert!(app.favicon_reload_at.is_none());
+    assert!(app.browser_icons.retry(&app.ui, generation, now).is_none());
 }
 
 #[test]
