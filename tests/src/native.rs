@@ -7,6 +7,14 @@ use crate::native::{
 use accessibility_sys::*;
 use anyhow::bail;
 
+impl Tracker {
+    pub(crate) fn fixture_windows(&mut self) {
+        let mut app = tracked_app();
+        app.adopt(vec![cached_window(10, "A"), cached_window(20, "B")]);
+        self.apps.insert(app.info.pid, app);
+    }
+}
+
 #[test]
 fn only_a_complete_empty_list_confirms_closure() {
     let mut app = tracked_app();
