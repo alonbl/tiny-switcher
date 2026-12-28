@@ -582,6 +582,27 @@ fn sleep_retires_inflight_discovery_even_if_results_arrive_after_unlock() {
 }
 
 #[test]
+fn verification_without_a_focused_window_retires_the_older_activation_read() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let target = app.history.pending_focus().unwrap();
+    let now = Instant::now();
+    app.history
+        .expect_focus(target, SessionGeneration::INITIAL, now);
+    app.activation_read = Some(native::ActivationRead::new(target.pid));
+    app.check_focus_transition(now, || panic!("not due"), |_| panic!("not due"))
+        .unwrap();
+    assert!(app.activation_read.is_some());
+    app.check_focus_transition(
+        now + Duration::from_secs(3),
+        || Ok(Some(target.pid)),
+        |_| Ok(None),
+    )
+    .unwrap();
+    assert_eq!(app.history.current_focus(), Some((target.pid, None)));
+    assert!(app.activation_read.is_none());
+}
+
+#[test]
 fn focus_verification_discards_a_window_from_an_app_that_lost_foreground() {
     let (_directory, _events, mut app) = make_fixture(true);
     let target = app.history.pending_focus().unwrap();

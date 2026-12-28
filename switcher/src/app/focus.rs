@@ -61,6 +61,8 @@ impl App {
         let Some((target, generation)) = self.history.focus_due(now) else {
             return Ok(());
         };
+        // A staged read may still hold the window from before this verification.
+        self.activation_read = None;
         let observed = (|| -> Result<_> {
             let Some(pid) = frontmost()? else {
                 return Ok((None, None));
