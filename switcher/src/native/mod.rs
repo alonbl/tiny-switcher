@@ -17,7 +17,7 @@ use observers::{Observer, observer};
 pub use permissions::{Permission, Permissions};
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::{STOP, discovery, favicons::Browser, model::WindowKey};
@@ -78,6 +78,8 @@ pub struct Window {
     pub fullscreen: Option<bool>,
     pub document_url: Option<String>,
     pub page_id: Option<u64>,
+    document_revision: u64,
+    remote_id: Option<u64>,
     document_retry_at: Option<Instant>,
     element: Element,
     subscriptions: Option<observers::Subscriptions>,
@@ -98,6 +100,8 @@ fn window(element: Element, info: &AppInfo) -> Result<Window> {
         fullscreen: None,
         document_url: None,
         page_id: None,
+        document_revision: next_revision(),
+        remote_id: None,
         document_retry_at: info.browser.map(|_| Instant::now()),
         element,
         subscriptions: None,
@@ -106,7 +110,7 @@ fn window(element: Element, info: &AppInfo) -> Result<Window> {
     Ok(window)
 }
 
-fn windows(app: &Element, info: &AppInfo) -> Result<Vec<Window>> {
+fn window_elements(app: &Element, check: impl Fn() -> Result<()>) -> Result<Vec<Element>> {
     let mut elements = Vec::new();
     if let Some(array) = app.attribute("AXWindows")? {
         ensure!(
@@ -114,6 +118,7 @@ fn windows(app: &Element, info: &AppInfo) -> Result<Vec<Window>> {
             "AXWindows is not an array"
         );
         for i in 0..unsafe { CFArrayGetCount(array.0.cast()) } {
+            check()?;
             let raw = unsafe { CFArrayGetValueAtIndex(array.0.cast(), i) };
             ensure!(
                 !raw.is_null() && unsafe { CFGetTypeID(raw) == AXUIElementGetTypeID() },
@@ -124,6 +129,7 @@ fn windows(app: &Element, info: &AppInfo) -> Result<Vec<Window>> {
     }
     // Some applications omit the focused full-screen window from AXWindows.
     for name in ["AXFocusedWindow", "AXMainWindow"] {
+        check()?;
         if let Some(value) = app.attribute(name)? {
             ensure!(
                 unsafe { CFGetTypeID(value.0) == AXUIElementGetTypeID() },
@@ -132,6 +138,11 @@ fn windows(app: &Element, info: &AppInfo) -> Result<Vec<Window>> {
             elements.push(Element::new(value)?);
         }
     }
+    Ok(elements)
+}
+
+fn windows(app: &Element, info: &AppInfo) -> Result<Vec<Window>> {
+    let elements = window_elements(app, || Ok(()))?;
     let mut result = Vec::new();
     let mut seen = HashSet::new();
     for element in elements {
@@ -264,6 +275,7 @@ impl WindowCache {
 }
 
 fn replace_window(existing: &mut Window, mut update: Window) {
+    update.remote_id = update.remote_id.or(existing.remote_id);
     if unsafe { CFEqual(existing.element.raw().cast(), update.element.raw().cast()) } != 0 {
         update.subscriptions = existing.subscriptions.take();
     }
@@ -326,6 +338,63 @@ fn reconcile_batch(
     }
 }
 
+fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .expect("Browser metadata identity exhausted")
+}
+
+#[derive(Clone, Copy)]
+pub struct DocumentTarget {
+    pub key: WindowKey,
+    pub browser: Browser,
+    pub revision: u64,
+    pub remote_id: Option<u64>,
+}
+
+impl DocumentTarget {
+    pub fn read(self, cancelled: &AtomicBool) -> Result<Option<String>> {
+        ensure!(
+            self.key.pid != std::process::id() as i32,
+            "Cannot query own AppKit elements off-main"
+        );
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let check = || {
+            ensure!(
+                !cancelled.load(Ordering::Relaxed) && !STOP.load(Ordering::Relaxed),
+                "Browser URL read cancelled"
+            );
+            ensure!(Instant::now() < deadline, "Browser window lookup timed out");
+            Ok(())
+        };
+        check()?;
+        let app = Element::application(self.key.pid)?;
+        if self.browser == Browser::Firefox {
+            // Firefox enables its lazy tree when the application's role is queried.
+            ensure!(
+                app.text("AXRole")? == "AXApplication",
+                "Firefox did not expose its application Accessibility role"
+            );
+        }
+        check()?;
+        if let Some(id) = self.remote_id
+            && let Some(element) = Element::remote(self.key.pid, id, 0.2)?
+            && element.window_id().ok() == Some(self.key.id)
+            && element.text("AXRole")? == "AXWindow"
+        {
+            return element.document_url(check);
+        }
+        check()?;
+        for element in window_elements(&app, check)? {
+            check()?;
+            if element.window_id().ok() == Some(self.key.id) {
+                return element.document_url(check);
+            }
+        }
+        anyhow::bail!("Browser window not available through Accessibility")
+    }
+}
+
 impl Window {
     fn refresh_fullscreen(&mut self) {
         self.fullscreen = match self.element.optional_flag("AXFullScreen") {
@@ -340,19 +409,25 @@ impl Window {
         };
     }
 
+    fn finish_document(
+        &mut self,
+        target: DocumentTarget,
+        result: Result<Option<String>>,
+        now: Instant,
+    ) -> bool {
+        if self.key != target.key || self.document_revision != target.revision {
+            return false;
+        }
+        self.update_document(result, now);
+        true
+    }
+
     fn update_document(&mut self, result: Result<Option<String>>, now: Instant) {
         self.document_retry_at = Some(now + Duration::from_secs(2));
         match result {
             Ok(Some(url)) => {
                 if self.document_url.as_ref() != Some(&url) {
-                    static NEXT_PAGE: AtomicU64 = AtomicU64::new(1);
-                    self.page_id = Some(
-                        NEXT_PAGE
-                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
-                                id.checked_add(1)
-                            })
-                            .expect("Favicon page identity exhausted"),
-                    );
+                    self.page_id = Some(next_revision());
                 }
                 self.document_url = Some(url);
                 self.document_retry_at = None;
@@ -439,17 +514,12 @@ impl Tracker {
         }
     }
 
-    pub fn retry_browser_document(&mut self, now: Instant, scope: Option<i32>) -> Option<Instant> {
-        let firefox_apps: HashMap<_, _> = self
-            .apps
-            .values()
-            .filter(|app| {
-                app.info.browser == Some(Browser::Firefox)
-                    && scope.is_none_or(|pid| pid == app.info.pid)
-            })
-            .filter_map(|app| app.app.clone().map(|element| (app.info.pid, element)))
-            .collect();
-        retry_document(
+    pub fn next_browser_document(
+        &mut self,
+        now: Instant,
+        scope: Option<i32>,
+    ) -> (Option<DocumentTarget>, Option<Instant>) {
+        let (window, due) = next_document(
             self.apps
                 .values_mut()
                 .filter(|app| {
@@ -457,17 +527,34 @@ impl Tracker {
                 })
                 .flat_map(|app| &mut app.windows.items),
             now,
-            |window| {
-                if let Some(app) = firefox_apps.get(&window.key.pid) {
-                    // Firefox enables its lazy tree when the application's role is queried.
-                    ensure!(
-                        app.text("AXRole")? == "AXApplication",
-                        "Firefox did not expose its application Accessibility role"
-                    );
-                }
-                window.element.document_url()
-            },
+        );
+        let target = window.map(|window| (window.key, window.document_revision, window.remote_id));
+        (
+            target.and_then(|(key, revision, remote_id)| {
+                Some(DocumentTarget {
+                    key,
+                    revision,
+                    remote_id,
+                    browser: self.apps.get(&key.pid)?.info.browser?,
+                })
+            }),
+            due,
         )
+    }
+
+    pub fn finish_browser_document(
+        &mut self,
+        target: DocumentTarget,
+        result: Result<Option<String>>,
+        now: Instant,
+    ) -> bool {
+        if let Some(app) = self.apps.get_mut(&target.key.pid)
+            && app.info.browser == Some(target.browser)
+            && let Some(window) = app.windows.by_key_mut(target.key)
+        {
+            return window.finish_document(target, result, now);
+        }
+        false
     }
 
     pub fn synchronize(&mut self) -> Result<Vec<i32>> {
@@ -514,7 +601,7 @@ impl Tracker {
         Ok(removed)
     }
 
-    pub fn reconcile(&mut self) {
+    pub fn reconcile(&mut self) -> bool {
         reconcile_batch(&mut self.reconciliation, Duration::from_millis(10), |key| {
             if let Some(app) = self.apps.get_mut(&key.pid) {
                 self.closed_windows.extend(retain_live_window(
@@ -535,13 +622,15 @@ impl Tracker {
                 ));
             }
         });
-        self.refresh_changed_windows();
+        let changed = self.refresh_changed_windows();
         if self.reconciliation.is_empty() {
             self.recovering = false;
         }
+        changed
     }
 
-    fn refresh_changed_windows(&mut self) {
+    fn refresh_changed_windows(&mut self) -> bool {
+        let mut changed = false;
         let started = Instant::now();
         while started.elapsed() < Duration::from_millis(10) {
             let Some(key) = observers::next_changed() else {
@@ -550,6 +639,7 @@ impl Tracker {
             let Some(app) = self.apps.get_mut(&key.pid) else {
                 continue;
             };
+            changed |= app.info.browser.is_some();
             self.closed_windows.extend(retain_live_window(
                 &mut app.windows,
                 key,
@@ -565,6 +655,7 @@ impl Tracker {
                 },
             ));
         }
+        changed
     }
 
     pub fn is_reconciling(&self) -> bool {
@@ -666,7 +757,8 @@ impl Tracker {
             element.text("AXRole")? == "AXWindow",
             "Discovered element is not a window root"
         );
-        let window = window(element, &app.info)?;
+        let mut window = window(element, &app.info)?;
+        window.remote_id = Some(remote.element_id);
         app.adopt(vec![window]);
         eprintln!(
             "tiny-switcher: {} now tracks {} windows across Spaces",
@@ -699,11 +791,10 @@ impl Tracker {
     }
 }
 
-fn retry_document<'a>(
+fn next_document<'a>(
     windows: impl Iterator<Item = &'a mut Window>,
     now: Instant,
-    read: impl FnOnce(&Window) -> Result<Option<String>>,
-) -> Option<Instant> {
+) -> (Option<&'a mut Window>, Option<Instant>) {
     let mut earliest = None;
     let window = windows
         .filter(|window| {
@@ -714,13 +805,7 @@ fn retry_document<'a>(
             due <= now
         })
         .min_by_key(|window| (window.document_url.is_some(), window.document_retry_at));
-    if let Some(window) = window {
-        let result = read(window);
-        window.update_document(result, now);
-        Some(Instant::now() + Duration::from_millis(50))
-    } else {
-        earliest
-    }
+    (window, earliest)
 }
 
 impl TrackedApp {

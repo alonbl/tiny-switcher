@@ -1,5 +1,58 @@
 use super::*;
 
+fn target() -> DocumentTarget {
+    DocumentTarget {
+        key: WindowKey { pid: 1, id: 2 },
+        browser: favicons::Browser::Firefox,
+        revision: 3,
+        remote_id: Some(4),
+    }
+}
+
+#[test]
+fn document_reader_is_serial_and_retires_results_on_session_or_workspace_change() {
+    let (events, results) = sync_channel(1);
+    let caller = std::thread::current().id();
+    let mut reader = Reader::start(events, move |target, _| {
+        assert_ne!(std::thread::current().id(), caller);
+        assert_eq!(target.remote_id, Some(4));
+        Ok(Some("https://example.test/".into()))
+    });
+    reader.submit(7, target()).unwrap();
+    assert!(reader.submit(8, target()).is_err());
+    let Event::BrowserDocument(document) = results.recv_timeout(Duration::from_secs(2)).unwrap()
+    else {
+        panic!("unexpected worker result")
+    };
+    assert!(document.read.current(Some(7)));
+    assert!(!document.read.current(Some(8)));
+    assert!(!document.read.current(None));
+    reader.cancel();
+    assert!(!document.read.current(Some(7)));
+}
+
+#[test]
+fn shutdown_cancels_and_joins_the_active_document_read_without_delivery() {
+    let (events, results) = sync_channel(1);
+    let (started, start) = sync_channel(1);
+    let (finished, finish) = sync_channel(1);
+    let mut reader = Reader::start(events, move |_, cancelled| {
+        started.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !cancelled.load(Ordering::Relaxed) {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        finished.send(()).unwrap();
+        Ok(None)
+    });
+    reader.submit(7, target()).unwrap();
+    start.recv_timeout(Duration::from_secs(2)).unwrap();
+    drop(reader);
+    finish.try_recv().unwrap();
+    assert!(results.try_recv().is_err());
+}
+
 #[test]
 fn cache_and_decode_failures_share_one_capped_backoff() {
     let mut schedule = Schedule::default();

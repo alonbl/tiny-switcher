@@ -1,11 +1,118 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::mpsc::SyncSender;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 
 use crate::model::WindowKey;
-use crate::{Event, favicons, model::Session, native::Tracker, ui::Ui};
+use crate::{
+    Event, STOP, favicons,
+    model::Session,
+    native::{DocumentTarget, Tracker},
+    ui::Ui,
+};
+
+struct Read {
+    generation: u64,
+    target: DocumentTarget,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Read {
+    fn current(&self, generation: Option<u64>) -> bool {
+        generation == Some(self.generation) && !self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+pub struct Document {
+    read: Read,
+    result: Result<Option<String>>,
+}
+
+struct Reader {
+    requests: Option<SyncSender<Read>>,
+    thread: Option<JoinHandle<()>>,
+    active: Option<Arc<AtomicBool>>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl Reader {
+    fn start(
+        events: SyncSender<Event>,
+        read: impl Fn(DocumentTarget, &AtomicBool) -> Result<Option<String>> + Send + 'static,
+    ) -> Self {
+        let (requests, receiver) = sync_channel::<Read>(1);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&stopping);
+        let thread = std::thread::spawn(move || {
+            for job in receiver {
+                if stop.load(Ordering::Relaxed) || STOP.load(Ordering::Relaxed) {
+                    break;
+                }
+                let result = objc::rc::autoreleasepool(|| read(job.target, &job.cancelled));
+                if stop.load(Ordering::Relaxed) || STOP.load(Ordering::Relaxed) {
+                    break;
+                }
+                if events
+                    .try_send(Event::BrowserDocument(Document { read: job, result }))
+                    .is_err()
+                {
+                    eprintln!("tiny-switcher: browser document queue full or closed; stopping");
+                    STOP.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        });
+        Self {
+            requests: Some(requests),
+            thread: Some(thread),
+            active: None,
+            stopping,
+        }
+    }
+
+    fn submit(&mut self, generation: u64, target: DocumentTarget) -> Result<()> {
+        ensure!(
+            self.active.is_none(),
+            "Browser document read already active"
+        );
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let job = Read {
+            generation,
+            target,
+            cancelled: Arc::clone(&cancelled),
+        };
+        self.requests
+            .as_ref()
+            .expect("reader exists until drop")
+            .try_send(job)
+            .map_err(|_| anyhow::anyhow!("Browser document worker busy or stopped"))?;
+        self.active = Some(cancelled);
+        Ok(())
+    }
+
+    fn cancel(&self) {
+        if let Some(cancelled) = &self.active {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        self.cancel();
+        self.requests.take();
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            eprintln!("tiny-switcher: browser document worker panicked");
+        }
+    }
+}
 
 #[derive(Default)]
 struct Batches {
@@ -51,6 +158,7 @@ impl Batches {
 struct Schedule {
     changed: bool,
     documents_at: Option<Instant>,
+    pause_until: Option<Instant>,
     reload_at: Option<Instant>,
     retry_delay: Duration,
 }
@@ -72,6 +180,9 @@ impl Schedule {
 }
 
 pub struct BrowserIcons {
+    reader: Reader,
+    completed: Option<Document>,
+    loaded: Option<favicons::Loaded>,
     worker: favicons::Worker,
     access_pending: bool,
     busy: bool,
@@ -83,6 +194,9 @@ pub struct BrowserIcons {
 impl BrowserIcons {
     pub fn start(events: SyncSender<Event>) -> Result<Self> {
         Ok(Self {
+            reader: Reader::start(events.clone(), DocumentTarget::read),
+            completed: None,
+            loaded: None,
             worker: favicons::Worker::start(events)?,
             access_pending: false,
             busy: false,
@@ -94,6 +208,19 @@ impl BrowserIcons {
 
     pub fn changed(&mut self) {
         self.schedule.changed = true;
+    }
+
+    pub fn invalidate(&mut self) {
+        self.reader.cancel();
+        self.generation = None;
+        self.loaded = None;
+        self.batches = Batches::default();
+        self.schedule = Schedule::default();
+    }
+
+    pub fn document(&mut self, document: Document) {
+        // Apply after the event loop has refreshed any changed window metadata.
+        self.completed = Some(document);
     }
 
     pub fn drained(&mut self, generation: u64) {
@@ -132,11 +259,7 @@ impl BrowserIcons {
             self.batches.latest.clear();
             self.changed();
         } else if ui.accepts(generation) && self.generation == Some(generation) {
-            ui.favicons(generation, loaded.icons)?;
-            self.batches.draining = true;
-            if loaded.retry {
-                self.retry(ui, generation, Instant::now());
-            }
+            self.loaded = Some(loaded);
         }
         self.submit_access()
     }
@@ -144,31 +267,74 @@ impl BrowserIcons {
     pub fn tick(
         &mut self,
         tracker: &mut Tracker,
-        ui: &Ui,
+        ui: &mut Ui,
         session: Option<&Session>,
         now: Instant,
     ) -> Result<()> {
         let session = session.filter(|_| ui.accepts(ui.generation()));
         let generation = session.map(|_| ui.generation());
         if generation != self.generation {
+            self.invalidate();
             self.generation = generation;
-            self.batches = Batches::default();
-            self.schedule = Schedule::default();
             if let Some(session) = session {
                 tracker.queue_browser_documents(session.scope_pid);
                 self.changed();
             }
         }
+        if let Some(Document { read, result }) = self.completed.take() {
+            self.reader.active = None;
+            if read.current(generation) {
+                if tracker.finish_browser_document(read.target, result, now) {
+                    self.changed();
+                }
+                self.schedule.pause_until = Some(now + Duration::from_millis(50));
+                self.schedule.documents_at = self.schedule.pause_until;
+            } else if generation.is_some() {
+                self.schedule.documents_at = Some(now);
+            }
+        }
         let Some(session) = session else {
             return Ok(());
         };
-        if self.busy {
-            return Ok(());
-        }
         if self.schedule.due(now) {
-            self.refresh(tracker, session, now);
+            if self.reader.active.is_none()
+                && self.schedule.pause_until.is_none_or(|due| now >= due)
+                && (self.schedule.changed
+                    || self.schedule.documents_at.is_some_and(|due| now >= due))
+            {
+                let (target, due) = tracker.next_browser_document(now, session.scope_pid);
+                if let Some(target) = target {
+                    self.reader.submit(ui.generation(), target)?;
+                    self.schedule.documents_at = None;
+                } else {
+                    self.schedule.documents_at = due;
+                }
+            }
+            if self.schedule.changed || self.schedule.reload_at.is_some_and(|due| now >= due) {
+                self.refresh(tracker, session, now);
+            }
         }
-        if let Some(request) = self.batches.next(ui.generation()) {
+        if let Some(loaded) = self.loaded.take() {
+            let icons: Vec<_> = loaded
+                .request
+                .windows
+                .into_iter()
+                .zip(loaded.icons)
+                .filter_map(|(request, icon)| {
+                    (self.batches.latest.get(&request.key) == Some(&request)).then_some(icon)
+                })
+                .collect();
+            if !icons.is_empty() {
+                ui.favicons(ui.generation(), icons)?;
+                self.batches.draining = true;
+                if loaded.retry {
+                    self.schedule.retry(now);
+                }
+            }
+        }
+        if !self.busy
+            && let Some(request) = self.batches.next(ui.generation())
+        {
             ensure!(
                 self.worker.submit(request)?,
                 "Unexpected outstanding favicon job"
@@ -178,10 +344,7 @@ impl BrowserIcons {
         Ok(())
     }
 
-    fn refresh(&mut self, tracker: &mut Tracker, session: &Session, now: Instant) {
-        if self.schedule.changed || self.schedule.documents_at.is_some_and(|due| now >= due) {
-            self.schedule.documents_at = tracker.retry_browser_document(now, session.scope_pid);
-        }
+    fn refresh(&mut self, tracker: &Tracker, session: &Session, now: Instant) {
         let mut windows = Vec::new();
         for entry in &session.entries {
             if let Some(app) = tracker.apps.get(&entry.pid)

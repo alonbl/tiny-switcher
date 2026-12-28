@@ -109,8 +109,9 @@ impl Element {
         Ok(unsafe { CFString::wrap_under_get_rule(value.0.cast()) }.to_string())
     }
 
-    pub(super) fn document_url(&self) -> Result<Option<String>> {
+    pub(super) fn document_url(&self, check: impl Fn() -> Result<()>) -> Result<Option<String>> {
         find_page_url(self.clone(), |element, remaining| {
+            check()?;
             if element.text("AXRole")? == "AXWebArea" {
                 return Ok(PageNode::Page(element.url("AXURL")?));
             }

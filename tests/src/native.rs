@@ -256,6 +256,43 @@ fn keyed_cursor_survives_removals_rediscovery_and_missing_targets() {
     assert_eq!(windows.by_key(first).unwrap().title, "New");
 }
 
+fn retry_document<'a>(
+    windows: impl Iterator<Item = &'a mut Window>,
+    now: Instant,
+    read: impl FnOnce(&Window) -> Result<Option<String>>,
+) {
+    if let (Some(window), _) = next_document(windows, now) {
+        let result = read(window);
+        window.update_document(result, now);
+    }
+}
+
+#[test]
+fn refreshed_or_reused_browser_windows_reject_stale_url_results() {
+    let now = Instant::now();
+    let mut windows = cache(vec![cached_window(1, "A")]);
+    windows.items[0].remote_id = Some(17);
+    let target = DocumentTarget {
+        key: windows[0].key,
+        browser: Browser::Firefox,
+        revision: windows[0].document_revision,
+        remote_id: Some(17),
+    };
+    for title in ["A", "B", "A"] {
+        merge_windows(&mut windows, vec![cached_window(1, title)]);
+        assert!(!windows.items[0].finish_document(target, Ok(Some("stale".into())), now));
+        assert_eq!(windows[0].remote_id, Some(17));
+        assert!(windows[0].document_url.is_none());
+    }
+    let current = DocumentTarget {
+        revision: windows[0].document_revision,
+        ..target
+    };
+    assert!(windows.items[0].finish_document(current, Ok(Some("current".into())), now));
+    let mut reopened = cached_window(1, "A");
+    assert!(!reopened.finish_document(current, Ok(Some("stale".into())), now));
+}
+
 fn cached_window(id: u32, title: &str) -> Window {
     let pid = std::process::id() as i32;
     Window {
@@ -265,6 +302,8 @@ fn cached_window(id: u32, title: &str) -> Window {
         fullscreen: None,
         document_url: None,
         page_id: None,
+        document_revision: next_revision(),
+        remote_id: None,
         document_retry_at: None,
         // This test exercises cache reconciliation, not AX operations on the element.
         element: Element::application(pid).unwrap(),

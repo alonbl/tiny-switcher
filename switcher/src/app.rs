@@ -49,6 +49,7 @@ pub(crate) enum Event {
     },
     ReopenFinished(u64, Option<String>),
     Favicons(favicons::Loaded),
+    BrowserDocument(crate::browser_icons::Document),
     FaviconBatchDrained(u64),
     RequestFaviconAccess,
     RetryFavicons(u64),
@@ -158,7 +159,7 @@ impl App {
         eprintln!("tiny-switcher: refreshing window discovery and preview inventory");
         self.discovery_restart = true;
         self.tracker.resume();
-        self.browser_icons.changed();
+        self.browser_icons.invalidate();
         self.ui.reset_previews()?;
         let pids: Vec<_> = self.tracker.apps.keys().copied().collect();
         for pid in pids {
@@ -764,6 +765,7 @@ pub fn run() -> Result<()> {
                             refresh.insert(pid);
                         }
                         Event::WorkspaceSuspended => {
+                            app.browser_icons.invalidate();
                             hotkeys.cancel();
                             resume_workspace = false;
                             app.suspend_workspace()?;
@@ -806,6 +808,7 @@ pub fn run() -> Result<()> {
                         Event::RetryFavicons(generation) => {
                             app.browser_icons.retry(&app.ui, generation, Instant::now());
                         }
+                        Event::BrowserDocument(document) => app.browser_icons.document(document),
                     }
                     if !STOP.load(Ordering::Relaxed) {
                         app.drain_actions()?;
@@ -827,7 +830,9 @@ pub fn run() -> Result<()> {
                 app.check_focus_transition()?;
                 if !app.awaiting_workspace_activation {
                     let was_reconciling = app.tracker.is_reconciling();
-                    app.tracker.reconcile();
+                    if app.tracker.reconcile() {
+                        app.browser_icons.changed();
+                    }
                     if was_reconciling && !app.tracker.is_reconciling() {
                         reconciliation = Instant::now();
                         app.overlay_refresh = Instant::now() + Duration::from_millis(500);
@@ -858,7 +863,7 @@ pub fn run() -> Result<()> {
                 }
                 app.browser_icons.tick(
                     &mut app.tracker,
-                    &app.ui,
+                    &mut app.ui,
                     app.session.as_ref(),
                     Instant::now(),
                 )?;

@@ -293,8 +293,15 @@ Suspending the workspace cancels an open switch or pending close handoff.
 and explicit retry deadlines. Stable sessions do not rebuild cache requests on
 each event-loop pass. Only one cache job is outstanding, including access probes.
 
-A bounded AX search reads Safari and Firefox `AXWebArea` URLs without traversing
-page contents or raising windows. A Rust worker queries
+A dedicated AX worker resolves one browser window at a time. Only the PID,
+WindowServer ID, optional remote element ID, browser and validation metadata
+cross threads. The worker creates and releases its own AX elements, resolving
+the window by remote token or matching its ID among `AXWindows`, focused and
+main windows. A 250 ms deadline is checked between operations; an individual
+AX call can exceed the remaining budget. The bounded `AXWebArea` search does
+not traverse page contents or raise windows. Session retirement and workspace
+changes cancel reads, and results must match the latest window metadata
+revision. Shutdown cancels and joins the worker. A separate Rust worker queries
 `~/Library/Safari/Favicon Cache/favicons.db` read-only. Missing URLs retry while
 the switcher is open; discovery never waits for icons. URL reads start as soon
 as the overlay opens, with one window read per pass and a 50 ms pause between
