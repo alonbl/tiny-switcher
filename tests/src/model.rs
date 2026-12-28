@@ -269,7 +269,7 @@ fn early_arrow_input_waits_for_layout_in_order_and_has_a_queue_limit() {
     )
     .unwrap();
     assert!(session.navigate(Direction::Right).unwrap());
-    assert!(!session.defer_commit());
+    assert!(!session.defer_commit(CommitIntent::Release));
     for direction in [Direction::Down, Direction::Left] {
         assert!(!session.navigate(direction).unwrap());
     }
@@ -307,14 +307,14 @@ fn layout_completes_a_deferred_commit_once_and_clears_its_deadline() {
     assert!(session.layout_timed_out(deadline));
     session.navigate(Direction::Down).unwrap();
     session.navigate(Direction::Left).unwrap();
-    assert!(session.defer_commit());
+    assert!(session.defer_commit(CommitIntent::Release));
     assert_eq!(
         session.set_columns(NonZeroUsize::new(3).unwrap()),
-        LayoutUpdate::Commit
+        LayoutUpdate::Commit(CommitIntent::Release)
     );
     assert_eq!(session.selected, 2);
     assert!(!session.layout_timed_out(deadline + Duration::from_secs(1)));
-    assert!(!session.defer_commit());
+    assert!(!session.defer_commit(CommitIntent::Release));
     assert_eq!(
         session.set_columns(NonZeroUsize::new(3).unwrap()),
         LayoutUpdate::Unchanged

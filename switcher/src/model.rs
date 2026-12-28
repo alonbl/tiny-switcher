@@ -235,11 +235,17 @@ pub struct Entry {
     pub fullscreen: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitIntent {
+    Release,
+    Confirm,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum LayoutUpdate {
     Unchanged,
     SelectionChanged,
-    Commit,
+    Commit(CommitIntent),
 }
 
 struct CloseRequest {
@@ -255,7 +261,7 @@ pub struct Session {
     implicit_selection: bool,
     close_request: Option<CloseRequest>,
     pub scope_pid: Option<i32>,
-    commit_pending: bool,
+    commit_pending: Option<CommitIntent>,
     layout_deadline: Option<Instant>,
     columns: Option<NonZeroUsize>,
     pending_navigation: Vec<Direction>,
@@ -278,7 +284,7 @@ impl Session {
             selected: 0,
             implicit_selection: false,
             close_request: None,
-            commit_pending: false,
+            commit_pending: None,
             layout_deadline: Some(Instant::now() + LAYOUT_TIMEOUT),
             columns: None,
             pending_navigation: Vec::new(),
@@ -303,7 +309,7 @@ impl Session {
     }
 
     pub fn navigate(&mut self, direction: Direction) -> Result<bool> {
-        if self.commit_pending {
+        if self.is_committing() {
             return Ok(false);
         }
         if self.pending_navigation.is_empty()
@@ -326,9 +332,9 @@ impl Session {
         Ok(self.selected != previous)
     }
 
-    pub fn defer_commit(&mut self) -> bool {
+    pub fn defer_commit(&mut self, intent: CommitIntent) -> bool {
         if self.columns.is_none() && !self.pending_navigation.is_empty() {
-            self.commit_pending = true;
+            self.commit_pending.get_or_insert(intent);
             return true;
         }
         false
@@ -338,7 +344,7 @@ impl Session {
         self.implicit_selection = false;
         self.selected = index;
         self.pending_navigation.clear();
-        self.commit_pending = false;
+        self.commit_pending = None;
     }
 
     pub fn commit_target(&self) -> Option<&Entry> {
@@ -348,7 +354,7 @@ impl Session {
     }
 
     pub fn is_committing(&self) -> bool {
-        self.commit_pending
+        self.commit_pending.is_some()
     }
 
     pub fn layout_timed_out(&self, now: Instant) -> bool {
@@ -362,8 +368,8 @@ impl Session {
         for direction in std::mem::take(&mut self.pending_navigation) {
             self.move_in_grid(direction, columns);
         }
-        if std::mem::take(&mut self.commit_pending) {
-            LayoutUpdate::Commit
+        if let Some(intent) = self.commit_pending.take() {
+            LayoutUpdate::Commit(intent)
         } else if self.selected != previous {
             LayoutUpdate::SelectionChanged
         } else {

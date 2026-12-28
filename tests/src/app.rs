@@ -155,7 +155,12 @@ fn unchanged_inventory_skips_refresh_until_a_tracked_app_exits() {
 
 #[test]
 fn return_but_not_release_confirms_a_highlighted_app_after_the_last_window_closes() {
-    for action in [Action::Commit, Action::Confirm] {
+    for (action, deferred) in [
+        (Action::Commit, false),
+        (Action::Confirm, false),
+        (Action::Commit, true),
+        (Action::Confirm, true),
+    ] {
         let (_directory, _events, mut app) = fixture();
         let session = app.switching.session.as_mut().unwrap();
         // An impossible PID makes reopen observable without launching an application.
@@ -167,7 +172,16 @@ fn return_but_not_release_confirms_a_highlighted_app_after_the_last_window_close
         }]);
         assert!(session.commit_target().is_none());
         app.ui.begin_session(session, Instant::now()).unwrap();
-        let result = app.action(action);
+        let result = if deferred {
+            let generation = app.ui.generation();
+            app.action(Action::Navigate(Direction::Down)).unwrap();
+            app.action(action).unwrap();
+            // A later Command release must not overwrite a pending Return.
+            app.action(Action::Commit).unwrap();
+            app.layout(generation, NonZeroUsize::MIN, Instant::now())
+        } else {
+            app.action(action)
+        };
         if action == Action::Confirm {
             assert_eq!(
                 result.unwrap_err().to_string(),

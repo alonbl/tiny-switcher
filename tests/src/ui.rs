@@ -307,7 +307,7 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     ui.begin_session(&session, start + Duration::from_secs(4))?;
     assert_eq!(next()["command"], "prepare");
     session.navigate(crate::model::Direction::Down)?;
-    assert!(session.defer_commit());
+    assert!(session.defer_commit(crate::model::CommitIntent::Release));
     ui.reveal(&session, start + Duration::from_secs(5), true)?;
     assert!(messages.try_recv().is_err());
     ui.outgoing = original;

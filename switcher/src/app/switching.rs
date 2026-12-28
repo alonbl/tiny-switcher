@@ -2,7 +2,7 @@ use super::App;
 use crate::model::SessionGeneration;
 use crate::{
     input::{self, Action, Input},
-    model::{Direction, Entry, LayoutUpdate, Mode, Session, WindowKey},
+    model::{CommitIntent, Direction, Entry, LayoutUpdate, Mode, Session, WindowKey},
     native, ui,
 };
 use anyhow::{Result, bail};
@@ -304,7 +304,12 @@ impl App {
             Action::Cancel => self.cancel_session(None),
             Action::Commit | Action::Confirm => {
                 if let Some(session) = self.switching.session.as_mut() {
-                    if session.defer_commit() {
+                    let intent = if action == Action::Confirm {
+                        CommitIntent::Confirm
+                    } else {
+                        CommitIntent::Release
+                    };
+                    if session.defer_commit(intent) {
                         return Ok(());
                     }
                     // Return confirms the displayed highlight, not a fallback created below.
@@ -400,7 +405,8 @@ impl App {
             && let Some(session) = self.switching.session.as_mut()
         {
             match session.set_columns(columns) {
-                LayoutUpdate::Commit => return self.action(Action::Commit),
+                LayoutUpdate::Commit(CommitIntent::Release) => return self.action(Action::Commit),
+                LayoutUpdate::Commit(CommitIntent::Confirm) => return self.action(Action::Confirm),
                 LayoutUpdate::SelectionChanged => self.ui.select(session)?,
                 LayoutUpdate::Unchanged => {}
             }
