@@ -100,11 +100,11 @@ fn stale_activation_does_not_interrupt_the_current_startup_gesture() {
     let mut batch = EventBatch::default();
     app.activated(&mut batch, pid + 1, None, false, Some(pid))
         .unwrap();
-    assert!(app.gesture_active());
+    assert!(app.switching.active());
     assert!(batch.refresh.is_empty());
     app.activated(&mut batch, pid + 1, None, false, Some(pid + 1))
         .unwrap();
-    assert!(!app.gesture_active());
+    assert!(!app.switching.active());
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn shortcut_before_initial_inventory_reaches_swift_after_the_first_batch() {
             .unwrap()
         );
         app.drain_actions().unwrap();
-        assert!(app.gesture_active());
+        assert!(app.switching.active());
         assert!(app.switching.session.is_none());
         app.tracker.fixture_windows();
         app.finish_batch(batch, &mut Controls, &mut maintenance, now)
@@ -201,7 +201,7 @@ fn release_during_initial_inventory_can_be_cancelled_before_replay() {
     app.action(Action::Cancel).unwrap();
     app.tracker.fixture_windows();
     app.resume_startup(Instant::now()).unwrap();
-    assert!(!app.gesture_active());
+    assert!(!app.switching.active());
     assert!(app.switching.pending_actions.is_empty());
 }
 
@@ -534,7 +534,7 @@ fn expired_layout_cannot_dispatch_a_deferred_commit_before_maintenance() {
         Instant::now() + Duration::from_secs(3),
     )
     .unwrap();
-    assert!(!app.gesture_active());
+    assert!(!app.switching.active());
     assert!(!app.ui.accepts(generation));
 }
 
@@ -546,7 +546,7 @@ fn expired_startup_cannot_replay_after_a_slow_final_read() {
     app.tracker.fixture_windows();
     app.resume_startup(Instant::now() + Duration::from_secs(3))
         .unwrap();
-    assert!(!app.gesture_active());
+    assert!(!app.switching.active());
     assert!(app.switching.pending_actions.is_empty());
 }
 

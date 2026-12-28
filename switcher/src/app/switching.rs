@@ -11,6 +11,7 @@ use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_DEFERRED_INPUTS: usize = 128;
 
 struct PendingStartup {
     pid: i32,
@@ -36,20 +37,81 @@ impl Switching {
         }
     }
 
-    fn defer(&mut self, input: Input) -> Result<()> {
-        if self.pending_actions.len() >= 128 {
+    pub(super) fn active(&self) -> bool {
+        self.session.is_some() || self.startup.is_some()
+    }
+
+    fn wait_for_inventory(&mut self, pid: i32, input: Input) {
+        self.startup = Some(PendingStartup {
+            pid,
+            deadline: input.pressed_at + STARTUP_TIMEOUT,
+        });
+        self.pending_actions.push_front(input);
+    }
+
+    fn committing(&self) -> bool {
+        self.session.as_ref().is_some_and(Session::is_committing)
+    }
+
+    fn admit(&mut self, input: Input) -> Result<bool> {
+        let action = input.action;
+        if action == Action::Cancel {
+            return Ok(true);
+        }
+        let behind_commit = self.committing()
+            && (!self.pending_actions.is_empty() || matches!(action, Action::Cycle(..)));
+        if self.startup.is_none() && !behind_commit {
+            return Ok(
+                self.session.is_some() || !matches!(action, Action::Commit | Action::Confirm)
+            );
+        }
+        if self.pending_actions.len() >= MAX_DEFERRED_INPUTS {
             bail!("Input queue full while waiting for the switcher");
         }
         self.pending_actions.push_back(input);
-        Ok(())
+        Ok(false)
+    }
+
+    fn next_action(&mut self) -> Option<Input> {
+        if self.startup.is_some() || self.committing() {
+            return None;
+        }
+        self.pending_actions.pop_front()
+    }
+
+    fn timeout(&self, now: Instant) -> Option<&'static str> {
+        if self
+            .startup
+            .as_ref()
+            .is_some_and(|startup| now >= startup.deadline)
+        {
+            return Some("Initial window discovery timed out; switching cancelled");
+        }
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.layout_timed_out(now))
+            .then_some("Switcher layout did not arrive within two seconds; switching cancelled")
+    }
+
+    fn cancel(&mut self, failed: bool) {
+        // A failed commit already retired its session. Keep later gestures queued.
+        if failed && !self.active() {
+            return;
+        }
+        self.session = None;
+        if self.startup.take().is_some()
+            && let Some(last) = self.pending_actions.back()
+        {
+            input::cancel_through(last.sequence);
+        }
+        self.pending_actions.clear();
+        if failed {
+            input::cancel_pending();
+        }
     }
 }
 
 impl App {
-    pub(super) fn gesture_active(&self) -> bool {
-        self.switching.session.is_some() || self.switching.startup.is_some()
-    }
-
     pub(super) fn interrupt_startup(&mut self, active_pid: Option<i32>) -> Result<()> {
         if let Some(startup) = &self.switching.startup
             && active_pid != Some(startup.pid)
@@ -94,11 +156,7 @@ impl App {
             && self.tracker.initializing(pid)
         {
             self.tracker.prioritize_startup(pid);
-            self.switching.startup = Some(PendingStartup {
-                pid,
-                deadline: input.pressed_at + STARTUP_TIMEOUT,
-            });
-            self.switching.pending_actions.push_front(input);
+            self.switching.wait_for_inventory(pid, input);
             return Ok(());
         }
         let replacing = self.switching.session.take().is_some();
@@ -173,21 +231,8 @@ impl App {
 
     pub(super) fn apply_input(&mut self, input: Input) -> Result<()> {
         let action = input.action;
-        if self.switching.startup.is_some() && action != Action::Cancel {
-            return self.switching.defer(input);
-        }
-        if self.switching.session.is_none() && matches!(action, Action::Commit | Action::Confirm) {
+        if !self.switching.admit(input)? {
             return Ok(());
-        }
-        if self
-            .switching
-            .session
-            .as_ref()
-            .is_some_and(Session::is_committing)
-            && action != Action::Cancel
-            && (!self.switching.pending_actions.is_empty() || matches!(action, Action::Cycle(..)))
-        {
-            return self.switching.defer(input);
         }
         self.pending_close = None;
         match action {
@@ -309,26 +354,10 @@ impl App {
     }
 
     pub(super) fn cancel_session(&mut self, error: Option<&str>) -> Result<()> {
-        let interrupted = self.gesture_active();
-        self.switching.session = None;
-        if self.switching.startup.take().is_some()
-            && let Some(last) = self.switching.pending_actions.back()
-        {
-            input::cancel_through(last.sequence);
-        }
+        self.switching.cancel(error.is_some());
         match error {
-            Some(message) => {
-                // A failed commit already retired its session. Keep later gestures queued.
-                if interrupted {
-                    self.switching.pending_actions.clear();
-                    input::cancel_pending();
-                }
-                self.ui.error(message)
-            }
-            None => {
-                self.switching.pending_actions.clear();
-                self.ui.hide()
-            }
+            Some(message) => self.ui.error(message),
+            None => self.ui.hide(),
         }
     }
 
@@ -342,40 +371,17 @@ impl App {
 
     pub(super) fn drain_actions(&mut self) -> Result<()> {
         while !self.stopping()
-            && self.switching.startup.is_none()
-            && !self
-                .switching
-                .session
-                .as_ref()
-                .is_some_and(Session::is_committing)
+            && let Some(input) = self.switching.next_action()
         {
-            let Some(input) = self.switching.pending_actions.pop_front() else {
-                break;
-            };
             self.handle_input(input)?;
         }
         Ok(())
     }
 
     pub(super) fn check_gesture_timeout(&mut self, now: Instant) -> Result<bool> {
-        if let Some(startup) = &self.switching.startup
-            && now >= startup.deadline
-        {
-            self.cancel_session(Some(
-                "Initial window discovery timed out; switching cancelled",
-            ))?;
-            return Ok(true);
-        }
-        if !self
-            .switching
-            .session
-            .as_ref()
-            .is_some_and(|session| session.layout_timed_out(now))
-        {
+        let Some(message) = self.switching.timeout(now) else {
             return Ok(false);
-        }
-
-        let message = "Switcher layout did not arrive within two seconds; switching cancelled";
+        };
         eprintln!("tiny-switcher: {message}");
         self.cancel_session(Some(message))?;
         Ok(true)

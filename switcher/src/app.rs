@@ -537,7 +537,7 @@ pub fn run() -> Result<()> {
                 if app.stopping() {
                     return Ok(());
                 }
-                hotkeys.poll(app.gesture_active())?;
+                hotkeys.poll(app.switching.active())?;
                 let mut batch = EventBatch::default();
                 for event in receiver.try_iter().take(EVENT_BATCH) {
                     if app.stopping()
