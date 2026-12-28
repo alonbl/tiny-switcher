@@ -214,8 +214,11 @@ fn overlay_delay_requires_held_command_and_preserves_the_latest_selection() -> R
     let prepared = next();
     assert_eq!(prepared["command"], "prepare");
     session.step(false);
-    ui.update(&session, start + Duration::from_millis(150))?;
-    assert_eq!(next()["command"], "prepare");
+    ui.select(&session)?;
+    let selection = next();
+    assert_eq!(selection["command"], "select");
+    assert_eq!(selection["selected"], 1);
+    assert!(selection.get("entries").is_none());
     let preparing = ui.presentation;
     let old_generation = ui.generation();
     ui.replace_session()?;

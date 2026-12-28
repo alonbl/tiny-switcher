@@ -16,7 +16,7 @@ impl App {
             } else {
                 Direction::Right
             })?;
-            return self.ui.show(session);
+            return self.ui.select(session);
         }
         if self.session.take().is_some() {
             self.ui.replace_session()?;
@@ -53,7 +53,7 @@ impl App {
                 "tiny-switcher: selected PID {} window {:?}; current PID {front:?} window {focused:?}",
                 session.entries[session.selected].pid, session.entries[session.selected].window_id
             );
-            self.ui.show(session)?;
+            self.ui.select(session)?;
         } else {
             self.ui.error(match mode {
                 Mode::AllWindows => "No accessible windows or running applications",
@@ -214,7 +214,7 @@ impl App {
         {
             match session.set_columns(columns) {
                 LayoutUpdate::Commit => return self.action(Action::Commit),
-                LayoutUpdate::SelectionChanged => self.ui.show(session)?,
+                LayoutUpdate::SelectionChanged => self.ui.select(session)?,
                 LayoutUpdate::Unchanged => {}
             }
         }

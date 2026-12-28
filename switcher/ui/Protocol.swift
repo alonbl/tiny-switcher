@@ -29,6 +29,7 @@ enum SwitcherMode: String, Decodable, Sendable {
 }
 
 enum Message: Decodable, Sendable {
+  case select(generation: UInt64, selected: Int)
   case prepare(mode: SwitcherMode, selected: Int, entries: [Entry], generation: UInt64)
   case show(mode: SwitcherMode, selected: Int, entries: [Entry], generation: UInt64)
   case hide
@@ -40,7 +41,7 @@ enum Message: Decodable, Sendable {
   case faviconAccess(available: Bool)
 
   private enum Command: String, Decodable {
-    case prepare, show, hide, permissions, error, notice, favicons
+    case prepare, show, select, hide, permissions, error, notice, favicons
     case resetPreviews = "resetpreviews"
     case faviconAccess = "faviconaccess"
   }
@@ -54,6 +55,10 @@ enum Message: Decodable, Sendable {
   init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     switch try values.decode(Command.self, forKey: .command) {
+    case .select:
+      self = .select(
+        generation: try values.decode(UInt64.self, forKey: .generation),
+        selected: try values.decode(Int.self, forKey: .selected))
     case .prepare:
       self = .prepare(
         mode: try values.decode(SwitcherMode.self, forKey: .mode),
@@ -85,6 +90,8 @@ enum Message: Decodable, Sendable {
 
   private func validate() throws {
     switch self {
+    case .select(let generation, let selected):
+      guard generation > 0, selected >= 0 else { throw UiError("Invalid selection") }
     case .show(_, let selected, let entries, let generation),
       .prepare(_, let selected, let entries, let generation):
       guard generation > 0,

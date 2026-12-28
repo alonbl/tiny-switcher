@@ -129,6 +129,23 @@ final class OverlayController: NSObject {
     panelMessage.frame = NSRect(x: 24, y: height / 2 - 30, width: width - 48, height: 60)
   }
 
+  func select(_ selected: Int, generation: UInt64) {
+    guard prepared, generation == sessionGeneration, cards.indices.contains(selected) else {
+      return
+    }
+    panelMessage.isHidden = true
+    updateSelection(selected)
+    if visible { previews.requestPreviews() }
+  }
+
+  private func updateSelection(_ selected: Int) {
+    guard selectedIndex != selected else { return }
+    cards[selectedIndex].select(false)
+    selectedIndex = selected
+    cards[selected].select(true)
+    rows.scrollToVisible(cards[selected].frame)
+  }
+
   func render(mode: SwitcherMode, entries: [Entry], selected: Int) {
     rendering = true
     defer { rendering = false }
@@ -139,12 +156,7 @@ final class OverlayController: NSObject {
     if !newSession, !entries.isEmpty, frame == requestedFrame, gridSize == scroll.contentSize,
       entries.elementsEqual(cards, by: { $0 == $1.entry })
     {
-      if selectedIndex != selected {
-        cards[selectedIndex].select(false)
-        selectedIndex = selected
-        cards[selected].select(true)
-        rows.scrollToVisible(cards[selected].frame)
-      }
+      updateSelection(selected)
       return
     }
     let previousSelection =

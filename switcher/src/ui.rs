@@ -86,6 +86,10 @@ fn notify_closed(sender: &SyncSender<Event>) {
 #[derive(Serialize)]
 #[serde(tag = "command", rename_all = "lowercase")]
 enum Message<'a> {
+    Select {
+        generation: u64,
+        selected: usize,
+    },
     Prepare {
         generation: u64,
         mode: Mode,
@@ -444,6 +448,16 @@ impl Ui {
 
     pub fn show(&mut self, session: &Session) -> Result<()> {
         self.update(session, Instant::now())
+    }
+
+    pub fn select(&mut self, session: &Session) -> Result<()> {
+        if session.entries.is_empty() {
+            return Ok(());
+        }
+        self.send(Message::Select {
+            generation: self.generation,
+            selected: session.selected,
+        })
     }
 
     fn update(&mut self, session: &Session, now: Instant) -> Result<()> {

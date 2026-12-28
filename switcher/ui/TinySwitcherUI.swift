@@ -34,6 +34,8 @@ final class SwitcherUI: NSObject, NSApplicationDelegate {
 
   func receive(_ message: Message) {
     switch message {
+    case .select(let generation, let selected):
+      overlay.select(selected, generation: generation)
     case .prepare(let mode, let selected, let entries, let generation):
       menuBar.clearNotice()
       overlay.sessionGeneration = generation

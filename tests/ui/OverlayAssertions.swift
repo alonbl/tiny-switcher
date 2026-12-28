@@ -49,7 +49,12 @@ extension SwitcherUI {
     guard ui.overlay.scroll.documentVisibleRect.origin == origin else {
       throw UiError("Replacing a closed selection moved the scrolled viewport")
     }
-    ui.overlay.render(mode: .allWindows, entries: entries, selected: entries.count - 1)
+    ui.receive(.select(generation: 2, selected: 1))
+    ui.receive(.select(generation: 1, selected: entries.count))
+    guard ui.overlay.selectedIndex == 0 else {
+      throw UiError("Accepted stale or invalid selection")
+    }
+    ui.receive(.select(generation: 1, selected: entries.count - 1))
     guard ui.overlay.scroll.documentVisibleRect.contains(ui.overlay.cards.last!.frame) else {
       throw UiError("Keyboard navigation did not reveal the new selection")
     }
