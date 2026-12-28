@@ -108,7 +108,7 @@ extension WindowCard {
     let images = FaviconImages()
     let card = WindowCard(entry: entry)
     var retries = 0
-    card.onFaviconRetry = { retries += 1 }
+    card.onFaviconRetry = { if $0 == 1 { retries += 1 } }
     func wait(_ condition: () -> Bool) async throws {
       let deadline = ProcessInfo.processInfo.systemUptime + 3
       while !condition() {
@@ -154,7 +154,7 @@ extension WindowCard {
       status: "Cache temporarily missing")
     let reopened = WindowCard(entry: entry)
     var reopenedRetries = 0
-    reopened.onFaviconRetry = { reopenedRetries += 1 }
+    reopened.onFaviconRetry = { _ in reopenedRetries += 1 }
     reopened.favicon(cacheMiss, images: images)
     try await wait { !reopened.browserBadge.isHidden }
     guard reopenedRetries == 0,

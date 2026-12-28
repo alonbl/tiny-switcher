@@ -72,7 +72,7 @@ pub(crate) enum Event {
     BrowserDocument(crate::browser_icons::Document),
     FaviconBatchDrained(u64),
     RequestFaviconAccess,
-    RetryFavicons(u64),
+    RetryFavicons(u64, u64),
     UiClosed,
 }
 
@@ -388,8 +388,9 @@ pub fn run() -> Result<()> {
                         Event::FaviconBatchDrained(generation) => {
                             app.browser_icons.drained(generation)
                         }
-                        Event::RetryFavicons(generation) => {
-                            app.browser_icons.retry(&app.ui, generation, Instant::now());
+                        Event::RetryFavicons(generation, page_id) => {
+                            app.browser_icons
+                                .retry(&app.ui, generation, page_id, Instant::now());
                         }
                         Event::BrowserDocument(document) => app.browser_icons.document(document),
                     }

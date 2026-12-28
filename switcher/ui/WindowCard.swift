@@ -31,7 +31,7 @@ final class WindowCard: NSView {
   private var faviconIdentity: FaviconIdentity?
   private var faviconRetryAt: TimeInterval?
   private var faviconError: String?
-  var onFaviconRetry: (() -> Void)?
+  var onFaviconRetry: ((UInt64) -> Void)?
   let closeButton = CloseButton()
   var onSelect: (() -> Void)?
   var onClose: (() -> Void)?
@@ -204,7 +204,13 @@ final class WindowCard: NSView {
     let identity = FaviconIdentity(
       pageID: result.pageID, digest: result.data.map { SHA256.hash(data: $0) },
       status: result.status)
-    guard faviconIdentity != identity || (faviconRetryAt.map { now >= $0 } ?? false) else { return }
+    if faviconIdentity == identity {
+      if let deadline = faviconRetryAt, now >= deadline, let pageID = result.pageID {
+        faviconRetryAt = now + 0.5
+        onFaviconRetry?(pageID)
+      }
+      return
+    }
     if result.pageID == nil || faviconIdentity?.pageID != result.pageID {
       clearFavicon()
     } else {
@@ -243,7 +249,7 @@ final class WindowCard: NSView {
           self.browserBadge.isHidden ? status : "Previous favicon; \(status)"
         if self.faviconError != status { log(status) }
         self.faviconError = status
-        self.onFaviconRetry?()
+        self.onFaviconRetry?(pageID)
       }
     }
   }

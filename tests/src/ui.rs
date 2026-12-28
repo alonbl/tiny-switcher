@@ -365,12 +365,13 @@ fn favicon_batch(generation: u64, count: u32) -> FaviconBatch {
 #[test]
 fn favicon_retry_protocol_requires_a_valid_generation() {
     assert!(matches!(
-        Response::parse(r#"{"command":"retryfavicons","generation":7}"#).unwrap(),
-        Event::RetryFavicons(7)
+        Response::parse(r#"{"command":"retryfavicons","generation":7,"page_id":9}"#).unwrap(),
+        Event::RetryFavicons(7, 9)
     ));
     for invalid in [
         r#"{"command":"retryfavicons"}"#,
-        r#"{"command":"retryfavicons","generation":0}"#,
+        r#"{"command":"retryfavicons","generation":0,"page_id":1}"#,
+        r#"{"command":"retryfavicons","generation":1,"page_id":0}"#,
         r#"{"command":"retryfavicons","generation":7,"pid":1}"#,
     ] {
         assert!(Response::parse(invalid).is_err());

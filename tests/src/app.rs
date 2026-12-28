@@ -142,19 +142,23 @@ fn favicon_image_retries_coalesce_and_reject_hidden_or_retired_sessions() {
     let generation = app.ui.generation();
     let now = Instant::now();
     let due = Some(now + Duration::from_millis(500));
-    assert_eq!(app.browser_icons.retry(&app.ui, generation, now), due);
+    assert_eq!(app.browser_icons.retry(&app.ui, generation, 1, now), due);
     assert_eq!(
         app.browser_icons
-            .retry(&app.ui, generation, now + Duration::from_millis(100)),
+            .retry(&app.ui, generation, 1, now + Duration::from_millis(100)),
         due
     );
     assert!(
         app.browser_icons
-            .retry(&app.ui, generation + 1, now)
+            .retry(&app.ui, generation + 1, 1, now)
             .is_none()
     );
     app.ui.hide().unwrap();
-    assert!(app.browser_icons.retry(&app.ui, generation, now).is_none());
+    assert!(
+        app.browser_icons
+            .retry(&app.ui, generation, 1, now)
+            .is_none()
+    );
 }
 
 #[test]

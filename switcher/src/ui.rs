@@ -254,15 +254,19 @@ enum Response {
     },
     Retryfavicons {
         generation: u64,
+        page_id: std::num::NonZeroU64,
     },
 }
 
 impl Response {
     fn parse(line: &str) -> Result<Event> {
         let action = match serde_json::from_str::<Self>(line)? {
-            Self::Retryfavicons { generation } => {
+            Self::Retryfavicons {
+                generation,
+                page_id,
+            } => {
                 ensure!(generation > 0, "Invalid favicon retry generation");
-                return Ok(Event::RetryFavicons(generation));
+                return Ok(Event::RetryFavicons(generation, page_id.get()));
             }
             Self::Select {
                 generation,

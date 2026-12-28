@@ -151,7 +151,7 @@ enum UiResponse {
   case loginItemUnregistered
   case mouse(MouseAction)
   case layout(LayoutResponse)
-  case retryFavicons(generation: UInt64)
+  case retryFavicons(generation: UInt64, pageID: UInt64)
 
   func encoded() throws -> Data {
     var data: Data
@@ -164,8 +164,8 @@ enum UiResponse {
     case .loginItemUnregistered: data = Data("LOGIN_ITEM_UNREGISTERED".utf8)
     case .mouse(let action): data = try JSONEncoder().encode(action)
     case .layout(let layout): data = try JSONEncoder().encode(layout)
-    case .retryFavicons(let generation):
-      data = try JSONEncoder().encode(FaviconRetry(generation: generation))
+    case .retryFavicons(let generation, let pageID):
+      data = try JSONEncoder().encode(FaviconRetry(generation: generation, pageID: pageID))
     }
     data.append(10)
     return data
@@ -175,6 +175,11 @@ enum UiResponse {
 struct FaviconRetry: Encodable {
   let command = "retryfavicons"
   let generation: UInt64
+  let pageID: UInt64
+  enum CodingKeys: String, CodingKey {
+    case command, generation
+    case pageID = "page_id"
+  }
 }
 
 struct LayoutResponse: Encodable, Equatable {

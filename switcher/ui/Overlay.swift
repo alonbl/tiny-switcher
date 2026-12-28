@@ -185,9 +185,9 @@ final class OverlayController: NSObject {
         return card
       } else {
         let card = WindowCard(entry: entry)
-        card.onFaviconRetry = { [weak self] in
+        card.onFaviconRetry = { [weak self] pageID in
           guard let self, self.prepared, self.sessionGeneration == token else { return }
-          self.output.send(.retryFavicons(generation: token))
+          self.output.send(.retryFavicons(generation: token, pageID: pageID))
         }
         card.onSelect = { [weak self, weak card] in
           guard let card else { return }
