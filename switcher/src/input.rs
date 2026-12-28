@@ -127,16 +127,16 @@ struct Keys {
     overlay_open: bool,
     swallowed: HashSet<i64>,
     forwarded: HashSet<i64>,
-    cycling: HashMap<i64, InputSequence>,
-    retired_cycles: HashSet<i64>,
+    repeating: HashMap<i64, InputSequence>,
+    retired_keys: HashSet<i64>,
     latest_cycle: InputSequence,
     cancelled_through: InputSequence,
 }
 
 impl Keys {
-    fn retire_cycles(&mut self) {
-        self.retired_cycles.extend(self.cycling.keys().copied());
-        self.cycling.clear();
+    fn retire_repeats(&mut self) {
+        self.retired_keys.extend(self.repeating.keys().copied());
+        self.repeating.clear();
     }
 
     fn recover(&mut self, down: impl Fn(i64) -> bool) {
@@ -146,23 +146,29 @@ impl Keys {
         self.latest_cycle = InputSequence::default();
         self.swallowed.retain(|key| down(*key));
         self.forwarded.retain(|key| down(*key));
-        self.retire_cycles();
-        self.retired_cycles.retain(|key| down(*key));
+        self.retire_repeats();
+        self.retired_keys.retain(|key| down(*key));
     }
 
     fn input(&mut self, action: Action) -> Result<Input> {
         let key = match action {
             Action::Cycle(Mode::AllWindows, _) => key::TAB,
             Action::Cycle(Mode::AppWindows, _) => key::GRAVE,
+            Action::Navigate(Direction::Left) => key::LEFT,
+            Action::Navigate(Direction::Right) => key::RIGHT,
+            Action::Navigate(Direction::Down) => key::DOWN,
+            Action::Navigate(Direction::Up) => key::UP,
             _ => return Input::new(action),
         };
-        let origin = self.cycling.entry(key).or_default();
+        let origin = self.repeating.entry(key).or_default();
         if *origin != InputSequence::default() {
             return Ok(Input::at_press(action, *origin));
         }
         let input = Input::new(action)?;
         *origin = input.sequence;
-        self.latest_cycle = input.sequence;
+        if matches!(action, Action::Cycle(..)) {
+            self.latest_cycle = input.sequence;
+        }
         Ok(input)
     }
 
@@ -174,9 +180,9 @@ impl Keys {
 
     fn cancel_through(&mut self, sequence: InputSequence) {
         if sequence > self.cancelled_through {
-            self.cycling.retain(|key, origin| {
+            self.repeating.retain(|key, origin| {
                 if *origin <= sequence {
-                    self.retired_cycles.insert(*key);
+                    self.retired_keys.insert(*key);
                     return false;
                 }
                 true
@@ -206,21 +212,21 @@ impl Keys {
     fn handle(&mut self, kind: u32, key: i64, flags: u64) -> (bool, Option<Action>) {
         if kind == KEY_UP {
             self.forwarded.remove(&key);
-            self.cycling.remove(&key);
-            self.retired_cycles.remove(&key);
+            self.repeating.remove(&key);
+            self.retired_keys.remove(&key);
             return (self.swallowed.remove(&key), None);
         }
         if kind == FLAGS_CHANGED && flags & CMD == 0 && self.active {
-            self.retire_cycles();
+            self.retire_repeats();
             self.active = false;
             return (false, Some(Action::Commit));
         }
         if kind != KEY_DOWN {
             return (false, None);
         }
-        if self.retired_cycles.contains(&key)
+        if self.retired_keys.contains(&key)
             || (!self.suppresses_input()
-                && (self.swallowed.contains(&key) || self.cycling.contains_key(&key)))
+                && (self.swallowed.contains(&key) || self.repeating.contains_key(&key)))
         {
             return (true, None);
         }
@@ -229,7 +235,7 @@ impl Keys {
                 return (true, None);
             }
             // The overlay can still be open when the next held shortcut repeats.
-            self.retire_cycles();
+            self.retire_repeats();
             self.active = false;
             self.swallow(key);
             let action = if key == key::ESCAPE {
@@ -251,7 +257,7 @@ impl Keys {
         {
             self.active = true;
             self.awaiting_open = true;
-            self.cycling.entry(key).or_default();
+            self.repeating.entry(key).or_default();
             self.swallow(key);
             return (
                 true,
@@ -274,6 +280,12 @@ impl Keys {
                 key::UP => Some(Direction::Up),
                 _ => None,
             };
+            if direction.is_some() {
+                if self.forwarded.contains(&key) {
+                    return (true, None);
+                }
+                self.repeating.entry(key).or_default();
+            }
             return (true, direction.map(Action::Navigate));
         }
         self.forwarded.insert(key);

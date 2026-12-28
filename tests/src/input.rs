@@ -135,6 +135,53 @@ fn command_release_retires_held_shortcuts_across_a_new_gesture() {
 }
 
 #[test]
+fn held_arrows_repeat_only_during_their_original_gesture() {
+    for (arrow, direction) in [
+        (key::LEFT, Direction::Left),
+        (key::RIGHT, Direction::Right),
+        (key::DOWN, Direction::Down),
+        (key::UP, Direction::Up),
+    ] {
+        for (kind, key, flags) in [
+            (FLAGS_CHANGED, 0, 0),
+            (KEY_DOWN, key::ESCAPE, CMD),
+            (KEY_DOWN, key::RETURN, CMD),
+        ] {
+            let mut keys = Keys::default();
+            keys.handle(KEY_DOWN, key::TAB, CMD);
+            keys.set_overlay_open(true);
+            let navigation = (true, Some(Action::Navigate(direction)));
+            assert_eq!(keys.handle(KEY_DOWN, arrow, CMD), navigation);
+            assert_eq!(keys.handle(KEY_DOWN, arrow, CMD), navigation);
+            keys.handle(kind, key, flags);
+            keys.set_overlay_open(false);
+            keys.handle(KEY_DOWN, key::GRAVE, CMD);
+            assert_eq!(keys.handle(KEY_DOWN, arrow, CMD), (true, None));
+            assert_eq!(keys.handle(KEY_UP, arrow, CMD), (true, None));
+            assert_eq!(keys.handle(KEY_DOWN, arrow, CMD), navigation);
+        }
+    }
+}
+
+#[test]
+fn mouse_selection_retires_queued_and_held_arrow_repeats() {
+    let mut keys = Keys::default();
+    keys.set_overlay_open(true);
+    let (_, action) = keys.handle(KEY_DOWN, key::DOWN, CMD);
+    let press = keys.input(action.unwrap()).unwrap();
+    let click = next_sequence().unwrap();
+    let (_, action) = keys.handle(KEY_DOWN, key::DOWN, CMD);
+    assert_eq!(
+        keys.input(action.unwrap()).unwrap().sequence,
+        press.sequence
+    );
+    keys.cancel_through(click);
+    keys.handle(KEY_DOWN, key::TAB, CMD);
+    assert_eq!(keys.handle(KEY_DOWN, key::DOWN, CMD), (true, None));
+    assert_eq!(keys.handle(KEY_UP, key::DOWN, CMD), (true, None));
+}
+
+#[test]
 fn arrows_navigate_and_other_keys_are_blocked_until_the_overlay_closes() {
     let mut keys = Keys::default();
     keys.handle(10, 48, CMD);
