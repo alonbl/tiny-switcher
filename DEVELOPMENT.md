@@ -236,6 +236,11 @@ Failed initialization and application or window notification subscriptions retry
 at most once every two seconds, without replacing successful subscriptions.
 Window retries follow retained AX handles and stop on closure. Workspace recovery
 rearms window subscriptions as the reconciliation cursor verifies each handle.
+Window notification registrations carry the PID and WindowServer ID in the
+opaque 64-bit AX callback context. Title, minimize, restore and destruction
+events coalesce by key on the main run loop (up to 1024 distinct pending keys).
+The core verifies the retained target and refreshes only that window, yielding
+between windows after 10 ms. Workspace recovery discards pre-sleep changes.
 When focus notifications recover, a fresh focused-window read resynchronizes
 the foreground app; missed historical focus order is not reconstructed.
 The focus-transition guard also ignores intermediate activations of other apps

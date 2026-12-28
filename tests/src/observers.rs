@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn window_callbacks_coalesce_before_dispatch_and_recovery_discards_old_notifications() {
+    let first = WindowKey {
+        pid: 42,
+        id: u32::MAX,
+    };
+    let second = WindowKey { pid: 43, ..first };
+    let notify = |key| unsafe {
+        ax_notification(
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null(),
+            window_context(key),
+        )
+    };
+    for _ in 0..2048 {
+        notify(first);
+    }
+    notify(second);
+    assert_eq!(next_changed(), Some(first));
+    assert_eq!(next_changed(), Some(second));
+    assert_eq!(next_changed(), None);
+    notify(first);
+    assert_eq!(next_changed(), Some(first));
+    notify(second);
+    super::super::Tracker::default().resume();
+    assert_eq!(next_changed(), None);
+}
+
+#[test]
 fn failed_focus_subscription_retries_without_readding_successful_notifications() {
     let now = Instant::now();
     let mut subscriptions = Subscriptions::new(now);

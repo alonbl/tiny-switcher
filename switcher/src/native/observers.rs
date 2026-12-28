@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::Ordering;
@@ -18,7 +20,55 @@ use super::{
     Element, Id, OwnedCf, ax_result, class, focused, focused_window_id, frontmost, string,
     workspace,
 };
-use crate::{Event, STOP, emit};
+use crate::{Event, STOP, emit, model::WindowKey};
+
+#[derive(Default)]
+struct ChangedWindows {
+    pending: HashSet<WindowKey>,
+    queue: VecDeque<WindowKey>,
+}
+
+// AX callbacks and the reconciliation cursor both run on the owning run loop.
+thread_local! {
+    static CHANGED: RefCell<ChangedWindows> = RefCell::default();
+}
+
+pub(super) fn next_changed() -> Option<WindowKey> {
+    CHANGED.with_borrow_mut(|changes| {
+        let key = changes.queue.pop_front()?;
+        changes.pending.remove(&key);
+        Some(key)
+    })
+}
+
+pub(super) fn reset_changes() {
+    CHANGED.with_borrow_mut(|changes| *changes = ChangedWindows::default());
+}
+
+// AX returns this opaque registration value unchanged, even when the element
+// has been destroyed. It contains only the two 32-bit IDs, never a reference.
+fn window_context(key: WindowKey) -> *mut c_void {
+    ptr::without_provenance_mut(((key.pid as usize) << 32) | key.id as usize)
+}
+
+fn mark_changed(context: *mut c_void) {
+    let key = WindowKey {
+        pid: (context.addr() >> 32) as i32,
+        id: context.addr() as u32,
+    };
+    CHANGED.with_borrow_mut(|changes| {
+        if changes.pending.contains(&key) {
+            return;
+        }
+        if changes.queue.len() >= 1024 {
+            eprintln!("tiny-switcher: window notification queue full; stopping");
+            STOP.store(true, Ordering::Relaxed);
+            return;
+        }
+        changes.pending.insert(key);
+        changes.queue.push_back(key);
+    });
+}
 
 #[derive(Clone)]
 pub(super) struct Subscriptions {
@@ -94,15 +144,15 @@ pub(super) struct Observer {
 }
 
 impl Observer {
-    fn subscribe(raw: AXObserverRef, element: &Element, name: &str) -> AXError {
+    fn subscribe(
+        raw: AXObserverRef,
+        element: &Element,
+        name: &str,
+        context: *mut c_void,
+    ) -> AXError {
         let name = CFString::new(name);
         unsafe {
-            AXObserverAddNotification(
-                raw,
-                element.raw(),
-                name.as_concrete_TypeRef(),
-                ptr::null_mut(),
-            )
+            AXObserverAddNotification(raw, element.raw(), name.as_concrete_TypeRef(), context)
         }
     }
 
@@ -112,13 +162,13 @@ impl Observer {
             .subscriptions
             .get_or_insert_with(|| Subscriptions::window(now))
             .retry(window.key.pid, now, |name| {
-                Self::subscribe(self.raw, &window.element, name)
+                Self::subscribe(self.raw, &window.element, name, window_context(window.key))
             });
     }
 
     pub(super) fn retry(&mut self, pid: i32, app: &Element) {
         let recovered = self.subscriptions.retry(pid, Instant::now(), |name| {
-            Self::subscribe(self.raw, app, name)
+            Self::subscribe(self.raw, app, name, ptr::null_mut())
         });
         if recovered {
             Self::resync_focus(pid);
@@ -158,8 +208,12 @@ unsafe extern "C" fn ax_notification(
     _: AXObserverRef,
     element: AXUIElementRef,
     notification: CFStringRef,
-    _: *mut c_void,
+    context: *mut c_void,
 ) {
+    if !context.is_null() {
+        mark_changed(context);
+        return;
+    }
     let mut pid = 0;
     if let Err(error) = ax_result(
         unsafe { AXUIElementGetPid(element, &mut pid) },
@@ -175,6 +229,7 @@ unsafe extern "C" fn ax_notification(
                 let identity = Element::new(OwnedCf(unsafe { CFRetain(element.cast()) }))
                     .and_then(|element| element.window_id());
                 emit(Event::Focus(pid, focused_window_id(pid, identity)));
+                return;
             }
             Ok(_) => {}
             Err(error) => eprintln!("tiny-switcher: {error:#}"),

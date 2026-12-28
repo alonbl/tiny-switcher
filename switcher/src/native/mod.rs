@@ -347,20 +347,24 @@ impl WindowCache {
     }
 }
 
+fn replace_window(existing: &mut Window, mut update: Window) {
+    if unsafe { CFEqual(existing.element.raw().cast(), update.element.raw().cast()) } != 0 {
+        update.subscriptions = existing.subscriptions.take();
+    }
+    if update.document_retry_at.is_some() && update.title == existing.title {
+        update.document_url.clone_from(&existing.document_url);
+        update.page_id = existing.page_id;
+        if existing.document_retry_at.is_some() {
+            update.document_retry_at = existing.document_retry_at;
+        }
+    }
+    *existing = update;
+}
+
 fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) {
-    for mut update in updates {
+    for update in updates {
         if let Some(existing) = cached.by_key_mut(update.key) {
-            if unsafe { CFEqual(existing.element.raw().cast(), update.element.raw().cast()) } != 0 {
-                update.subscriptions = existing.subscriptions.take();
-            }
-            if update.document_retry_at.is_some() && update.title == existing.title {
-                update.document_url.clone_from(&existing.document_url);
-                update.page_id = existing.page_id;
-                if existing.document_retry_at.is_some() {
-                    update.document_retry_at = existing.document_retry_at;
-                }
-            }
-            *existing = update;
+            replace_window(existing, update);
         } else {
             cached.positions.insert(update.key, cached.items.len());
             cached.items.push(update);
@@ -739,8 +743,35 @@ impl Tracker {
                 ));
             }
         });
+        self.refresh_changed_windows();
         if self.reconciliation.is_empty() {
             self.recovering = false;
+        }
+    }
+
+    fn refresh_changed_windows(&mut self) {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(10) {
+            let Some(key) = observers::next_changed() else {
+                break;
+            };
+            let Some(app) = self.apps.get_mut(&key.pid) else {
+                continue;
+            };
+            self.closed_windows.extend(retain_live_window(
+                &mut app.windows,
+                key,
+                self.recovering,
+                |cached| {
+                    if !cached.is_live()? {
+                        return Ok(false);
+                    }
+                    let update = window(cached.element.clone(), &app.info)?;
+                    ensure!(update.key == key, "Changed AX window identity");
+                    replace_window(cached, update);
+                    Ok(true)
+                },
+            ));
         }
     }
 
@@ -749,6 +780,7 @@ impl Tracker {
     }
 
     pub fn resume(&mut self) {
+        observers::reset_changes();
         for app in self.apps.values_mut() {
             if app.retry_at.is_some() {
                 app.retry_at = Some(Instant::now());
