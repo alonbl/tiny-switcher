@@ -172,6 +172,32 @@ fn discovery_does_not_turn_a_fallback_highlight_into_a_switch() {
 }
 
 #[test]
+fn no_op_navigation_does_not_confirm_a_fallback_highlight() {
+    let mut session = Session::new(Mode::AllWindows, vec![entry(1, 10)], false, false).unwrap();
+    let mut placeholder = entry(1, 10);
+    placeholder.window_id = None;
+    session.refresh(vec![placeholder.clone()]);
+    for direction in [Direction::Left, Direction::Right, Direction::Up] {
+        assert!(!session.navigate(direction).unwrap());
+        assert!(session.commit_target().is_none());
+    }
+    let other = Entry {
+        pid: 2,
+        ..placeholder.clone()
+    };
+    session.refresh(vec![placeholder, other]);
+    session.set_columns(NonZeroUsize::new(2).unwrap());
+    assert!(session.commit_target().is_none());
+    for direction in [Direction::Down, Direction::Up] {
+        assert!(!session.navigate(direction).unwrap());
+        assert!(session.commit_target().is_none());
+    }
+    session.set_columns(NonZeroUsize::MIN);
+    assert!(session.navigate(Direction::Down).unwrap());
+    assert_eq!(session.commit_target().unwrap().pid, 2);
+}
+
+#[test]
 fn arrows_follow_grid_rows_and_wrap_across_partial_edges() {
     let mut session = Session::new(
         Mode::AllWindows,

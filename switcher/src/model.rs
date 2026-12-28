@@ -291,7 +291,7 @@ impl Session {
 
     pub fn step(&mut self, reverse: bool) {
         let count = self.entries.len();
-        if count == 0 {
+        if count <= 1 {
             return;
         }
         self.implicit_selection = false;
@@ -379,9 +379,12 @@ impl Session {
             Direction::Left => self.step(true),
             Direction::Right => self.step(false),
             Direction::Up | Direction::Down => {
-                self.implicit_selection = false;
                 let columns = columns.get();
                 let rows = self.entries.len().div_ceil(columns);
+                if rows == 1 {
+                    return;
+                }
+                self.implicit_selection = false;
                 let row = self.selected / columns;
                 let column = self.selected % columns;
                 let next_row = match direction {
