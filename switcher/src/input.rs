@@ -4,6 +4,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::mpsc::SyncSender;
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use anyhow::{Result, anyhow};
 use core_foundation_sys::base::CFRelease;
@@ -94,16 +95,22 @@ unsafe extern "C" {
 pub struct Input {
     pub action: Action,
     pub sequence: InputSequence,
+    pub pressed_at: Instant,
     pub uptime_ns: u64,
 }
 
 impl Input {
     pub fn new(action: Action) -> Result<Self> {
-        Ok(Self {
+        Ok(Self::at_press(action, next_sequence()?))
+    }
+
+    fn at_press(action: Action, sequence: InputSequence) -> Self {
+        Self {
             action,
-            sequence: next_sequence()?,
+            sequence,
+            pressed_at: Instant::now(),
             uptime_ns: unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) },
-        })
+        }
     }
 
     pub fn is_cancelled(self) -> bool {
@@ -139,11 +146,7 @@ impl Keys {
             && repeating
             && self.latest_cycle != InputSequence::default()
         {
-            Input {
-                action,
-                sequence: self.latest_cycle,
-                uptime_ns: unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) },
-            }
+            Input::at_press(action, self.latest_cycle)
         } else {
             Input::new(action)?
         };

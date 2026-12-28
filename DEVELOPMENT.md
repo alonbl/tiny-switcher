@@ -294,6 +294,7 @@ enumeration take turns sharing a 10 ms budget. Reads resume between AX calls
 on the owning thread, rotating between sources even during partial reads.
 The first foreground enumeration gets priority. While it is outstanding,
 the core queues the gesture, including early release, for up to two seconds.
+The overlay delay starts at the original key press, not at inventory completion.
 Individual operations can exceed that
 budget; AX reads have a 200 ms timeout. Input is processed between batches.
 The overlay skips rebuilding candidates when the tracker revision is unchanged.

@@ -96,7 +96,7 @@ impl App {
             self.tracker.prioritize_startup(pid);
             self.switching.startup = Some(PendingStartup {
                 pid,
-                deadline: Instant::now() + STARTUP_TIMEOUT,
+                deadline: input.pressed_at + STARTUP_TIMEOUT,
             });
             self.switching.pending_actions.push_front(input);
             return Ok(());
@@ -120,7 +120,7 @@ impl App {
             if replacing {
                 self.ui.replace_session(session)?;
             } else {
-                self.ui.begin_session(session, Instant::now())?;
+                self.ui.begin_session(session, input.pressed_at)?;
             }
         } else {
             self.ui.error(match mode {

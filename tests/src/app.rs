@@ -151,7 +151,8 @@ fn shortcut_before_initial_inventory_reaches_swift_after_the_first_batch() {
             last_permissions: None,
         };
         let mut batch = EventBatch::default();
-        let input = Input::new(Action::Cycle(mode, false)).unwrap();
+        let mut input = Input::new(Action::Cycle(mode, false)).unwrap();
+        input.pressed_at = now - Duration::from_millis(350);
         assert!(
             app.handle_event(
                 Event::Input(input),
@@ -168,8 +169,7 @@ fn shortcut_before_initial_inventory_reaches_swift_after_the_first_batch() {
         app.finish_batch(batch, &mut Controls, &mut maintenance, now)
             .unwrap();
         expect_layout(&mut app, &events);
-        app.maintain(&mut maintenance, now + Duration::from_secs(1), || true)
-            .unwrap();
+        app.maintain(&mut maintenance, now, || true).unwrap();
         expect_selection(&app, &events, 20);
         app.action(Action::Cancel).unwrap();
     }
