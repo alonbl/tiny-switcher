@@ -12,18 +12,17 @@ final class SwitcherUI: NSObject, NSApplicationDelegate {
     loginItem: any LoginItemManaging = LoginItem(),
     pasteboard: NSPasteboard = .general,
     openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
-    responseOutput: @escaping (Data) throws -> Void = {
-      try FileHandle.standardOutput.write(contentsOf: $0)
-    }
+    responseOutput: ((Data) throws -> Void)? = nil
   ) {
-    output = ResponseOutput(write: responseOutput)
+    output =
+      responseOutput.map(ResponseOutput.init(write:)) ?? ResponseOutput(pipe: .standardOutput)
     let overlay = OverlayController(capture: capture, output: output)
     self.overlay = overlay
     menuBar = MenuBarController(
       capture: capture, loginItem: loginItem, pasteboard: pasteboard,
       openURL: openURL, output: output, onNotice: { [weak overlay] in overlay?.setNotice($0) })
     super.init()
-    output.onFailure = { [weak menuBar] in menuBar?.showNotice($0) }
+    output.onFailure = { [weak menuBar] message in menuBar?.showNotice(message) }
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -60,27 +59,6 @@ final class SwitcherUI: NSObject, NSApplicationDelegate {
       overlay.applyFavicons(icons, generation: generation)
     case .faviconAccess(let available):
       menuBar.reportFaviconAccess(available)
-    }
-  }
-}
-
-@MainActor
-final class ResponseOutput {
-  private let write: (Data) throws -> Void
-  var onFailure: ((String) -> Void)?
-
-  init(write: @escaping (Data) throws -> Void) {
-    self.write = write
-  }
-
-  @discardableResult
-  func send(_ response: UiResponse) -> Bool {
-    do {
-      try write(response.encoded())
-      return true
-    } catch {
-      onFailure?("Cannot send UI response: \(error)")
-      return false
     }
   }
 }

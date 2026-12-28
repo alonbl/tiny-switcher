@@ -1,5 +1,93 @@
 import Foundation
 
+@MainActor
+final class ResponseOutput {
+  private let write: ((Data) throws -> Void)?
+  private let channel: DispatchIO?
+  private let capacity: Int
+  private var pending = 0
+  private var finishing: (() -> Void)?
+  private var failed = false
+  private var watchdog: Task<Void, Never>?
+  var onFailure: ((String) -> Void)?
+
+  init(write: @escaping (Data) throws -> Void) {
+    self.write = write
+    channel = nil
+    capacity = 1
+  }
+
+  init(pipe: FileHandle, capacity: Int = 256) {
+    write = nil
+    self.capacity = capacity
+    channel = DispatchIO(type: .stream, fileDescriptor: pipe.fileDescriptor, queue: .main) {
+      [pipe] _ in withExtendedLifetime(pipe) {}
+    }
+  }
+
+  @discardableResult
+  func send(_ response: UiResponse, delivered: @escaping @MainActor () -> Void = {}) -> Bool {
+    guard !failed, finishing == nil else { return false }
+    do {
+      let data = try response.encoded()
+      if let write {
+        try write(data)
+        delivered()
+        return true
+      }
+      guard let channel, pending < capacity else { throw UiError("UI response queue full") }
+      pending += 1
+      if pending == 1 { watchProgress() }
+      let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
+      channel.write(offset: 0, data: bytes, queue: .main) { done, _, error in
+        guard done else { return }
+        MainActor.assumeIsolated {
+          guard !self.failed else { return }
+          guard error == 0 else {
+            self.fail(POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO))
+            return
+          }
+          self.pending -= 1
+          if self.finishing == nil || self.pending == 0 { self.watchProgress() }
+          delivered()
+          if self.pending == 0 { self.finishing?() }
+        }
+      }
+      return true
+    } catch {
+      fail(error)
+      return false
+    }
+  }
+
+  func finish(_ completion: @escaping () -> Void) {
+    guard finishing == nil, !failed else { return }
+    finishing = completion
+    channel?.close()
+    watchProgress()
+    if pending == 0 { completion() }
+  }
+
+  private func watchProgress() {
+    watchdog?.cancel()
+    guard pending > 0 else { return }
+    watchdog = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(1)) } catch { return }
+      guard !Task.isCancelled else { return }
+      self?.fail(UiError("UI response write timed out"))
+    }
+  }
+
+  private func fail(_ error: Error) {
+    if channel != nil {
+      failed = true
+      watchdog?.cancel()
+      channel?.close(flags: .stop)
+    }
+    onFailure?("Cannot send UI response: \(error)")
+  }
+}
+
 struct IPCReader {
   static let maximumMessageBytes = 1024 * 1024
   private let read: () throws -> Data

@@ -1,5 +1,75 @@
 import Foundation
 
+extension ResponseOutput {
+  static func testPipe() async throws {
+    let pipe = Pipe()
+    let output = ResponseOutput(pipe: pipe.fileHandleForWriting)
+    var delivered = false
+    var finished = false
+    var failure: String?
+    output.onFailure = { failure = $0 }
+    guard output.send(.ready), output.send(.requestAccessibility, delivered: { delivered = true }),
+      output.send(.quit), !delivered
+    else { throw UiError("Responses were not queued asynchronously") }
+    output.finish { finished = true }
+    guard !finished, !output.send(.ready) else {
+      throw UiError("Output did not seal before draining")
+    }
+    for _ in 0..<200 where !finished && failure == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let reader = pipe.fileHandleForReading.fileDescriptor
+    var bytes = [UInt8](repeating: 0, count: 128)
+    guard fcntl(reader, F_SETFL, O_NONBLOCK) == 0 else {
+      throw UiError("Cannot configure test pipe")
+    }
+    let count = Darwin.read(reader, &bytes, bytes.count)
+    guard finished, delivered, failure == nil, count > 0,
+      bytes.prefix(count).elementsEqual("READY\nREQUEST_ACCESSIBILITY\nQUIT\n".utf8)
+    else { throw UiError(failure ?? "Output did not drain in order") }
+
+    let full = Pipe()
+    let bounded = ResponseOutput(pipe: full.fileHandleForWriting, capacity: 1)
+    bounded.onFailure = { failure = $0 }
+    guard bounded.send(.ready), !bounded.send(.quit), failure?.contains("queue full") == true,
+      !bounded.send(.ready)
+    else { throw UiError("Output overflow did not fail the channel") }
+
+    let broken = Pipe()
+    try broken.fileHandleForReading.close()
+    let closed = ResponseOutput(pipe: broken.fileHandleForWriting)
+    failure = nil
+    delivered = false
+    closed.onFailure = { failure = $0 }
+    closed.send(.requestAccessibility) { delivered = true }
+    for _ in 0..<200 where failure == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    guard !delivered, failure?.contains("Cannot send UI response") == true, !closed.send(.quit)
+    else { throw UiError("Broken output was reported as delivered") }
+
+    let stalled = Pipe()
+    defer { withExtendedLifetime(stalled) {} }
+    let writer = stalled.fileHandleForWriting.fileDescriptor
+    guard fcntl(writer, F_SETFL, O_NONBLOCK) == 0 else {
+      throw UiError("Cannot configure test pipe")
+    }
+    while Darwin.write(writer, bytes, bytes.count) > 0 {}
+    guard errno == EAGAIN else { throw UiError("Cannot fill test pipe") }
+    let blocked = ResponseOutput(pipe: stalled.fileHandleForWriting)
+    failure = nil
+    blocked.onFailure = { failure = $0 }
+    blocked.send(.quit)
+    blocked.finish { delivered = true }
+    for _ in 0..<200 where failure == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    guard !delivered, failure?.contains("timed out") == true else {
+      throw UiError("Stalled output did not bound shutdown")
+    }
+  }
+}
+
 private final class DeliveryProgress: @unchecked Sendable {
   private let lock = NSLock()
   private var completed = 0

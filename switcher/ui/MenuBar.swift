@@ -192,13 +192,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
   }
 
   @objc private func openAccessibility() {
-    guard output.send(.requestAccessibility) else { return }
-    openPrivacy("Privacy_Accessibility")
+    output.send(.requestAccessibility) { [weak self] in self?.openPrivacy("Privacy_Accessibility") }
   }
 
   @objc private func openInputMonitoring() {
-    guard output.send(.requestInputMonitoring) else { return }
-    openPrivacy("Privacy_ListenEvent")
+    output.send(.requestInputMonitoring) { [weak self] in self?.openPrivacy("Privacy_ListenEvent") }
   }
 
   @objc private func openFaviconAccess() {
@@ -228,8 +226,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
   }
 
   @objc private func quit() {
-    output.send(.quit)
-    NSApplication.shared.terminate(nil)
+    if output.send(.quit) {
+      output.finish { NSApplication.shared.terminate(nil) }
+    }
   }
 
   func clearNotice() {

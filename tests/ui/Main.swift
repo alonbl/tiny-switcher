@@ -24,6 +24,10 @@ struct Main {
     app.setActivationPolicy(.accessory)
     if CommandLine.arguments.dropFirst().first == "--overlay-fixture" {
       let fixture = SwitcherUI(capture: FixtureCapture())
+      fixture.output.onFailure = { message in
+        log(message)
+        exit(1)
+      }
       app.delegate = fixture
       DispatchQueue.global(qos: .userInitiated).async {
         var reader = IPCReader(descriptor: STDIN_FILENO)
@@ -43,7 +47,7 @@ struct Main {
                     pid: entry.pid, windowID: entry.windowID)))
             default: break
             }
-          case .success(.none): app.terminate(nil)
+          case .success(.none): fixture.output.finish { app.terminate(nil) }
           case .failure(let error):
             log("Overlay fixture: \(error)")
             exit(1)
@@ -70,6 +74,7 @@ struct Main {
         try Message.testDecoding()
         try IPCReader.testFraming()
         try await IPCReader.testDelivery()
+        try await ResponseOutput.testPipe()
         try ui.testStatusTooltipLifecycle()
         try await ui.testCopyVersionInformation()
         try ui.testProjectPage()

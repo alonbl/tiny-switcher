@@ -32,6 +32,10 @@ struct TinySwitcherUI {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let ui = SwitcherUI(capture: Capture())
+    ui.output.onFailure = { message in
+      log(message)
+      exit(1)
+    }
     app.delegate = ui
     DispatchQueue.global(qos: .userInitiated).async {
       var reader = IPCReader(descriptor: STDIN_FILENO)
@@ -40,7 +44,7 @@ struct TinySwitcherUI {
         case .success(.some(let message)):
           ui.receive(message)
         case .success(.none):
-          app.terminate(nil)
+          ui.output.finish { app.terminate(nil) }
         case .failure(let error):
           log("Invalid IPC: \(error)")
           exit(1)

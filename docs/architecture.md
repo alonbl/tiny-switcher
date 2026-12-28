@@ -88,6 +88,10 @@ shortcuts, mode changes, arrow navigation and early release.
   explicitly. Swift's input worker waits for each main-thread delivery before
   reading the next message, including EOF, so pending UI callbacks cannot grow
   without bound. Only the worker waits, never the AppKit main thread.
+  A Dispatch I/O stream writes responses in order with at most 256 outstanding.
+  Menu quit and input EOF seal the stream and drain accepted responses before
+  exit. Overflow, write errors, a second without progress or a drain exceeding
+  one second fail the helper.
   UI EOF terminates the helper. UI quit or transport failure signals the core
   independently of the event backlog, retiring queued gestures and handoffs.
   A menu quit sends `QUIT`. Unexpected helper EOF, transport errors and
