@@ -25,6 +25,7 @@ extension Message {
       #"{"command":"show","mode":"unknown","generation":1,"selected":0,"entries":[]}"#,
       #"{"command":"show","mode":"all_windows","selected":0,"entries":[]}"#,
       #"{"command":"show","mode":"all_windows","generation":1,"selected":1,"entries":[]}"#,
+      #"{"command":"show","mode":"all_windows","generation":1,"selected":1,"entries":[{"pid":1,"window_id":1,"title":"A","app_name":"Test","minimized":false,"closed":false}]}"#,
       #"{"command":"show","mode":"all_windows","generation":0,"selected":0,"entries":[]}"#,
       #"{"command":"permissions","input_monitoring_required":null}"#,
       #"{"command":"error"}"#,

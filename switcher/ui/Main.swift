@@ -37,10 +37,7 @@ struct TinySwitcherUI {
       reader.deliver { result in
         switch result {
         case .success(.some(let message)):
-          do { try ui.receive(message) } catch {
-            log("\(error)")
-            exit(1)
-          }
+          ui.receive(message)
         case .success(.none):
           app.terminate(nil)
         case .failure(let error):

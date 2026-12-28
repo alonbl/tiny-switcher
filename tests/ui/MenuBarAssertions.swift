@@ -40,13 +40,13 @@ extension SwitcherUI {
         Message.prepare(mode: .allWindows, selected: 0, entries: [entry], generation: generation),
         .show(mode: .allWindows, selected: 0, entries: [entry], generation: generation),
       ] {
-        try ui.receive(command)
+        ui.receive(command)
         guard button.toolTip == nil, ui.notice.isHidden else {
           throw UiError("Preparing or showing the switcher armed a menu-bar tooltip")
         }
       }
       for command in [Message.notice(message), .error(message)] {
-        try ui.receive(command)
+        ui.receive(command)
         guard button.toolTip == nil, !ui.notice.isHidden,
           ui.notice.title == message, ui.notice.toolTip == message
         else {
@@ -54,7 +54,7 @@ extension SwitcherUI {
         }
       }
       guard !ui.panel.isVisible else { throw UiError("Error left the overlay visible") }
-      try ui.receive(.hide)
+      ui.receive(.hide)
       guard button.toolTip == nil, ui.notice.isHidden,
         button.accessibilityLabel() == "tiny-switcher"
       else {

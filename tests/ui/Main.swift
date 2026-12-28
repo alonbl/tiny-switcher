@@ -26,12 +26,6 @@ struct Main {
         else {
           throw UiError("UTF-8/JSON round trip failed")
         }
-        let invalid = Message.show(
-          mode: .allWindows, selected: 3, entries: entries, generation: 1)
-        do {
-          try invalid.validate()
-          throw UiError("Out-of-range selection accepted")
-        } catch let error as UiError where error.description == "Invalid show message" {}
         try Message.testDecoding()
         try IPCReader.testFraming()
         try await IPCReader.testDelivery()

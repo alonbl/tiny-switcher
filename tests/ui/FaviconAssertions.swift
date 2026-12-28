@@ -226,14 +226,14 @@ extension SwitcherUI {
         pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
         minimized: false, closed: false, fullscreen: nil)
     }
-    try ui.receive(.prepare(mode: .allWindows, selected: 0, entries: entries, generation: 1))
+    ui.receive(.prepare(mode: .allWindows, selected: 0, entries: entries, generation: 1))
     let icons = entries.map {
       Favicon(
         pid: $0.pid, windowID: $0.windowID!, pageID: UInt64($0.windowID!), data: data,
         status: "Firefox page favicon")
     }
     for icon in icons {
-      try ui.receive(.favicons(generation: 1, icons: [icon]))
+      ui.receive(.favicons(generation: 1, icons: [icon]))
     }
     let deadline = ProcessInfo.processInfo.systemUptime + 3
     while ui.cards.contains(where: { $0.browserBadge.isHidden }) {
@@ -246,21 +246,21 @@ extension SwitcherUI {
     ui.render(mode: .allWindows, entries: entries.reversed(), selected: 1)
     let miss = Favicon(
       pid: getpid(), windowID: 1, pageID: nil, data: nil, status: "Unavailable")
-    try ui.receive(.favicons(generation: 2, icons: [miss]))
+    ui.receive(.favicons(generation: 2, icons: [miss]))
     guard ui.cards[1].icon.image === firstIcon else { throw UiError("Stale favicon accepted") }
-    try ui.receive(.favicons(generation: 1, icons: [miss]))
+    ui.receive(.favicons(generation: 1, icons: [miss]))
     guard ui.cards[1].browserBadge.isHidden, !ui.cards[0].browserBadge.isHidden else {
       throw UiError("Favicon delivery did not follow the reordered window")
     }
     ui.render(mode: .allWindows, entries: [entries[1]], selected: 0)
-    try ui.receive(.favicons(generation: 1, icons: [icons[0]]))
+    ui.receive(.favicons(generation: 1, icons: [icons[0]]))
     ui.render(mode: .allWindows, entries: entries, selected: 0)
     try await Task.sleep(for: .milliseconds(20))
     guard ui.cards[0].browserBadge.isHidden, !ui.cards[1].browserBadge.isHidden else {
       throw UiError("A removed window's favicon was replayed after reinsertion")
     }
     ui.hide()
-    try ui.receive(.favicons(generation: 1, icons: icons))
+    ui.receive(.favicons(generation: 1, icons: icons))
     ui.sessionGeneration = 2
     ui.render(mode: .allWindows, entries: entries, selected: 0)
     try await Task.sleep(for: .milliseconds(20))

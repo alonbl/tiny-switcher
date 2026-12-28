@@ -164,9 +164,9 @@ extension SwitcherUI {
     let previousSession = ui.sessionGeneration
     let previousClears = fixture.clears
     fixture.paused = true
-    try ui.receive(reset)
+    ui.receive(reset)
     try await waitUntil { ui.inFlight != nil }
-    try ui.receive(reset)
+    ui.receive(reset)
     guard ui.visible, ui.sessionGeneration == previousSession,
       ui.generation != previousGeneration, fixture.clears == previousClears + 2,
       ui.cards[0].preview.image === previousImage
@@ -198,8 +198,8 @@ extension SwitcherUI {
         pid: getpid(), windowID: UInt32($0), title: "Fixture \($0)", appName: "Test",
         minimized: false, closed: false, fullscreen: nil)
     }
-    try ui.receive(.prepare(mode: .allWindows, selected: 0, entries: entries, generation: 1))
-    try ui.receive(.prepare(mode: .allWindows, selected: 1, entries: entries, generation: 1))
+    ui.receive(.prepare(mode: .allWindows, selected: 0, entries: entries, generation: 1))
+    ui.receive(.prepare(mode: .allWindows, selected: 1, entries: entries, generation: 1))
     await Task.yield()
     guard !ui.visible, !ui.panel.isVisible, capture.requests.isEmpty, output.count == 1,
       ui.selectedIndex == 1,
@@ -208,13 +208,13 @@ extension SwitcherUI {
     else {
       throw UiError("Preparing the grid showed the overlay, captured, or lost layout feedback")
     }
-    try ui.receive(.hide)
+    ui.receive(.hide)
     await Task.yield()
     guard !ui.panel.isVisible, capture.requests.isEmpty else {
       throw UiError("A quick release displayed or captured the hidden grid")
     }
-    try ui.receive(.prepare(mode: .allWindows, selected: 1, entries: entries, generation: 2))
-    try ui.receive(.show(mode: .allWindows, selected: 1, entries: entries, generation: 2))
+    ui.receive(.prepare(mode: .allWindows, selected: 1, entries: entries, generation: 2))
+    ui.receive(.show(mode: .allWindows, selected: 1, entries: entries, generation: 2))
     guard ui.visible, ui.panel.isVisible, ui.selectedIndex == 1 else {
       throw UiError("Delayed presentation lost the prepared selection")
     }

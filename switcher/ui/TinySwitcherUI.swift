@@ -78,8 +78,7 @@ final class SwitcherUI: NSObject, NSApplicationDelegate {
     }
   }
 
-  func receive(_ message: Message) throws {
-    try message.validate()
+  func receive(_ message: Message) {
     switch message {
     case .prepare(let mode, let selected, let entries, let generation):
       sessionGeneration = generation

@@ -83,7 +83,7 @@ enum Message: Decodable, Sendable {
     try validate()
   }
 
-  func validate() throws {
+  private func validate() throws {
     switch self {
     case .show(_, let selected, let entries, let generation),
       .prepare(_, let selected, let entries, let generation):
