@@ -126,6 +126,7 @@ struct Keys {
     swallowed: HashSet<i64>,
     forwarded: HashSet<i64>,
     cycling: HashSet<i64>,
+    retired_cycles: HashSet<i64>,
     latest_cycle: InputSequence,
     cancelled_through: InputSequence,
 }
@@ -138,7 +139,8 @@ impl Keys {
         self.latest_cycle = InputSequence::default();
         self.swallowed.retain(|key| down(*key));
         self.forwarded.retain(|key| down(*key));
-        self.cycling.retain(|key| down(*key));
+        self.retired_cycles.extend(self.cycling.drain());
+        self.retired_cycles.retain(|key| down(*key));
     }
 
     fn input(&mut self, action: Action, repeating: bool) -> Result<Input> {
@@ -190,6 +192,7 @@ impl Keys {
         if kind == KEY_UP {
             self.forwarded.remove(&key);
             self.cycling.remove(&key);
+            self.retired_cycles.remove(&key);
             return (self.swallowed.remove(&key), None);
         }
         if kind == FLAGS_CHANGED && flags & CMD == 0 && self.active {
@@ -199,20 +202,23 @@ impl Keys {
         if kind != KEY_DOWN {
             return (false, None);
         }
-        if !self.suppresses_input()
-            && (self.swallowed.contains(&key) || self.cycling.contains(&key))
+        if self.retired_cycles.contains(&key)
+            || (!self.suppresses_input()
+                && (self.swallowed.contains(&key) || self.cycling.contains(&key)))
         {
             return (true, None);
         }
-        if key == key::ESCAPE && self.suppresses_input() {
+        if matches!(key, key::ESCAPE | key::RETURN) && self.suppresses_input() {
+            // The overlay can still be open when the next held shortcut repeats.
+            self.retired_cycles.extend(self.cycling.drain());
             self.active = false;
             self.swallow(key);
-            return (true, Some(Action::Cancel));
-        }
-        if key == key::RETURN && self.suppresses_input() {
-            self.active = false;
-            self.swallow(key);
-            return (true, Some(Action::Confirm));
+            let action = if key == key::ESCAPE {
+                Action::Cancel
+            } else {
+                Action::Confirm
+            };
+            return (true, Some(action));
         }
         if !self.suppresses_input()
             && key == key::W

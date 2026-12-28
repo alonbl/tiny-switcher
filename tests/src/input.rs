@@ -31,6 +31,32 @@ fn open_overlay_accepts_escape_and_return() {
 }
 
 #[test]
+fn terminal_keys_retire_held_cycles_until_their_own_keyup() {
+    for (terminal, action) in [
+        (key::ESCAPE, Action::Cancel),
+        (key::RETURN, Action::Confirm),
+    ] {
+        let mut keys = Keys::default();
+        keys.handle(KEY_DOWN, key::TAB, CMD);
+        keys.set_overlay_open(true);
+        assert_eq!(keys.handle(KEY_DOWN, terminal, CMD), (true, Some(action)));
+        assert_eq!(keys.handle(KEY_UP, terminal, CMD), (true, None));
+        assert_eq!(keys.handle(KEY_DOWN, key::TAB, CMD), (true, None));
+        assert_eq!(keys.handle(FLAGS_CHANGED, 0, 0), (false, None));
+        assert_eq!(
+            keys.handle(KEY_DOWN, key::GRAVE, CMD),
+            (true, Some(Action::Cycle(Mode::AppWindows, false)))
+        );
+        assert_eq!(keys.handle(KEY_DOWN, key::TAB, CMD), (true, None));
+        assert_eq!(keys.handle(KEY_UP, key::TAB, CMD), (true, None));
+        assert_eq!(
+            keys.handle(KEY_DOWN, key::TAB, CMD),
+            (true, Some(Action::Cycle(Mode::AllWindows, false)))
+        );
+    }
+}
+
+#[test]
 fn arrows_navigate_and_other_keys_are_blocked_until_the_overlay_closes() {
     let mut keys = Keys::default();
     keys.handle(10, 48, CMD);
