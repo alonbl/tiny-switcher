@@ -1,11 +1,22 @@
 use super::*;
+use super::{
+    document_tracking::next_document,
+    enumeration::AppStage,
+    reconciliation::{ReadLane, Work},
+    window_cache::{RefreshOutcome, replace_window, retain_live_window},
+};
 use crate::model::{Entry, History, Mode, Session};
 use crate::native::{
     Browser, OwnedCf, PageNode, Permission, Permissions, find_page_url, focused_window_id,
     make_key_window, next_revision,
 };
+use crate::{
+    discovery,
+    native::{DocumentTarget, WindowElements},
+};
 use accessibility_sys::*;
 use anyhow::bail;
+use std::time::Duration;
 
 fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) {
     for update in updates {
