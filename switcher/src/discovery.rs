@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
@@ -7,6 +7,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::{Event, STOP, native};
+
+const SCAN_LIMIT: Duration = Duration::from_secs(5);
+const RETRY_DELAY: Duration = Duration::from_millis(250);
+const MAX_DELAYED: usize = 32;
 
 pub struct Target {
     pub pid: i32,
@@ -30,12 +34,17 @@ struct Progress {
     ids: HashSet<u32>,
     cursor: u64,
     retry_element: Option<u64>,
+    delayed: VecDeque<(Instant, u64)>,
     consecutive_failures: u8,
     spent: Duration,
     retry_at: Option<Instant>,
 }
 
 impl Progress {
+    fn has_work(&self) -> bool {
+        self.spent < SCAN_LIMIT || self.retry_element.is_some() || !self.delayed.is_empty()
+    }
+
     fn update(&mut self, ids: &HashSet<u32>) {
         if !ids.is_subset(&self.ids) {
             *self = Self::default();
@@ -52,14 +61,22 @@ impl Progress {
         let start = Instant::now();
         let mut remaining = self.ids.clone();
         let mut found = Vec::new();
+        // Give one old failure a turn per slice without starving the forward cursor.
+        let mut delayed = self.delayed.front().is_some_and(|(due, _)| *due <= start);
         while start.elapsed() < budget && !remaining.is_empty() && !STOP.load(Ordering::Relaxed) {
-            let retry = self.retry_element.take();
+            let final_attempt = std::mem::take(&mut delayed);
+            let retry = if final_attempt {
+                self.delayed.pop_front().map(|(_, id)| id)
+            } else {
+                self.retry_element.take()
+            };
             let element_id = match retry {
                 Some(id) => id,
+                None if self.spent >= SCAN_LIMIT => break,
                 None => {
                     let Some(next) = self.cursor.checked_add(1) else {
                         eprintln!("tiny-switcher: AX element ID space exhausted for PID {pid}");
-                        self.spent = Duration::from_secs(5);
+                        self.spent = SCAN_LIMIT;
                         break;
                     };
                     std::mem::replace(&mut self.cursor, next)
@@ -67,7 +84,9 @@ impl Progress {
             };
             match probe(pid, &remaining, element_id) {
                 Ok(id) => {
-                    self.consecutive_failures = 0;
+                    if !final_attempt {
+                        self.consecutive_failures = 0;
+                    }
                     if let Some(id) = id
                         && remaining.remove(&id)
                     {
@@ -79,10 +98,21 @@ impl Progress {
                     }
                 }
                 Err(_) if retry.is_none() => self.retry_element = Some(element_id),
+                Err(error) if final_attempt => {
+                    eprintln!(
+                        "tiny-switcher: delayed discovery PID {pid}, element {element_id}: {error:#}"
+                    );
+                }
                 Err(error) => {
                     eprintln!(
                         "tiny-switcher: discovery PID {pid}, element {element_id}: {error:#}"
                     );
+                    if self.delayed.len() < MAX_DELAYED {
+                        self.delayed
+                            .push_back((Instant::now() + RETRY_DELAY, element_id));
+                    } else {
+                        eprintln!("tiny-switcher: discovery retry queue full for PID {pid}");
+                    }
                     // Only a run of distinct failing tokens warrants app-wide backoff.
                     self.consecutive_failures += 1;
                     if self.consecutive_failures == 3 {
@@ -154,9 +184,7 @@ impl Discovery {
                     last = (target.pid, target.rescan);
                     let state = progress.entry(last).or_default();
                     state.update(&target.ids);
-                    if state.spent >= Duration::from_secs(5)
-                        || state.retry_at.is_some_and(|due| Instant::now() < due)
-                    {
+                    if !state.has_work() || state.retry_at.is_some_and(|due| Instant::now() < due) {
                         continue;
                     }
                     let start = Instant::now();
@@ -178,9 +206,10 @@ impl Discovery {
                             eprintln!("tiny-switcher: discovery PID {}: {error:#}", target.pid);
                         }
                     }
+                    let scanning = state.spent < SCAN_LIMIT;
                     state.spent += start.elapsed();
-                    more |= incomplete && state.spent < Duration::from_secs(5);
-                    if state.spent >= Duration::from_secs(5) {
+                    more |= incomplete && state.has_work();
+                    if scanning && state.spent >= SCAN_LIMIT {
                         eprintln!(
                             "tiny-switcher: bounded AX discovery paused for PID {}; remaining WindowServer surfaces are unresolved, not confirmed windows",
                             target.pid

@@ -321,6 +321,9 @@ with its own cursor and budget for that surface.
 Unfinished scan batches resume after a 50 ms pause, independently of the
 two-second application reconciliation. Scans remain serial and bounded;
 unresponsive apps back off for two seconds rather than delaying healthy apps.
+After an immediate retry fails, each scan keeps up to 32 failed element IDs
+for one final probe at least 250 ms later, one per slice. Only these bounded
+retries can continue once the five-second forward scan budget is exhausted.
 Exhausted scans remain unresolved, not closed; previously observed windows
 survive Space changes.
 

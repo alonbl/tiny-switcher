@@ -33,6 +33,42 @@ fn failed_tokens_retry_once_without_losing_matches_or_rewinding() {
 }
 
 #[test]
+fn delayed_probe_recovers_a_window_without_rewinding_or_repeating_forever() {
+    let mut progress = Progress::default();
+    progress.update(&HashSet::from([10, 11]));
+    let found = progress.scan(1, Duration::from_secs(1), |_, _, id| match id {
+        0 => Ok(Some(10)),
+        1..=3 => anyhow::bail!("temporary timeout"),
+        _ => unreachable!(),
+    });
+    assert_eq!(found[0].id, 10);
+    progress.update(&HashSet::from([11]));
+    progress.spent = SCAN_LIMIT;
+    assert!(progress.has_work());
+    assert!(
+        progress
+            .scan(1, Duration::ZERO, |_, _, _| unreachable!())
+            .is_empty()
+    );
+    for (due, _) in &mut progress.delayed {
+        *due = Instant::now();
+    }
+    let failed = progress.scan(1, Duration::from_secs(1), |_, _, id| {
+        assert_eq!(id, 1);
+        anyhow::bail!("permanent failure")
+    });
+    assert!(failed.is_empty());
+    let recovered = progress.scan(1, Duration::from_secs(1), |_, _, id| {
+        assert_eq!(id, 2);
+        Ok(Some(11))
+    });
+    assert_eq!(recovered[0].id, 11);
+    assert_eq!(progress.cursor, 4);
+    assert_eq!(progress.delayed.len(), 1);
+    assert_eq!(progress.delayed[0].1, 3);
+}
+
+#[test]
 fn widespread_probe_errors_deliver_partial_results_before_backing_off() {
     let (events, receiver) = sync_channel(8);
     let discovery = Discovery::start_with_scan(events, |pid, state, budget| {
