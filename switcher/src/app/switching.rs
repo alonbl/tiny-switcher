@@ -867,18 +867,20 @@ impl App {
                     .retain(|input| input.sequence > sequence);
                 self.request_commit(CommitIntent::Confirm, Instant::now())
             }
-            ui::MouseCommand::Close => {
-                match action.window_id {
-                    Some(id) => self.tracker.close(WindowKey {
+            ui::MouseCommand::Close | ui::MouseCommand::Quit => {
+                match (action.command, action.window_id) {
+                    (ui::MouseCommand::Close, Some(id)) => self.tracker.close(WindowKey {
                         pid: action.pid,
                         id,
                     }),
-                    None if session.entries[index].closed
-                        && self.tracker.confirm_windowless(action.pid)? =>
+                    (ui::MouseCommand::Quit, None) => native::quit(action.pid),
+                    (ui::MouseCommand::Close, None)
+                        if session.entries[index].closed
+                            && self.tracker.confirm_windowless(action.pid)? =>
                     {
                         native::quit(action.pid)
                     }
-                    None => return Ok(()),
+                    _ => return Ok(()),
                 }?;
                 let now = Instant::now();
                 session.watch_close(index, now);

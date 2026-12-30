@@ -559,6 +559,21 @@ fn unresolved_window_server_candidate_blocks_a_stale_quit() {
     let session = app.switching.session_mut().unwrap();
     assert!(!session.entries[0].closed);
     assert!(!session.awaiting_close(Instant::now()));
+
+    // A fresh click on the unresolved tile reaches the normal quit path.
+    // This fixture PID cannot identify a real macOS process.
+    let error = app
+        .mouse_action(ui::MouseAction {
+            command: ui::MouseCommand::Quit,
+            generation: app.ui.generation(),
+            pid,
+            window_id: None,
+            event_number: 0,
+            mouse_down_ns: None,
+            sequence: input::next_sequence().unwrap(),
+        })
+        .unwrap_err();
+    assert_eq!(error.to_string(), format!("Application {pid} has exited"));
 }
 
 #[test]
@@ -582,7 +597,7 @@ fn stale_app_close_is_ignored_after_windows_are_discovered() {
     app.switching.overlay_revision = u64::MAX;
     app.switching.overlay_refresh = Instant::now() + OVERLAY_REFRESH;
     app.mouse_action(ui::MouseAction {
-        command: ui::MouseCommand::Close,
+        command: ui::MouseCommand::Quit,
         generation,
         pid,
         window_id: None,

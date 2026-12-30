@@ -171,7 +171,7 @@ struct Favicon: Decodable, Sendable, Equatable {
 }
 
 enum MouseCommand: String, Encodable {
-  case select, close
+  case select, close, quit
 }
 
 struct MouseAction: Encodable {

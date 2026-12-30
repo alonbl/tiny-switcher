@@ -127,6 +127,7 @@ add_custom_target(
 			--target-dir "${CARGO_TARGET_DIRECTORY}"
 			-- app:: model:: input:: hotkeys:: native::
 			ui::tests::protocol::layout_protocol
+			ui::tests::protocol::mouse_protocol
 			ui::tests::protocol::runtime_commands
 			ui::tests::protocol::oversized_snapshot
 	DEPENDS

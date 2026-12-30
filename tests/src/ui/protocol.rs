@@ -70,7 +70,17 @@ fn mouse_protocol_uses_exact_targets_and_rejects_invalid_commands() {
     };
     assert_eq!(select.command, MouseCommand::Select);
     assert_eq!(select.window_id, None);
+    let Response::Event(Event::Mouse(quit)) =
+        Response::parse(r#"{"command":"quit","generation":3,"pid":10}"#).unwrap()
+    else {
+        panic!("Expected app quit action")
+    };
+    assert_eq!(
+        (quit.command, quit.pid, quit.window_id),
+        (MouseCommand::Quit, 10, None)
+    );
     for invalid in [
+        r#"{"command":"quit","generation":1,"pid":10,"window_id":42}"#,
         r#"{"command":"close","generation":0,"pid":10}"#,
         r#"{"command":"close","generation":1,"pid":-1}"#,
         r#"{"command":"close","generation":1,"pid":10,"window_id":0}"#,

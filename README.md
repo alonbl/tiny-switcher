@@ -46,9 +46,9 @@ maintenance. Licensed under the [BSD 3-Clause License](LICENSE).
   used remaining window of another app. It does not reopen windowless apps. Other key presses,
   mouse clicks, or switching apps cancel the pending handoff; save dialogs and
   cancelled closes do not cause a switch.
-- Click a preview or its app icon to switch on mouse-up. Its close icon closes only that window;
-  on a **[Closed]** tile it requests a normal app quit. Quit is disabled
-  while an app's window status is unresolved. Closing preserves manual
+- Click a preview or its app icon to switch on mouse-up. The red **X** closes
+  only that window. On **[Application]** and **[Closed]** tiles it requests
+  a normal quit of the entire app. Closing preserves manual
   scrolling, but if the highlighted tile was visible, its replacement stays
   in view. Release Command to dismiss the
   switcher and activate the selected remaining window; Escape cancels.

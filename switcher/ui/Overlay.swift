@@ -388,7 +388,9 @@ final class OverlayController: NSObject {
         }
         card.onClose = { [weak self, weak card] in
           guard let card else { return }
-          self?.sendMouseAction(.close, card: card, generation: token, event: NSApp.currentEvent)
+          let unresolved = card.entry.windowID == nil && !card.entry.closed
+          self?.sendMouseAction(
+            unresolved ? .quit : .close, card: card, generation: token, event: NSApp.currentEvent)
         }
         rows.addSubview(card)
         return card

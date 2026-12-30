@@ -60,7 +60,9 @@ extension WindowCard {
       Entry(
         pid: getpid(), windowID: nil, title: "Test", appName: "Test",
         minimized: false, closed: false, fullscreen: nil))
-    guard !closed.closeButton.isEnabled else { throw UiError("Unresolved app allows quit") }
+    guard closed.closeButton.isEnabled, closed.closeButton.toolTip == "Quit Test",
+      closed.previewMessage.stringValue == "[Application]"
+    else { throw UiError("Unresolved app lost its quit action or application label") }
     closed.update(confirmed)
     guard closed.closeButton.isEnabled else { throw UiError("Windowless app cannot quit") }
   }

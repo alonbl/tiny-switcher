@@ -146,6 +146,20 @@ extension SwitcherUI {
     guard output.count == beforeRetiredClick else {
       throw UiError("Retired tile sent an action into a new session")
     }
+    for closed in [false, true] {
+      let app = Entry(
+        pid: getpid(), windowID: nil, title: "Test", appName: "Test",
+        minimized: false, closed: closed, fullscreen: nil)
+      ui.overlay.show(generation: 2, mode: .allWindows, entries: [app], selected: 0)
+      output.removeAll()
+      ui.overlay.cards[0].closeButton.performClick(nil)
+      guard output.count == 1,
+        let action = try JSONSerialization.jsonObject(with: output[0]) as? [String: Any],
+        action["command"] as? String == (closed ? "close" : "quit"),
+        action["pid"] as? Int32 == getpid(), action["window_id"] == nil,
+        ui.overlay.panel.isVisible
+      else { throw UiError("App-only X did not target the displayed application") }
+    }
     ui.overlay.show(generation: 3, mode: .appWindows, entries: [], selected: 0)
     ui.menuBar.showNotice("Fixture close refused")
     guard ui.overlay.panel.isVisible, ui.overlay.cards.isEmpty,

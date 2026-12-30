@@ -315,7 +315,10 @@ budget; AX reads have a 200 ms timeout. Input is processed between batches.
 The overlay skips rebuilding candidates when the tracker revision is unchanged.
 Successful tile close requests accelerate reconciliation until the target
 disappears, the session ends or two seconds elapse.
-Before requesting an app quit from a closed tile, the core rechecks the AX
+The red X on an unresolved `[Application]` tile explicitly requests a normal
+app quit. The core ignores it if windows have replaced the app tile. A
+`[Closed]` tile sends a close instead, so a stale close cannot turn into an
+unconditional quit. Before quitting from that tile, the core rechecks the AX
 window list, focused and main windows, then refreshes WindowServer inventory.
 Partial or unavailable `AXWindows` lists cannot establish closure. The HID tap
 samples the foreground PID on Cmd-W using the legacy Process Manager calls

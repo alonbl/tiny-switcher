@@ -127,6 +127,7 @@ pub(super) fn encode(message: Message<'_>) -> Result<Vec<u8>> {
 pub enum MouseCommand {
     Select,
     Close,
+    Quit,
 }
 
 #[derive(Debug)]
@@ -186,6 +187,13 @@ enum StructuredResponse {
         generation: SessionGeneration,
         pid: i32,
         window_id: Option<u32>,
+    },
+    Quit {
+        mouse_down_ns: Option<u64>,
+        #[serde(default)]
+        event_number: i64,
+        generation: SessionGeneration,
+        pid: i32,
     },
     Layout {
         generation: SessionGeneration,
@@ -249,6 +257,20 @@ impl StructuredResponse {
                 generation,
                 pid,
                 window_id,
+                sequence: crate::input::next_sequence()?,
+            },
+            Self::Quit {
+                mouse_down_ns,
+                event_number,
+                generation,
+                pid,
+            } => MouseAction {
+                mouse_down_ns,
+                event_number,
+                command: MouseCommand::Quit,
+                generation,
+                pid,
+                window_id: None,
                 sequence: crate::input::next_sequence()?,
             },
             Self::Dispatched {
