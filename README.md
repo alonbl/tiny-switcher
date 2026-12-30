@@ -5,9 +5,14 @@ Spaces. **Cmd-Tab** switches across applications; **Cmd-\`** switches between
 windows of the frontmost application. Hold **Shift** to reverse, press **Escape**
 to cancel, and release **Command** to switch.
 
-Binary builds support Apple Silicon on the current macOS release. Source builds,
-architecture, signing, and release maintenance are documented in
-[DEVELOPMENT.md](DEVELOPMENT.md). Licensed under the [BSD 3-Clause License](LICENSE).
+**We currently recommend [building tiny-switcher locally from source](DEVELOPMENT.md#prerequisites).**
+CI builds, including those distributed through GitHub Releases and Homebrew,
+use a self-signed certificate rather than an Apple-issued Developer ID
+Application certificate. Apple has not notarized these builds.
+
+Binary builds support Apple Silicon on the current macOS release.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for architecture, signing and release
+maintenance. Licensed under the [BSD 3-Clause License](LICENSE).
 
 ## Switching and previews
 
@@ -135,8 +140,8 @@ Installation does not require the signing key, its password, or a source checkou
 
 ## First launch and permissions
 
-Builds are self-signed, not Apple-notarized. If Gatekeeper blocks launch, dismiss
-the warning with **Done**, then open **System Settings > Privacy & Security >
+If Gatekeeper blocks launch, dismiss the warning with **Done**, then open
+**System Settings > Privacy & Security >
 Open Anyway** and confirm **Open**. **Done** alone does not launch the app.
 Managed Macs may restrict this approval; follow your organization's policy.
 Homebrew does not bypass Gatekeeper.
