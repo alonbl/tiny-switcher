@@ -13,6 +13,7 @@ use accessibility::{Element, OwnedCf, ax_result};
 use accessibility::{PageNode, find_page_url};
 use activation::activate_window;
 pub use activation::foreground_pid_at_press;
+pub(crate) use activation::left_button_down;
 use applications::{AppInfo, Id, class, string, workspace};
 pub use applications::{frontmost, quit, reopen};
 

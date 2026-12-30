@@ -178,9 +178,11 @@ struct MouseAction: Encodable {
   let pid: Int32
   let windowID: UInt32?
   var mouseDownNS: UInt64?
+  var eventNumber: Int64 = 0
 
   enum CodingKeys: String, CodingKey {
     case command, generation, pid
+    case eventNumber = "event_number"
     case windowID = "window_id"
     case mouseDownNS = "mouse_down_ns"
   }
@@ -228,8 +230,10 @@ struct MouseDispatch: Encodable {
   let command = "dispatched"
   let generation: UInt64
   let mouseDownNS: UInt64
+  let eventNumber: Int64
   enum CodingKeys: String, CodingKey {
     case command, generation
+    case eventNumber = "event_number"
     case mouseDownNS = "mouse_down_ns"
   }
 }

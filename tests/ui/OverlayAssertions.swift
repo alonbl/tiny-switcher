@@ -130,6 +130,14 @@ extension SwitcherUI {
     guard ui.overlay.selectedIndex == 0 else {
       throw UiError("Accepted stale or invalid selection")
     }
+    ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 0)
+    guard ui.overlay.scroll.documentVisibleRect.origin == origin else {
+      throw UiError("An unchanged snapshot reset manual scrolling")
+    }
+    ui.receive(.select(generation: 1, selected: 0))
+    guard ui.overlay.scroll.documentVisibleRect.contains(ui.overlay.cards[0].frame) else {
+      throw UiError("Coalesced keyboard navigation left the selection off-screen")
+    }
     ui.receive(.select(generation: 1, selected: entries.count - 1))
     guard ui.overlay.scroll.documentVisibleRect.contains(ui.overlay.cards.last!.frame) else {
       throw UiError("Keyboard navigation did not reveal the new selection")

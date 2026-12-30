@@ -90,9 +90,11 @@ extension SwitcherUI {
     let panel = ui.overlay.panel
     let previous = panel.mouseDispatched
     var order: [UInt64] = []
-    panel.mouseDispatched = { order.append($0) }
-    panel.dispatchMouseDown(1, hit: ui.overlay.scroll.verticalScroller) { order.append(2) }
-    panel.dispatchMouseDown(4, hit: card.closeButton) { order.append(3) }
+    panel.mouseDispatched = { timestamp, _ in order.append(timestamp) }
+    panel.dispatchMouseDown(1, number: 1, hit: ui.overlay.scroll.verticalScroller) {
+      order.append(2)
+    }
+    panel.dispatchMouseDown(4, number: 2, hit: card.closeButton) { order.append(3) }
     panel.mouseDispatched = previous
     guard order == [1, 2, 3, 4] else {
       throw UiError("Scrollbar tracking blocked dispatch or a tile action was acknowledged early")
@@ -111,19 +113,31 @@ extension SwitcherUI {
     guard close?["command"] as? String == "close", close?["window_id"] as? Int == 42,
       close?["generation"] as? Int == 1, output[0].last == 10
     else { throw UiError("Close action lost its identity or JSON line framing") }
-    let previewPoint = card.convert(
-      NSPoint(x: card.preview.frame.midX, y: card.preview.frame.midY), to: card.superview)
-    guard let body = card.hitTest(previewPoint), body === card,
-      let click = NSEvent.mouseEvent(
-        with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-        windowNumber: ui.overlay.panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
-        pressure: 1)
-    else { throw UiError("Preview body is not clickable") }
-    body.mouseDown(with: click)
-    guard output.count == 2 else { throw UiError("Preview click did not send exactly one action") }
-    let select = try JSONSerialization.jsonObject(with: output[1]) as? [String: Any]
-    guard select?["command"] as? String == "select" else {
-      throw UiError("Preview click did not select its target")
+    let other = Entry(
+      pid: getpid(), windowID: 43, title: "Other", appName: "Test", minimized: false,
+      closed: false, fullscreen: nil)
+    ui.overlay.show(generation: 1, mode: .allWindows, entries: [entry, other], selected: 0)
+    let target = ui.overlay.cards[1]
+    for view in [target.preview, target.icon] {
+      output.removeAll()
+      let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+      guard
+        let click = NSEvent.mouseEvent(
+          with: .leftMouseDown, location: point, modifierFlags: [.command],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+          context: nil, eventNumber: 2, clickCount: 1, pressure: 1),
+        let timestamp = click.cgEvent?.timestamp
+      else { throw UiError("Cannot create tile click") }
+      panel.sendEvent(click)
+      guard output.count == 2,
+        let action = try JSONSerialization.jsonObject(with: output[0]) as? [String: Any],
+        let receipt = try JSONSerialization.jsonObject(with: output[1]) as? [String: Any],
+        action["command"] as? String == "select", action["window_id"] as? Int == 43,
+        action["mouse_down_ns"] as? UInt64 == timestamp,
+        action["event_number"] as? Int == 2, receipt["event_number"] as? Int == 2,
+        receipt["command"] as? String == "dispatched",
+        receipt["mouse_down_ns"] as? UInt64 == timestamp
+      else { throw UiError("Command-click lost the tile action or its mouse-down identity") }
     }
     ui.overlay.hide()
     ui.overlay.show(generation: 2, mode: .allWindows, entries: [entry], selected: 0)

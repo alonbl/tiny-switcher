@@ -40,7 +40,7 @@ architecture, signing, and release maintenance are documented in
   used remaining window of another app. It does not reopen windowless apps. Other key presses,
   mouse clicks, or switching apps cancel the pending handoff; save dialogs and
   cancelled closes do not cause a switch.
-- Click a preview to switch immediately. Its close icon closes only that window;
+- Click a preview or its app icon to switch on mouse-up. Its close icon closes only that window;
   on a **[Closed]** tile it requests a normal app quit. Quit is disabled
   while an app's window status is unresolved. Closing preserves manual
   scrolling, but if the highlighted tile was visible, its replacement stays

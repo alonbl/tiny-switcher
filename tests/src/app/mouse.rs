@@ -1,6 +1,53 @@
 use super::*;
 
 #[test]
+fn tile_selection_waits_for_mouse_up_without_losing_the_clicked_target() {
+    for cancel in [false, true] {
+        let (_directory, _events, mut app) = fixture();
+        let now = Instant::now();
+        app.ui
+            .begin_session(app.switching.session().unwrap(), now)
+            .unwrap();
+        app.layout(app.ui.generation(), NonZeroUsize::MIN, now)
+            .unwrap();
+        app.switching
+            .pointer_down(input::next_sequence().unwrap(), 100, 37, now, None)
+            .unwrap();
+        let action = ui::MouseAction {
+            command: ui::MouseCommand::Select,
+            generation: app.ui.generation(),
+            pid: 42,
+            window_id: Some(10),
+            event_number: 37,
+            mouse_down_ns: Some(20_000_100),
+            sequence: input::next_sequence().unwrap(),
+        };
+        assert!(app.switching.wait_for_mouse_up(action, || true).is_none());
+        app.switching.mouse_dispatched(20_000_100, 37);
+        app.switching
+            .left_down(input::next_sequence().unwrap(), 200, now)
+            .unwrap();
+        app.switching.mouse_dispatched(200, 0);
+        app.action(Action::Commit).unwrap();
+        assert!(
+            !app.check_gesture_timeout(now + Duration::from_secs(3))
+                .unwrap()
+        );
+        assert!(!app.switching.expire_click(now + Duration::from_millis(150)));
+        assert!(app.switching.released_selection(|| true).is_none());
+        if cancel {
+            app.action(Action::Cancel).unwrap();
+        } else {
+            let selected = app.switching.released_selection(|| false).unwrap();
+            let error = app.mouse_action(selected).unwrap_err();
+            assert!(error.to_string().contains("Selected window 10 has closed"));
+        }
+        assert!(app.switching.released_selection(|| false).is_none());
+        assert!(app.switching.session().is_none());
+    }
+}
+
+#[test]
 fn release_waits_for_the_clicked_tile_but_not_indefinitely() {
     for delivered in [true, false] {
         let (_directory, _events, mut app) = fixture();
@@ -21,6 +68,7 @@ fn release_waits_for_the_clicked_tile_but_not_indefinitely() {
                     generation: app.ui.generation(),
                     pid: 42,
                     window_id: Some(10),
+                    event_number: 0,
                     mouse_down_ns: Some(100),
                     sequence: input::next_sequence().unwrap(),
                 })
@@ -51,6 +99,7 @@ fn first_replacement_frame_distinguishes_outside_clicks_from_delayed_tile_action
             .pointer_down(
                 input::next_sequence().unwrap(),
                 100,
+                0,
                 now,
                 Some(core_graphics::geometry::CGPoint::new(x, 10.)),
             )
@@ -78,6 +127,7 @@ fn relocated_panel_uses_the_frame_at_mouse_down_even_when_layout_arrives_late() 
             .pointer_down(
                 input::next_sequence().unwrap(),
                 100,
+                0,
                 now,
                 Some(core_graphics::geometry::CGPoint::new(50., 10.)),
             )
@@ -112,6 +162,7 @@ fn panel_click_waits_for_appkit_and_never_commits_a_stale_highlight() {
             .pointer_down(
                 input::next_sequence().unwrap(),
                 100,
+                0,
                 now,
                 Some(core_graphics::geometry::CGPoint::new(-50., 10.)),
             )
@@ -126,6 +177,7 @@ fn panel_click_waits_for_appkit_and_never_commits_a_stale_highlight() {
                     generation: app.ui.generation(),
                     pid: 42,
                     window_id: Some(10),
+                    event_number: 0,
                     mouse_down_ns: Some(100),
                     sequence: input::next_sequence().unwrap(),
                 })
@@ -168,6 +220,7 @@ fn outside_click_and_deferred_arrow_do_not_discard_a_new_tile_selection() {
             generation: app.ui.generation(),
             pid: 42,
             window_id: Some(10),
+            event_number: 0,
             mouse_down_ns: Some(200),
             sequence: input::next_sequence().unwrap(),
         })
@@ -229,6 +282,7 @@ fn rapid_close_clicks_are_dispatched_in_ui_response_order() {
                 generation: app.ui.generation(),
                 pid: 42,
                 window_id: Some(id),
+                event_number: 0,
                 mouse_down_ns: Some(timestamp),
                 sequence: input::next_sequence().unwrap(),
             })
@@ -300,6 +354,7 @@ fn confirmed_close_waits_for_an_in_flight_panel_selection() {
         .pointer_down(
             input::next_sequence().unwrap(),
             100,
+            0,
             now,
             Some(core_graphics::geometry::CGPoint::new(20., 10.)),
         )
@@ -325,6 +380,7 @@ fn confirmed_close_waits_for_an_in_flight_panel_selection() {
             generation: app.ui.generation(),
             pid: 42,
             window_id: Some(10),
+            event_number: 0,
             mouse_down_ns: Some(100),
             sequence: input::next_sequence().unwrap(),
         })
@@ -385,6 +441,7 @@ fn command_release_after_tile_close_retires_the_overlay_and_dispatches_the_survi
                 generation,
                 pid: 42,
                 window_id: Some(20),
+                event_number: 0,
                 mouse_down_ns: None,
                 sequence: input::next_sequence().unwrap(),
             })
@@ -436,6 +493,7 @@ fn unresolved_window_server_candidate_blocks_a_stale_quit() {
         generation: app.ui.generation(),
         pid,
         window_id: None,
+        event_number: 0,
         mouse_down_ns: None,
         sequence: input::next_sequence().unwrap(),
     })
@@ -470,6 +528,7 @@ fn stale_app_close_is_ignored_after_windows_are_discovered() {
         generation,
         pid,
         window_id: None,
+        event_number: 0,
         mouse_down_ns: None,
         sequence: input::next_sequence().unwrap(),
     })
@@ -513,6 +572,7 @@ fn stale_click_does_not_commit_a_surviving_window_or_discard_input() {
         generation,
         pid,
         window_id: Some(99),
+        event_number: 0,
         mouse_down_ns: None,
         sequence: input::next_sequence().unwrap(),
     })
@@ -543,6 +603,7 @@ fn expired_click_cannot_retire_a_replayed_cycle() {
         generation: app.ui.generation(),
         pid: 42,
         window_id: Some(20),
+        event_number: 0,
         mouse_down_ns: Some(100),
         sequence: input::next_sequence().unwrap(),
     })
@@ -576,6 +637,7 @@ fn fresh_cycle_after_mouse_down_survives_the_delayed_selection_response() {
         generation: app.ui.generation(),
         pid: 42,
         window_id: Some(20),
+        event_number: 0,
         mouse_down_ns: Some(100),
         sequence: input::next_sequence().unwrap(),
     })
@@ -588,6 +650,7 @@ fn fresh_cycle_after_mouse_down_survives_the_delayed_selection_response() {
             generation: app.ui.generation(),
             pid: 42,
             window_id: Some(10),
+            event_number: 0,
             mouse_down_ns: Some(200),
             sequence: input::next_sequence().unwrap(),
         })
@@ -620,6 +683,7 @@ fn mouse_selection_retires_only_older_input_and_commits_the_clicked_target() {
             generation,
             pid: 42,
             window_id: Some(id),
+            event_number: 0,
             mouse_down_ns: None,
             sequence: click,
         })
@@ -633,6 +697,7 @@ fn mouse_selection_retires_only_older_input_and_commits_the_clicked_target() {
             generation,
             pid: 42,
             window_id: Some(10),
+            event_number: 0,
             mouse_down_ns: None,
             sequence: click,
         })

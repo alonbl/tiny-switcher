@@ -154,8 +154,9 @@ relocation. It compares the tap's unflipped point with the frame in effect
 at mouse-down, treating clicks before presentation as outside. AppKit acknowledges dispatch
 after any tile action but before scrollbar tracking, which can last until
 mouse-up. A missing reply cancels switching after two seconds.
-The tap and AppKit match physical clicks by their Core Graphics event timestamp
-so an expired response cannot consume a newer click.
+The tap and AppKit correlate actions and dispatch receipts by Core Graphics
+mouse event number. For unnumbered events, the nearest
+press within 10 ms is eligible only if a retired press is not as close.
 Physical presses and received mouse actions share increasing input sequences.
 Autorepeat retains its originating press's sequence. A valid tile selection
 retires older queued input and held shortcuts without cancelling newer presses.
@@ -271,9 +272,11 @@ previous Space. Minimized windows are restored first. Between fronting the
 process and raising the window with Accessibility, the core requests key
 status using a mouse-down/up pair addressed to the selected window outside
 its content. The pair is skipped while the left button is held, when the
-AX inventory is incomplete or awaiting refresh, a WindowServer candidate
-is unresolved, or any tracked window of the app has a nonstandard or
+AX inventory is incomplete or awaiting refresh, a visible nontransparent
+normal WindowServer surface is unresolved, or any tracked window of the app has a nonstandard or
 unknown subrole, since a click could dismiss a dialog.
+For tile selection the core waits for the physical mouse button to come up
+before committing, so the drag guard does not suppress key activation.
 After 150 ms the core checks on-screen stacking order once. If another
 app's normal, nontransparent window overlaps the selected window from above,
 the core retries only `AXRaise`, using the freshly queried focused window

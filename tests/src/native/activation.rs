@@ -30,9 +30,11 @@ fn unclassified_window_server_siblings_block_key_requests_until_resolved() {
         live: HashSet::from([WindowKey { pid, id: 10 }, sibling]),
         candidates: HashMap::from([(pid, HashSet::from([10, 30]))]),
     });
-    assert!(!tracker.allows_key_request(pid));
+    let target = WindowKey { pid, id: 10 };
+    assert!(tracker.allows_key_request(pid, [target]));
+    assert!(!tracker.allows_key_request(pid, [target, sibling]));
     tracker.closed_windows.insert(sibling);
-    assert!(tracker.allows_key_request(pid));
+    assert!(tracker.allows_key_request(pid, [target, sibling]));
 }
 
 #[test]

@@ -7,8 +7,29 @@ impl Switching {
         timestamp: u64,
         now: Instant,
     ) -> Result<()> {
-        self.pointer_down(sequence, timestamp, now, None)
+        self.pointer_down(sequence, timestamp, 0, now, None)
     }
+}
+
+#[test]
+fn retimed_receipts_cannot_consume_a_different_press() {
+    let (_directory, _events, mut app) = super::super::tests::fixture();
+    let now = Instant::now();
+    let switching = &mut app.switching;
+    switching
+        .pointer_down(input::next_sequence().unwrap(), 100_000_000, 37, now, None)
+        .unwrap();
+    switching.mouse_dispatched(120_000_000, 37);
+    assert!(switching.clicks.is_empty());
+    switching
+        .left_down(input::next_sequence().unwrap(), 108_000_000, now)
+        .unwrap();
+    switching.mouse_dispatched(107_000_000, 37);
+    switching.mouse_dispatched(101_000_000, 0);
+    switching.mouse_dispatched(150_000_000, 0);
+    assert_eq!(switching.clicks.len(), 1);
+    switching.mouse_dispatched(108_000_500, 0);
+    assert!(switching.clicks.is_empty());
 }
 
 #[test]

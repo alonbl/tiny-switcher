@@ -66,7 +66,7 @@ pub(crate) enum Event {
     TapDiagnostic(anyhow::Error),
     Input(input::Input),
     Mouse(ui::MouseAction),
-    MouseDispatched(SessionGeneration, u64),
+    MouseDispatched(SessionGeneration, u64, i64),
     Layout {
         generation: SessionGeneration,
         columns: NonZeroUsize,
@@ -84,6 +84,7 @@ pub(crate) enum Event {
     LeftDown(
         crate::model::InputSequence,
         u64,
+        i64,
         core_graphics::geometry::CGPoint,
     ),
     UserInteraction,
@@ -403,6 +404,18 @@ impl App {
         Ok(())
     }
 
+    fn handle_mouse_action(&mut self, action: ui::MouseAction) -> Result<()> {
+        if let Err(error) = self.mouse_action(action) {
+            eprintln!("tiny-switcher: mouse action: {error:#}");
+            if self.switching.session().is_some() {
+                self.ui.notice(&format!("{error:#}"))?;
+            } else {
+                self.ui.error(&format!("{error:#}"))?;
+            }
+        }
+        Ok(())
+    }
+
     fn handle_event(
         &mut self,
         event: Event,
@@ -422,18 +435,17 @@ impl App {
                 self.handle_input(input)?;
             }
             Event::Mouse(action) => {
-                if let Err(error) = self.mouse_action(action) {
-                    eprintln!("tiny-switcher: mouse action: {error:#}");
-                    if self.switching.session().is_some() {
-                        self.ui.notice(&format!("{error:#}"))?;
-                    } else {
-                        self.ui.error(&format!("{error:#}"))?;
-                    }
+                if self.ui.accepts(action.generation)
+                    && let Some(action) = self
+                        .switching
+                        .wait_for_mouse_up(action, native::left_button_down)
+                {
+                    self.handle_mouse_action(action)?;
                 }
             }
-            Event::MouseDispatched(generation, timestamp) => {
+            Event::MouseDispatched(generation, timestamp, number) => {
                 if self.ui.accepts(generation) {
-                    self.switching.mouse_dispatched(timestamp);
+                    self.switching.mouse_dispatched(timestamp, number);
                 }
             }
             Event::Layout {
@@ -483,11 +495,12 @@ impl App {
                 self.suspend_workspace(sequence)?;
             }
             Event::WorkspaceResumed => self.workspace_resumed(batch, native::frontmost()?),
-            Event::LeftDown(sequence, timestamp, point) => {
+            Event::LeftDown(sequence, timestamp, number, point) => {
                 self.user_interaction(native::frontmost)?;
                 if let Err(error) = self.switching.pointer_down(
                     sequence,
                     timestamp,
+                    number,
                     Instant::now(),
                     self.ui.visible().then_some(point),
                 ) {
@@ -552,6 +565,10 @@ impl App {
         maintenance: &mut Maintenance,
         now: Instant,
     ) -> Result<()> {
+        if let Some(action) = self.switching.released_selection(native::left_button_down) {
+            self.handle_mouse_action(action)?;
+            self.drain_actions()?;
+        }
         if self.switching.expire_click(now) {
             self.drain_actions()?;
         }

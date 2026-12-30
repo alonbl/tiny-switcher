@@ -48,25 +48,31 @@ final class OverlayMetrics {
 final class OverlayPanel: NSPanel {
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
-  var mouseDispatched: ((UInt64) -> Void)?
+  var mouseDispatched: ((UInt64, Int64) -> Void)?
 
   override func sendEvent(_ event: NSEvent) {
-    guard event.type == .leftMouseDown, let timestamp = event.cgEvent?.timestamp else {
+    guard event.type == .leftMouseDown, let cg = event.cgEvent else {
       super.sendEvent(event)
       return
     }
     let hit = contentView?.hitTest(event.locationInWindow)
-    dispatchMouseDown(timestamp, hit: hit) { super.sendEvent(event) }
+    dispatchMouseDown(cg.timestamp, number: cg.getIntegerValueField(.mouseEventNumber), hit: hit) {
+      if let card = hit as? WindowCard {
+        card.mouseDown(with: event)
+      } else {
+        super.sendEvent(event)
+      }
+    }
   }
 
-  func dispatchMouseDown(_ timestamp: UInt64, hit: NSView?, send: () -> Void) {
+  func dispatchMouseDown(_ timestamp: UInt64, number: Int64, hit: NSView?, send: () -> Void) {
     let dispatched = mouseDispatched
     // Scroller tracking may not return until mouse-up. Tile actions must go first.
     var view = hit
     while let current = view, !(current is NSScroller) { view = current.superview }
-    if view != nil { dispatched?(timestamp) }
+    if view != nil { dispatched?(timestamp, number) }
     send()
-    if view == nil { dispatched?(timestamp) }
+    if view == nil { dispatched?(timestamp, number) }
   }
 }
 
@@ -221,16 +227,19 @@ final class OverlayController: NSObject {
     }
   }
 
-  private func sendMouseAction(_ command: MouseCommand, card: WindowCard, generation: UInt64) {
+  private func sendMouseAction(
+    _ command: MouseCommand, card: WindowCard, generation: UInt64, event: NSEvent?
+  ) {
     guard visible, generation == sessionGeneration, cardsByIdentity[card.entry.identity] === card
     else { return }
-    let event = NSApp.currentEvent
+    let down = event?.type == .leftMouseDown ? event?.cgEvent : nil
     output.send(
       .mouse(
         MouseAction(
           command: command, generation: generation, pid: card.entry.pid,
           windowID: card.entry.windowID,
-          mouseDownNS: event?.type == .leftMouseDown ? event?.cgEvent?.timestamp : nil)))
+          mouseDownNS: down?.timestamp,
+          eventNumber: down?.getIntegerValueField(.mouseEventNumber) ?? 0)))
   }
 
   private static func screenFrame() -> NSRect {
@@ -264,10 +273,11 @@ final class OverlayController: NSObject {
   }
 
   private func updateSelection(_ selected: Int) {
-    guard selectedIndex != selected else { return }
-    cards[selectedIndex].select(false)
-    selectedIndex = selected
-    cards[selected].select(true)
+    if selectedIndex != selected {
+      cards[selectedIndex].select(false)
+      selectedIndex = selected
+      cards[selected].select(true)
+    }
     rows.scrollToVisible(cards[selected].frame)
   }
 
@@ -286,7 +296,7 @@ final class OverlayController: NSObject {
         card.update(entry)
         card.layoutSubtreeIfNeeded()
       }
-      updateSelection(selected)
+      if selectedIndex != selected { updateSelection(selected) }
       return
     }
     let previousSelection =
@@ -353,13 +363,13 @@ final class OverlayController: NSObject {
           guard let self, self.prepared, self.sessionGeneration == token else { return }
           self.output.send(.retryFavicons(generation: token, pageID: pageID))
         }
-        card.onSelect = { [weak self, weak card] in
+        card.onSelect = { [weak self, weak card] event in
           guard let card else { return }
-          self?.sendMouseAction(.select, card: card, generation: token)
+          self?.sendMouseAction(.select, card: card, generation: token, event: event)
         }
         card.onClose = { [weak self, weak card] in
           guard let card else { return }
-          self?.sendMouseAction(.close, card: card, generation: token)
+          self?.sendMouseAction(.close, card: card, generation: token, event: NSApp.currentEvent)
         }
         rows.addSubview(card)
         return card
@@ -426,9 +436,10 @@ final class OverlayController: NSObject {
     let firstShow = !visible || generation != sessionGeneration
     render(generation: generation, mode: mode, entries: entries, selected: selected)
     presentation = .visible
-    panel.mouseDispatched = { [weak self] timestamp in
+    panel.mouseDispatched = { [weak self] timestamp, number in
       self?.output.send(
-        .mouseDispatched(MouseDispatch(generation: generation, mouseDownNS: timestamp)))
+        .mouseDispatched(
+          MouseDispatch(generation: generation, mouseDownNS: timestamp, eventNumber: number)))
     }
     panel.orderFrontRegardless()
     if firstShow { presentedNS = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }

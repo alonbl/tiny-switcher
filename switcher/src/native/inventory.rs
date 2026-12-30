@@ -48,6 +48,10 @@ fn window_inventory(options: u32) -> Result<Inventory> {
 }
 
 pub(super) fn covered(target: WindowKey) -> Result<bool> {
+    Ok(covered_in_order(target, &visible_surfaces()?))
+}
+
+pub(super) fn visible_surfaces() -> Result<Vec<(WindowKey, CGRect)>> {
     let mut surfaces = Vec::new();
     visit_windows(1, |key, normal, row| {
         if normal
@@ -70,7 +74,7 @@ pub(super) fn covered(target: WindowKey) -> Result<bool> {
         }
         Ok(())
     })?;
-    Ok(covered_in_order(target, &surfaces))
+    Ok(surfaces)
 }
 
 pub(super) fn covered_in_order(target: WindowKey, surfaces: &[(WindowKey, CGRect)]) -> bool {

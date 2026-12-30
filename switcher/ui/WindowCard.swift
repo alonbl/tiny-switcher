@@ -24,7 +24,7 @@ final class WindowCard: NSView {
   let faviconPresentation = FaviconPresentation()
   private(set) var page: PageBinding?
   let closeButton = CloseButton()
-  var onSelect: (() -> Void)?
+  var onSelect: ((NSEvent) -> Void)?
   var onClose: (() -> Void)?
   var lastAttempt: TimeInterval?
   var lastError: String?
@@ -166,7 +166,7 @@ final class WindowCard: NSView {
     return hit === closeButton || hit.isDescendant(of: closeButton) ? hit : self
   }
 
-  override func mouseDown(with event: NSEvent) { onSelect?() }
+  override func mouseDown(with event: NSEvent) { onSelect?(event) }
 
   @objc private func closeClicked() { onClose?() }
 

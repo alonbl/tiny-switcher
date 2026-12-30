@@ -130,6 +130,7 @@ pub enum MouseCommand {
 #[derive(Debug)]
 pub struct MouseAction {
     pub mouse_down_ns: Option<u64>,
+    pub event_number: i64,
     pub command: MouseCommand,
     pub generation: SessionGeneration,
     pub pid: i32,
@@ -165,12 +166,16 @@ impl Response {
 enum StructuredResponse {
     Select {
         mouse_down_ns: Option<u64>,
+        #[serde(default)]
+        event_number: i64,
         generation: SessionGeneration,
         pid: i32,
         window_id: Option<u32>,
     },
     Close {
         mouse_down_ns: Option<u64>,
+        #[serde(default)]
+        event_number: i64,
         generation: SessionGeneration,
         pid: i32,
         window_id: Option<u32>,
@@ -185,6 +190,7 @@ enum StructuredResponse {
     Dispatched {
         generation: SessionGeneration,
         mouse_down_ns: u64,
+        event_number: i64,
     },
     Retryfavicons {
         generation: SessionGeneration,
@@ -203,11 +209,13 @@ impl StructuredResponse {
             }
             Self::Select {
                 mouse_down_ns,
+                event_number,
                 generation,
                 pid,
                 window_id,
             } => MouseAction {
                 mouse_down_ns,
+                event_number,
                 command: MouseCommand::Select,
                 generation,
                 pid,
@@ -216,11 +224,13 @@ impl StructuredResponse {
             },
             Self::Close {
                 mouse_down_ns,
+                event_number,
                 generation,
                 pid,
                 window_id,
             } => MouseAction {
                 mouse_down_ns,
+                event_number,
                 command: MouseCommand::Close,
                 generation,
                 pid,
@@ -230,8 +240,13 @@ impl StructuredResponse {
             Self::Dispatched {
                 generation,
                 mouse_down_ns,
+                event_number,
             } => {
-                return Ok(Event::MouseDispatched(generation, mouse_down_ns));
+                return Ok(Event::MouseDispatched(
+                    generation,
+                    mouse_down_ns,
+                    event_number,
+                ));
             }
             Self::Layout {
                 generation,

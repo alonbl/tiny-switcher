@@ -78,6 +78,7 @@ pub(crate) const CMD: u64 = 1 << 20;
 pub(crate) const SHIFT: u64 = 1 << 17;
 const OTHER_MODIFIERS: u64 = (1 << 18) | (1 << 19);
 const LEFT_DOWN: u32 = 1;
+const MOUSE_EVENT_NUMBER: u32 = 0;
 const RIGHT_DOWN: u32 = 3;
 const OTHER_DOWN: u32 = 25;
 const MOUSE_DOWN_MASK: u64 = (1 << LEFT_DOWN) | (1 << RIGHT_DOWN) | (1 << OTHER_DOWN);
@@ -432,6 +433,7 @@ extern "C" fn callback(
                     Event::LeftDown(
                         sequence,
                         CGEventGetTimestamp(event),
+                        CGEventGetIntegerValueField(event, MOUSE_EVENT_NUMBER),
                         CGEventGetUnflippedLocation(event),
                     )
                 },

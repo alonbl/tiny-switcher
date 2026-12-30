@@ -242,10 +242,10 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
     );
     for expected in [MouseCommand::Select, MouseCommand::Close] {
         assert!(
-            matches!(next()?, Event::Mouse(MouseAction { command, generation: g, pid: 7, window_id: Some(10), mouse_down_ns: Some(123456789), .. }) if g == generation && command == expected)
+            matches!(next()?, Event::Mouse(MouseAction { command, generation: g, pid: 7, window_id: Some(10), mouse_down_ns: Some(123456789), event_number: 37, .. }) if g == generation && command == expected)
         );
     }
-    assert!(matches!(next()?, Event::MouseDispatched(g, 123456789) if g == generation));
+    assert!(matches!(next()?, Event::MouseDispatched(g, 123456789, 37) if g == generation));
     assert!(
         matches!(next()?, Event::RetryFavicons(g, page) if g == generation && Some(page) == page_id)
     );

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
 const CLICK_TIMEOUT: Duration = Duration::from_millis(80);
+const CLICK_SKEW_NS: u64 = 10_000_000;
 const CLICK_QUEUE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DEFERRED_INPUTS: usize = 128;
 
@@ -44,9 +45,11 @@ enum Phase {
 struct Click {
     sequence: crate::model::InputSequence,
     timestamp: u64,
+    number: i64,
     received_at: Instant,
     point: Option<CGPoint>,
     layout_checked: bool,
+    selection: Option<ui::MouseAction>,
 }
 
 struct PanelFrame {
@@ -66,7 +69,7 @@ pub(super) struct Switching {
     clicks: VecDeque<Click>,
     panel_frames: VecDeque<PanelFrame>,
     click_queue_deadline: Option<Instant>,
-    retired_click: Option<u64>,
+    retired_click: Option<(u64, i64)>,
     // A dialog may be raised while its parent remains the AX key window.
     // This cursor is only for consecutive gestures, never for focus history.
     pub(super) navigation_pair: Option<NavigationPair>,
@@ -228,6 +231,9 @@ impl Switching {
     }
 
     fn needs_reply(&self, click: &Click) -> bool {
+        if click.selection.is_some() {
+            return true;
+        }
         let Some(point) = click.point else {
             return false;
         };
@@ -261,6 +267,7 @@ impl Switching {
         &mut self,
         sequence: crate::model::InputSequence,
         timestamp: u64,
+        number: i64,
         now: Instant,
         point: Option<CGPoint>,
     ) -> Result<()> {
@@ -275,9 +282,11 @@ impl Switching {
             self.clicks.push_back(Click {
                 sequence,
                 timestamp,
+                number,
                 received_at: now,
                 point,
                 layout_checked: false,
+                selection: None,
             });
         }
         Ok(())
@@ -299,41 +308,110 @@ impl Switching {
             .front()
             .is_some_and(|click| !self.needs_reply(click) && now >= click.received_at + timeout)
         {
-            self.retired_click = self.clicks.pop_front().map(|click| click.timestamp);
+            self.retired_click = self
+                .clicks
+                .pop_front()
+                .map(|click| (click.timestamp, click.number));
         }
         waiting && self.clicks.is_empty()
     }
 
-    pub(super) fn mouse_dispatched(&mut self, timestamp: u64) {
-        if let Some(index) = self
+    fn click_index(&self, timestamp: u64, number: i64) -> Option<usize> {
+        // WindowServer can retime a press between the HID tap and AppKit.
+        if number != 0
+            && let Some(index) = self.clicks.iter().position(|click| click.number == number)
+        {
+            return Some(index);
+        }
+        let (index, click) = self
             .clicks
             .iter()
-            .position(|click| click.timestamp == timestamp)
+            .enumerate()
+            .min_by_key(|(_, click)| click.timestamp.abs_diff(timestamp))?;
+        let delta = click.timestamp.abs_diff(timestamp);
+        // Unnumbered presses must be close in time and nearer than any retired press.
+        if (number != 0 && click.number != 0)
+            || delta > CLICK_SKEW_NS
+            || self.retired_click.is_some_and(|(old, retired)| {
+                (number != 0 && number == retired) || timestamp <= old || timestamp - old <= delta
+            })
         {
-            self.clicks.drain(..=index);
-            self.retired_click = Some(timestamp);
+            return None;
         }
+        Some(index)
+    }
+
+    pub(super) fn mouse_dispatched(&mut self, timestamp: u64, number: i64) {
+        if let Some(index) = self.click_index(timestamp, number) {
+            if self
+                .clicks
+                .iter()
+                .take(index + 1)
+                .any(|click| click.selection.is_some())
+            {
+                return;
+            }
+            self.retired_click = self
+                .clicks
+                .drain(..=index)
+                .next_back()
+                .map(|click| (click.timestamp, click.number));
+        }
+    }
+
+    pub(super) fn wait_for_mouse_up(
+        &mut self,
+        action: ui::MouseAction,
+        button_down: impl FnOnce() -> bool,
+    ) -> Option<ui::MouseAction> {
+        // The first selection owns this session even if a second click arrives
+        // before the event loop observes the intervening mouse-up.
+        if self.clicks.iter().any(|click| click.selection.is_some()) {
+            return None;
+        }
+        if action.command == ui::MouseCommand::Select
+            && let Some(timestamp) = action.mouse_down_ns
+            && let Some(index) = self.click_index(timestamp, action.event_number)
+            && button_down()
+        {
+            self.clicks[index].selection = Some(action);
+            return None;
+        }
+        Some(action)
+    }
+
+    pub(super) fn released_selection(
+        &mut self,
+        button_down: impl FnOnce() -> bool,
+    ) -> Option<ui::MouseAction> {
+        let click = self
+            .clicks
+            .iter_mut()
+            .find(|click| click.selection.is_some())?;
+        click.selection.take_if(|_| !button_down())
     }
 
     fn match_click(&mut self, action: &ui::MouseAction) -> Option<crate::model::InputSequence> {
         let Some(timestamp) = action.mouse_down_ns else {
             return Some(action.sequence);
         };
-        if self.retired_click.is_some_and(|old| timestamp <= old) {
-            return None;
+        if self.clicks.is_empty() {
+            if self.retired_click.is_some_and(|(old, retired)| {
+                timestamp <= old
+                    || (action.event_number != 0 && action.event_number == retired)
+                    || ((retired == 0 || action.event_number == 0)
+                        && timestamp - old <= CLICK_SKEW_NS)
+            }) {
+                return None;
+            }
+            self.retired_click = Some((timestamp, action.event_number));
+            return Some(action.sequence);
         }
-        let sequence = if self.clicks.is_empty() {
-            action.sequence
-        } else {
-            let index = self
-                .clicks
-                .iter()
-                .position(|click| click.timestamp == timestamp)?;
-            // UI responses are ordered; preceding unmatched clicks were outside the tiles.
-            self.clicks.drain(..=index).next_back()?.sequence
-        };
-        self.retired_click = Some(timestamp);
-        Some(sequence)
+        let index = self.click_index(timestamp, action.event_number)?;
+        // UI responses are ordered; preceding unmatched clicks were outside the tiles.
+        let click = self.clicks.drain(..=index).next_back()?;
+        self.retired_click = Some((click.timestamp, click.number));
+        Some(click.sequence)
     }
 
     fn admit(&mut self, input: Input, now: Instant) -> Result<bool> {
@@ -375,6 +453,8 @@ impl Switching {
             Phase::Active(session) if session.layout_timed_out(now) => {
                 Some("Switcher layout did not arrive within two seconds; switching cancelled")
             }
+            // The tile action has arrived. Only physical mouse-up is outstanding.
+            Phase::Active(_) if self.clicks.iter().any(|click| click.selection.is_some()) => None,
             Phase::Active(_)
                 if self.clicks.front().is_some_and(|click| {
                     self.needs_reply(click) && now >= click.received_at + CLICK_QUEUE_TIMEOUT
@@ -699,6 +779,15 @@ impl App {
         // An app-only tile may already have been replaced by a window.
         self.refresh_snapshot(Instant::now())?;
         let Some(sequence) = self.switching.match_click(&action) else {
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "tiny-switcher: ignoring unmatched mouse action {action:?}; latest press {:?}, retired {:?}",
+                self.switching
+                    .clicks
+                    .back()
+                    .map(|c| (c.timestamp, c.number)),
+                self.switching.retired_click
+            );
             return Ok(());
         };
         let Some(session) = self.switching.session_mut() else {
@@ -715,6 +804,11 @@ impl App {
         self.pending_close = None;
         match action.command {
             ui::MouseCommand::Select => {
+                #[cfg(debug_assertions)]
+                eprintln!(
+                    "tiny-switcher: clicked PID {} window {:?}",
+                    action.pid, action.window_id
+                );
                 input::cancel_through(sequence);
                 session.select(index);
                 self.switching.clicks.clear();

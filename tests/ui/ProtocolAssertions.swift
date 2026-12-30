@@ -44,9 +44,11 @@ extension Message {
       try send(
         .mouse(
           MouseAction(
-            command: command, generation: 42, pid: 7, windowID: 10, mouseDownNS: 123_456_789)))
+            command: command, generation: 42, pid: 7, windowID: 10, mouseDownNS: 123_456_789,
+            eventNumber: 37)))
     }
-    try send(.mouseDispatched(MouseDispatch(generation: 42, mouseDownNS: 123_456_789)))
+    try send(
+      .mouseDispatched(MouseDispatch(generation: 42, mouseDownNS: 123_456_789, eventNumber: 37)))
     try send(.retryFavicons(generation: 42, pageID: 99))
     try send(.requestAccessibility)
     try send(.requestInputMonitoring)

@@ -31,7 +31,7 @@ pub fn foreground_pid_at_press() -> Result<i32> {
     Ok(pid)
 }
 
-pub(super) fn left_button_down() -> bool {
+pub(crate) fn left_button_down() -> bool {
     // Combined session state, left button.
     unsafe { CGEventSourceButtonState(0, 0) }
 }
@@ -82,6 +82,16 @@ pub(super) fn activate_window(
                 eprintln!("tiny-switcher: posted key-window request for {key:?}");
             }
         }
+    } else if activated {
+        #[cfg(debug_assertions)]
+        eprintln!(
+            "tiny-switcher: key request skipped for {key:?}: {}",
+            if request_key {
+                "left button held"
+            } else {
+                "unresolved inventory or dialog"
+            }
+        );
     }
     Ok(activated)
 }

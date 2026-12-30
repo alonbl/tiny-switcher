@@ -305,20 +305,28 @@ impl Tracker {
             .collect()
     }
 
-    fn allows_key_request(&self, pid: i32) -> bool {
-        self.apps
-            .get(&pid)
-            .is_some_and(TrackedApp::allows_key_request)
-            && self
-                .inventory
-                .candidates
-                .get(&pid)
-                .is_none_or(|ids| ids.iter().all(|&id| !self.can_adopt(WindowKey { pid, id })))
+    fn allows_key_request(&self, pid: i32, visible: impl IntoIterator<Item = WindowKey>) -> bool {
+        self.apps.get(&pid).is_some_and(|app| {
+            app.allows_key_request()
+                && visible.into_iter().all(|key| {
+                    key.pid != pid
+                        || self.closed_windows.contains(&key)
+                        || app.windows.by_key(key).is_some()
+                })
+        })
     }
 
     pub fn focus(&self, key: WindowKey, allowed: impl FnMut() -> Result<bool>) -> Result<bool> {
         let window = self.window(key)?;
-        let request_key = self.allows_key_request(key.pid);
+        let request_key = match super::inventory::visible_surfaces() {
+            Ok(surfaces) => {
+                self.allows_key_request(key.pid, surfaces.into_iter().map(|(key, _)| key))
+            }
+            Err(error) => {
+                eprintln!("tiny-switcher: cannot check visible siblings of {key:?}: {error:#}");
+                false
+            }
+        };
         window.focus(request_key, allowed)
     }
 
