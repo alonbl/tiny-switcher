@@ -7,6 +7,7 @@ use crate::{
     native, ui,
 };
 use anyhow::{Result, bail};
+use core_graphics::geometry::CGPoint;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
@@ -44,7 +45,13 @@ struct Click {
     sequence: crate::model::InputSequence,
     timestamp: u64,
     received_at: Instant,
-    in_panel: bool,
+    point: Option<CGPoint>,
+    layout_checked: bool,
+}
+
+struct PanelFrame {
+    bounds: [f64; 4],
+    presented_ns: u64,
 }
 
 pub(super) struct NavigationPair {
@@ -57,7 +64,7 @@ pub(super) struct Switching {
     phase: Phase,
     replacement_closes: crate::model::CloseRequests,
     clicks: VecDeque<Click>,
-    pub(super) panel_frame: Option<[f64; 4]>,
+    panel_frames: VecDeque<PanelFrame>,
     click_queue_deadline: Option<Instant>,
     retired_click: Option<u64>,
     // A dialog may be raised while its parent remains the AX key window.
@@ -131,7 +138,7 @@ impl Switching {
             phase: Phase::Idle,
             replacement_closes: Default::default(),
             clicks: VecDeque::new(),
-            panel_frame: None,
+            panel_frames: VecDeque::new(),
             click_queue_deadline: None,
             retired_click: None,
             navigation_pair: None,
@@ -171,7 +178,7 @@ impl Switching {
     }
 
     pub(super) fn set_session(&mut self, mut session: Option<Session>) {
-        self.panel_frame = None;
+        self.panel_frames.clear();
         let closes = std::mem::take(&mut self.replacement_closes);
         if let Some(session) = &mut session {
             session.inherit_closes(closes);
@@ -203,12 +210,59 @@ impl Switching {
         self.session().is_some_and(Session::is_committing)
     }
 
+    pub(super) fn set_panel_frame(&mut self, bounds: [f64; 4], presented_ns: u64) {
+        if self
+            .panel_frames
+            .back()
+            .is_some_and(|last| last.presented_ns >= presented_ns)
+        {
+            return;
+        }
+        if self.panel_frames.len() == MAX_DEFERRED_INPUTS {
+            self.panel_frames.pop_front();
+        }
+        self.panel_frames.push_back(PanelFrame {
+            bounds,
+            presented_ns,
+        });
+    }
+
+    fn needs_reply(&self, click: &Click) -> bool {
+        let Some(point) = click.point else {
+            return false;
+        };
+        if !click.layout_checked {
+            return true;
+        }
+        // Layout and input arrive independently, including when the panel moves.
+        let Some(frame) = self
+            .panel_frames
+            .iter()
+            .rev()
+            .find(|f| f.presented_ns <= click.timestamp)
+        else {
+            return self.panel_frames.is_empty();
+        };
+        let [x, y, right, top] = frame.bounds;
+        (x..right).contains(&point.x) && (y..top).contains(&point.y)
+    }
+
+    pub(super) fn layout_checked(&mut self, timestamp: u64) {
+        if let Some(click) = self
+            .clicks
+            .iter_mut()
+            .find(|click| click.timestamp == timestamp)
+        {
+            click.layout_checked = true;
+        }
+    }
+
     pub(super) fn pointer_down(
         &mut self,
         sequence: crate::model::InputSequence,
         timestamp: u64,
         now: Instant,
-        point: Option<core_graphics::geometry::CGPoint>,
+        point: Option<CGPoint>,
     ) -> Result<()> {
         if self.session().is_some() {
             if self.clicks.is_empty() && !self.pending_actions.is_empty() {
@@ -222,11 +276,8 @@ impl Switching {
                 sequence,
                 timestamp,
                 received_at: now,
-                in_panel: point.is_some_and(|point| {
-                    self.panel_frame.is_none_or(|[x, y, right, top]| {
-                        (x..right).contains(&point.x) && (y..top).contains(&point.y)
-                    })
-                }),
+                point,
+                layout_checked: false,
             });
         }
         Ok(())
@@ -246,7 +297,7 @@ impl Switching {
         while self
             .clicks
             .front()
-            .is_some_and(|click| !click.in_panel && now >= click.received_at + timeout)
+            .is_some_and(|click| !self.needs_reply(click) && now >= click.received_at + timeout)
         {
             self.retired_click = self.clicks.pop_front().map(|click| click.timestamp);
         }
@@ -326,7 +377,7 @@ impl Switching {
             }
             Phase::Active(_)
                 if self.clicks.front().is_some_and(|click| {
-                    click.in_panel && now >= click.received_at + CLICK_QUEUE_TIMEOUT
+                    self.needs_reply(click) && now >= click.received_at + CLICK_QUEUE_TIMEOUT
                 }) =>
             {
                 Some("Overlay click was not acknowledged; switching cancelled")
@@ -817,7 +868,11 @@ impl App {
             self.synchronize()?;
             self.refresh_snapshot(now)?;
         }
-        if !self.switching.clicks.iter().any(|click| click.in_panel)
+        if !self
+            .switching
+            .clicks
+            .iter()
+            .any(|click| self.switching.needs_reply(click))
             && self
                 .switching
                 .session_mut()

@@ -323,10 +323,12 @@ extension SwitcherUI {
     fixture.paused = true
     ui.overlay.show(generation: 2, mode: .allWindows, entries: entries, selected: 1)
     try await waitUntil { ui.overlay.previews.inFlight != nil }
+    let retiredCards = ui.overlay.cards
     ui.overlay.hide()
     try await waitUntil { !ui.overlay.previews.capturing }
     fixture.paused = false
-    guard ui.overlay.cards.allSatisfy({ $0.preview.image == nil }),
+    guard ui.overlay.cards.isEmpty, ui.overlay.rows.subviews.isEmpty,
+      retiredCards.allSatisfy({ $0.superview == nil && $0.preview.image == nil }),
       ui.overlay.previews.pending.isEmpty, !ui.overlay.previews.capturing
     else {
       throw UiError("A retired capture repopulated the hidden grid")

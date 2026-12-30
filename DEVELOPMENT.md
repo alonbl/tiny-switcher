@@ -92,6 +92,9 @@ identities and persistent lock files are preserved.
 
 ## Development checks
 
+`cmake --build build --target tools-check` runs the build, signing and
+installation utility tests without publishing or installing the app.
+
 `cmake --build build --target switching-check` runs the Rust app, model,
 native tracking, input and hotkey tests with separate fixtures, without publishing the app
 bundle. It can run while the installed app is open.

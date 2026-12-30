@@ -29,6 +29,7 @@ enum SwitcherMode: String, Decodable, Sendable {
 }
 
 enum Message: Decodable, Sendable {
+  case checkClick(generation: UInt64, mouseDownNS: UInt64)
   case select(generation: UInt64, selected: Int)
   case prepare(mode: SwitcherMode, selected: Int, entries: [Entry], generation: UInt64)
   case show(
@@ -46,6 +47,7 @@ enum Message: Decodable, Sendable {
   private enum Command: String, Decodable {
     case prepare, show, select, hide, permissions, error, notice, pages, favicons
     case resetPreviews = "resetpreviews"
+    case checkClick = "checkclick"
     case faviconAccess = "faviconaccess"
   }
 
@@ -53,12 +55,17 @@ enum Message: Decodable, Sendable {
     case command, mode, selected, entries, message, pages, icons, available
     case inputMonitoringRequired = "input_monitoring_required"
     case shortcutNS = "shortcut_ns"
+    case mouseDownNS = "mouse_down_ns"
     case generation
   }
 
   init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     switch try values.decode(Command.self, forKey: .command) {
+    case .checkClick:
+      self = .checkClick(
+        generation: try values.decode(UInt64.self, forKey: .generation),
+        mouseDownNS: try values.decode(UInt64.self, forKey: .mouseDownNS))
     case .select:
       self = .select(
         generation: try values.decode(UInt64.self, forKey: .generation),
@@ -99,6 +106,8 @@ enum Message: Decodable, Sendable {
 
   private func validate() throws {
     switch self {
+    case .checkClick(let generation, _):
+      guard generation > 0 else { throw UiError("Invalid click generation") }
     case .select(let generation, let selected):
       guard generation > 0, selected >= 0 else { throw UiError("Invalid selection") }
     case .show(_, let selected, let entries, let generation, _),
@@ -231,6 +240,13 @@ struct LayoutResponse: Encodable, Equatable {
   let generation: UInt64
   let columns: Int
   let frame: [CGFloat]
+  var presentedNS: UInt64?
+  var checkedMouseDownNS: UInt64?
+  enum CodingKeys: String, CodingKey {
+    case command, generation, columns, frame
+    case presentedNS = "presented_ns"
+    case checkedMouseDownNS = "checked_mouse_down_ns"
+  }
 }
 
 struct UiError: Error, CustomStringConvertible {

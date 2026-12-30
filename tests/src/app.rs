@@ -103,17 +103,31 @@ fn expect_layout(app: &mut App, events: &std::sync::mpsc::Receiver<Event>) {
         generation,
         columns,
         frame,
+        presented_ns,
+        ..
     } = events.recv_timeout(Duration::from_secs(5)).unwrap()
     else {
         panic!("Swift did not prepare the new session")
     };
     assert!(app.ui.accepts(generation));
-    app.switching.panel_frame = Some(frame);
+    if let Some(presented_ns) = presented_ns {
+        app.switching.set_panel_frame(frame, presented_ns);
+    }
     app.layout(generation, columns, Instant::now()).unwrap();
 }
 
 fn expect_selection(app: &App, events: &std::sync::mpsc::Receiver<Event>, id: u32) {
-    let Event::Mouse(action) = events.recv_timeout(Duration::from_secs(5)).unwrap() else {
+    let mut event = events.recv_timeout(Duration::from_secs(5)).unwrap();
+    if let Event::Layout {
+        generation,
+        presented_ns: Some(_),
+        ..
+    } = event
+    {
+        assert!(app.ui.accepts(generation));
+        event = events.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    let Event::Mouse(action) = event else {
         panic!("Missing rendered selection")
     };
     assert!(app.ui.accepts(action.generation));

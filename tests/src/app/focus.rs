@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn window_notification_queues_refresh_before_a_same_batch_commit() {
+    let (_directory, _events, mut app) = fixture();
+    let pid = std::process::id() as i32;
+    app.tracker.fixture_windows();
+    assert!(!app.tracker.enumerating(pid));
+    app.handle_event(
+        Event::Refresh(pid),
+        &mut EventBatch::default(),
+        &mut Controls,
+        &mut Maintenance {
+            reconciliation: Instant::now(),
+            last_permissions: None,
+        },
+    )
+    .unwrap();
+    assert!(app.tracker.enumerating(pid));
+}
+
+#[test]
 fn known_activation_only_refreshes_the_affected_application() {
     let (_directory, _events, mut app) = fixture();
     app.tracker.fixture_windows();

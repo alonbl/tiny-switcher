@@ -71,6 +71,8 @@ pub(crate) enum Event {
         generation: SessionGeneration,
         columns: NonZeroUsize,
         frame: [f64; 4],
+        presented_ns: Option<u64>,
+        checked_mouse_down_ns: Option<u64>,
     },
     Focus(i32, Result<native::Focus>),
     Activated {
@@ -438,9 +440,16 @@ impl App {
                 generation,
                 columns,
                 frame,
+                presented_ns,
+                checked_mouse_down_ns,
             } => {
-                if self.ui.accepts(generation) {
-                    self.switching.panel_frame = Some(frame);
+                if self.ui.accepts(generation)
+                    && let Some(presented_ns) = presented_ns
+                {
+                    self.switching.set_panel_frame(frame, presented_ns);
+                    if let Some(timestamp) = checked_mouse_down_ns {
+                        self.switching.layout_checked(timestamp);
+                    }
                 }
                 if let Err(error) = self.layout(generation, columns, Instant::now()) {
                     eprintln!("tiny-switcher: {error:#}");
@@ -484,6 +493,8 @@ impl App {
                 ) {
                     hotkeys.cancel();
                     self.cancel_session(Some(&format!("{error:#}")))?;
+                } else if self.ui.visible() && self.switching.session().is_some() {
+                    self.ui.check_click(timestamp)?;
                 }
             }
             Event::UserInteraction => self.user_interaction(native::frontmost)?,
@@ -515,6 +526,12 @@ impl App {
             Event::BrowserDocument(document) => self.browser_icons.document(document),
         }
 
+        // A later event in this batch can commit a switch before finish_batch.
+        if !self.awaiting_workspace_activation {
+            for pid in batch.refresh.drain() {
+                self.tracker.queue_refresh(pid);
+            }
+        }
         Ok(true)
     }
 

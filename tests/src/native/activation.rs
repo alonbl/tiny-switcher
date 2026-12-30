@@ -20,6 +20,36 @@ fn only_an_overlapping_foreign_window_above_the_visible_target_needs_a_raise() {
 }
 
 #[test]
+fn unclassified_window_server_siblings_block_key_requests_until_resolved() {
+    let mut tracker = Tracker::default();
+    let pid = std::process::id() as i32;
+    tracker.fixture_windows();
+    tracker.apps.get_mut(&pid).unwrap().windows_readable = true;
+    let sibling = WindowKey { pid, id: 30 };
+    tracker.replace_inventory(Inventory {
+        live: HashSet::from([WindowKey { pid, id: 10 }, sibling]),
+        candidates: HashMap::from([(pid, HashSet::from([10, 30]))]),
+    });
+    assert!(!tracker.allows_key_request(pid));
+    tracker.closed_windows.insert(sibling);
+    assert!(tracker.allows_key_request(pid));
+}
+
+#[test]
+fn inventory_notification_blocks_key_requests_until_the_refresh_finishes() {
+    let mut tracker = Tracker::default();
+    let pid = std::process::id() as i32;
+    tracker.fixture_windows();
+    tracker.apps.get_mut(&pid).unwrap().windows_readable = true;
+    tracker.queue_periodic(pid);
+    assert!(tracker.apps[&pid].allows_key_request());
+    tracker.queue_refresh(pid);
+    assert!(!tracker.apps[&pid].allows_key_request());
+    tracker.fixture_finish_enumeration(pid, true);
+    assert!(tracker.apps[&pid].allows_key_request());
+}
+
+#[test]
 fn key_requests_exclude_unresolved_inventories_and_sibling_dialogs() {
     let mut app = tracked_app();
     app.adopt(vec![cached_window(10, "Main"), cached_window(20, "Other")]);

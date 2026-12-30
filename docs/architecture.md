@@ -85,7 +85,9 @@ shortcuts, mode changes, arrow navigation and early release.
   and a typed switching mode; invalid payloads fail before UI dispatch.
   Both directions require UTF-8 newline-terminated messages of at most 1 MiB
   (excluding the newline); malformed, oversized and truncated frames fail
-  explicitly. Swift's input worker waits for each main-thread delivery before
+  explicitly. If a snapshot exceeds the limit, Rust retries with shortened
+  UTF-8 display labels, preserving all window identities and selection.
+  Swift's input worker waits for each main-thread delivery before
   reading the next message, including EOF, so pending UI callbacks cannot grow
   without bound. Only the worker waits, never the AppKit main thread.
   A Dispatch I/O stream writes responses in order with at most 256 outstanding.
@@ -146,9 +148,12 @@ repeat timing. Arrow, Escape and Return registrations exist only during a select
 The tap also checks modifier state every 100 ms during a hold. Two consecutive
 samples without Command recover a release lost when Secure Input began.
 After a left mouse-down during switching, subsequent input except Escape waits
-up to 80 ms for outside clicks. The tap's unflipped screen point and AppKit's
-reported panel frame identify overlay clicks. AppKit acknowledges dispatch
-after any tile action; a missing reply cancels switching after two seconds.
+at least 80 ms for outside clicks. For a requested visible panel, the core
+also waits for a timestamp-matched layout reply ordered after any panel
+relocation. It compares the tap's unflipped point with the frame in effect
+at mouse-down, treating clicks before presentation as outside. AppKit acknowledges dispatch
+after any tile action but before scrollbar tracking, which can last until
+mouse-up. A missing reply cancels switching after two seconds.
 The tap and AppKit match physical clicks by their Core Graphics event timestamp
 so an expired response cannot consume a newer click.
 Physical presses and received mouse actions share increasing input sequences.
@@ -266,8 +271,9 @@ previous Space. Minimized windows are restored first. Between fronting the
 process and raising the window with Accessibility, the core requests key
 status using a mouse-down/up pair addressed to the selected window outside
 its content. The pair is skipped while the left button is held, when the
-AX inventory is incomplete, or when any tracked window of the app has a
-nonstandard or unknown subrole, since a click could dismiss a dialog.
+AX inventory is incomplete or awaiting refresh, a WindowServer candidate
+is unresolved, or any tracked window of the app has a nonstandard or
+unknown subrole, since a click could dismiss a dialog.
 After 150 ms the core checks on-screen stacking order once. If another
 app's normal, nontransparent window overlaps the selected window from above,
 the core retries only `AXRaise`, using the freshly queried focused window

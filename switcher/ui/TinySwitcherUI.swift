@@ -33,6 +33,8 @@ final class SwitcherUI: NSObject, NSApplicationDelegate {
 
   func receive(_ message: Message) {
     switch message {
+    case .checkClick(let generation, let mouseDownNS):
+      overlay.checkClick(generation: generation, mouseDownNS: mouseDownNS)
     case .select(let generation, let selected):
       overlay.select(selected, generation: generation)
     case .prepare(let mode, let selected, let entries, let generation):

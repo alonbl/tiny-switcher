@@ -32,16 +32,28 @@ extension SwitcherUI {
       throw UiError("Narrower grid lost the previously visible selection")
     }
     overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 32)
+    guard output.count == 3, layout["presented_ns"] == nil,
+      let shown = try JSONSerialization.jsonObject(with: output[2]) as? [String: Any],
+      let presented = shown["presented_ns"] as? UInt64
+    else { throw UiError("Prepared and presented layouts did not distinguish mouse delivery") }
     overlay.rows.scrollToVisible(cards[8].frame)
     display.frame.size.width = 900
     notify()
     notify()
-    guard overlay.scroll.documentVisibleRect.contains(cards[8].frame), output.count == 3,
+    guard overlay.scroll.documentVisibleRect.contains(cards[8].frame), output.count == 4,
+      let resized = try JSONSerialization.jsonObject(with: output[3]) as? [String: Any],
+      let moved = resized["presented_ns"] as? UInt64, moved > presented,
       overlay.cards.elementsEqual(cards, by: { $0 === $1 }),
       Set(overlay.previews.pending) == Set(overlay.visibleCards)
     else {
       throw UiError("Resize undid manual scrolling away from the selection")
     }
+    overlay.checkClick(generation: 2, mouseDownNS: 30)
+    overlay.checkClick(generation: 1, mouseDownNS: 40)
+    guard output.count == 5,
+      let reply = try JSONSerialization.jsonObject(with: output[4]) as? [String: Any],
+      reply["checked_mouse_down_ns"] as? UInt64 == 40, reply["presented_ns"] as? UInt64 == moved
+    else { throw UiError("Click check did not acknowledge the current layout in order") }
     overlay.select(16, generation: 1)
     let remaining = Array(entries.dropFirst(12))
     overlay.show(generation: 1, mode: .allWindows, entries: remaining, selected: 4)

@@ -17,6 +17,10 @@ pub struct PageBinding {
 #[derive(Serialize)]
 #[serde(tag = "command", rename_all = "lowercase")]
 pub(super) enum Message<'a> {
+    CheckClick {
+        generation: SessionGeneration,
+        mouse_down_ns: u64,
+    },
     Select {
         generation: SessionGeneration,
         selected: usize,
@@ -59,11 +63,62 @@ pub(super) enum Message<'a> {
     },
 }
 
+#[derive(Default)]
+struct Frame(Vec<u8>);
+
+impl std::io::Write for Frame {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > MAX_MESSAGE_BYTES - self.0.len() {
+            return Err(std::io::Error::other("UI message exceeds 1 MiB"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn display_label(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let prefix = text.floor_char_boundary(limit - "...".len());
+    format!("{}...", &text[..prefix])
+}
+
 pub(super) fn encode(message: Message<'_>) -> Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec(&message)?;
-    ensure!(bytes.len() <= MAX_MESSAGE_BYTES, "UI message exceeds 1 MiB");
-    bytes.push(b'\n');
-    Ok(bytes)
+    let mut frame = Frame::default();
+    let shortened;
+    let mut message = message;
+    if let Err(error) = serde_json::to_writer(&mut frame, &message) {
+        let (Message::Prepare { entries, .. } | Message::Show { entries, .. }) = &mut message
+        else {
+            return Err(error.into());
+        };
+        // Reserve space for the header and fixed entry fields. A control byte
+        // can occupy six JSON bytes, and each entry carries two display labels.
+        let limit = (MAX_MESSAGE_BYTES - 256)
+            .checked_div(entries.len())
+            .unwrap_or_default()
+            .saturating_sub(160)
+            / 12;
+        let limit = limit.max("...".len());
+        shortened = entries
+            .iter()
+            .map(|entry| Entry {
+                title: display_label(&entry.title, limit),
+                app_name: display_label(&entry.app_name, limit),
+                ..*entry
+            })
+            .collect::<Vec<_>>();
+        *entries = &shortened;
+        frame.0.clear();
+        serde_json::to_writer(&mut frame, &message)?;
+    }
+    frame.0.push(b'\n');
+    Ok(frame.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +179,8 @@ enum StructuredResponse {
         generation: SessionGeneration,
         columns: NonZeroUsize,
         frame: [f64; 4],
+        presented_ns: Option<std::num::NonZeroU64>,
+        checked_mouse_down_ns: Option<u64>,
     },
     Dispatched {
         generation: SessionGeneration,
@@ -180,6 +237,8 @@ impl StructuredResponse {
                 generation,
                 columns,
                 frame,
+                presented_ns,
+                checked_mouse_down_ns,
             } => {
                 ensure!(
                     columns.get() <= 256 && frame[0] < frame[2] && frame[1] < frame[3],
@@ -189,6 +248,8 @@ impl StructuredResponse {
                     generation,
                     columns,
                     frame,
+                    presented_ns: presented_ns.map(std::num::NonZeroU64::get),
+                    checked_mouse_down_ns,
                 });
             }
         };

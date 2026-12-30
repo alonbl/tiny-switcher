@@ -229,6 +229,10 @@ impl Tracker {
 }
 
 impl AppTask {
+    pub(super) fn refreshing_inventory(&self) -> bool {
+        self.reason != EnumerationReason::Periodic || matches!(self.stage, AppStage::Enumerate)
+    }
+
     pub(super) fn part_of_sweep(&self) -> bool {
         self.part_of_sweep
     }

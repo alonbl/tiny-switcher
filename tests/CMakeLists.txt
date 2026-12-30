@@ -93,6 +93,24 @@ add_custom_target(
 )
 tiny_switcher_check_rust(TARGET rust-check)
 add_custom_target(
+	tools-check
+	COMMAND
+		${CARGO_ENV_COMMAND}
+			"TINY_SWITCHER_TEST_DIRECTORY=${CMAKE_BINARY_DIR}"
+			--
+		"${CARGO}"
+			test
+			--locked
+			--package tiny-switcher-tools
+			--profile "${CARGO_PROFILE}"
+			--target-dir "${CARGO_TARGET_DIRECTORY}"
+	DEPENDS
+		rust-style-check
+	WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+	VERBATIM
+	USES_TERMINAL
+)
+add_custom_target(
 	switching-check
 	COMMAND
 		${CARGO_ENV_COMMAND}
@@ -110,6 +128,7 @@ add_custom_target(
 			-- app:: model:: input:: hotkeys:: native::
 			ui::tests::protocol::layout_protocol
 			ui::tests::protocol::runtime_commands
+			ui::tests::protocol::oversized_snapshot
 	DEPENDS
 		rust-style-check
 		ui-fixture

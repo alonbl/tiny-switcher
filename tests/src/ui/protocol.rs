@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn oversized_snapshot_preserves_selection_and_targets_with_escaped_unicode() -> Result<()> {
+    let entries = (1..=8)
+        .map(|id| Entry {
+            pid: 7,
+            window_id: Some(id),
+            title: "日本語\u{1}".repeat(16_384),
+            app_name: "Test".into(),
+            minimized: false,
+            closed: false,
+            fullscreen: None,
+        })
+        .collect::<Vec<_>>();
+    let generation = SessionGeneration::INITIAL;
+    let mode = Mode::AllWindows;
+    for message in [
+        Message::Prepare {
+            generation,
+            mode,
+            selected: 6,
+            entries: &entries,
+        },
+        Message::Show {
+            generation,
+            mode,
+            selected: 6,
+            entries: &entries,
+            shortcut_ns: None,
+        },
+    ] {
+        let bytes = encode(message)?;
+        assert!(bytes.len() <= MAX_MESSAGE_BYTES + 1);
+        let decoded: serde_json::Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(decoded["selected"], 6);
+        let rows = decoded["entries"].as_array().unwrap();
+        assert_eq!(rows.len(), entries.len());
+        for (row, original) in rows.iter().zip(&entries) {
+            assert_eq!(row["window_id"], original.window_id.unwrap());
+            assert_eq!(row["app_name"], "Test");
+            let title = row["title"].as_str().unwrap();
+            assert!(
+                original
+                    .title
+                    .starts_with(title.strip_suffix("...").unwrap())
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn mouse_protocol_uses_exact_targets_and_rejects_invalid_commands() {
     let Response::Event(Event::Mouse(close)) =
         Response::parse(r#"{"command":"close","generation":2,"pid":10,"window_id":42}"#).unwrap()
@@ -157,6 +207,10 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
             generation,
             selected: 0,
         },
+        Message::CheckClick {
+            generation,
+            mouse_down_ns: 456,
+        },
         Message::Pages {
             generation,
             pages: &pages,
@@ -184,7 +238,7 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
             .recv_timeout(Duration::from_secs(3))
     };
     assert!(
-        matches!(next()?, Event::Layout { generation: g, columns, frame } if g == generation && columns.get() == 3 && frame == [-500.,0.,0.,300.])
+        matches!(next()?, Event::Layout { generation: g, columns, frame, presented_ns: Some(123), checked_mouse_down_ns: Some(456) } if g == generation && columns.get() == 3 && frame == [-500.,0.,0.,300.])
     );
     for expected in [MouseCommand::Select, MouseCommand::Close] {
         assert!(

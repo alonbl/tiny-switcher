@@ -42,6 +42,14 @@ impl TrackedApp {
 }
 
 impl Tracker {
+    pub(crate) fn fixture_many_apps(&mut self, pids: std::ops::Range<i32>) {
+        for pid in pids {
+            let mut app = tracked_app();
+            app.info.pid = pid;
+            self.apps.insert(pid, app);
+        }
+    }
+
     pub(crate) fn fixture_windowless(&mut self, pid: i32, candidate: Option<u32>) {
         let mut app = tracked_app();
         app.info.pid = pid;

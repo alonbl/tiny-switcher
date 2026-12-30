@@ -59,6 +59,28 @@ fn installation_rejects_foreign_bundles_and_symlinks() {
 }
 
 #[test]
+fn uninstall_stops_before_login_or_permission_changes_if_staging_fails() {
+    let root = Stage::new(&test_directory()).unwrap();
+    let prefix = root.path().join("Applications");
+    let bundle = prefix.join("tiny-switcher.app");
+    fs::create_dir_all(bundle.join("Contents")).unwrap();
+    fs::write(bundle.join("Contents/Info.plist"), bundle_info()).unwrap();
+    let moved = root.path().join("moved");
+    let error = uninstall_with(&prefix, |command| {
+        assert_eq!(command.get_program(), "/usr/bin/codesign");
+        fs::rename(&prefix, &moved)?;
+        Ok(Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("staging directory"));
+    assert!(moved.join("tiny-switcher.app").is_dir());
+}
+
+#[test]
 fn uninstall_requires_confirmed_login_cleanup_and_app_scoped_permission_reset() {
     let root = Stage::new(&test_directory()).unwrap();
     let bundle = root.0.join("tiny-switcher.app");
@@ -80,6 +102,7 @@ fn uninstall_requires_confirmed_login_cleanup_and_app_scoped_permission_reset() 
         })
     });
     assert!(result.is_err());
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
     assert!(bundle.join("Contents/Info.plist").is_file());
     assert_eq!(commands.len(), 3);
     assert_eq!(commands[1].1, ["--unregister-login-item"]);

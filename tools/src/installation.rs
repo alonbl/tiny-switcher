@@ -10,10 +10,10 @@ use crate::checked_command as checked;
 
 const BUNDLE_ID: &str = "local.tiny-switcher";
 
-struct Stage(PathBuf);
+pub(crate) struct Stage(PathBuf);
 
 impl Stage {
-    fn new(prefix: &Path) -> Result<Self> {
+    pub(crate) fn new(prefix: &Path) -> Result<Self> {
         let mut name = CString::new(
             prefix
                 .join(".tiny-switcher-install.XXXXXX")
@@ -28,6 +28,10 @@ impl Stage {
         );
         name.pop();
         Ok(Self(PathBuf::from(OsString::from_vec(name))))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
     }
 
     fn clean(&self) -> Result<()> {
@@ -159,6 +163,7 @@ fn uninstall_with(
             .arg(&bundle),
     )
     .context("Installed app signature is invalid; nothing was removed")?;
+    let stage = Stage::new(&prefix)?;
     let cleanup = execute(
         Command::new(bundle.join("Contents/MacOS/tiny-switcher-ui")).arg("--unregister-login-item"),
     )
@@ -173,7 +178,6 @@ fn uninstall_with(
          The app was not removed. Review its permissions in System Settings; \
          never reset permissions for other apps.",
     )?;
-    let stage = Stage::new(&prefix)?;
     replace(&bundle, &stage.0.join("tiny-switcher.app"), false)
         .context("Permissions were reset, but the installed app could not be removed")?;
     stage

@@ -1,18 +1,21 @@
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::installation::Stage;
 
 #[test]
 fn local_p12_signs_without_trust_and_preserves_private_credentials() {
     let material = Material::new().unwrap();
-    let directory = material.file("saved identity");
-    assert!(prepare_p12(&directory).unwrap());
+    let stage = Stage::new(&material.directory).unwrap();
+    let directory = stage.path().join("saved identity");
+    let (created, identity) = prepare_p12(&directory).unwrap();
+    assert!(created);
     private_path(&directory, true).unwrap();
     for name in ["identity.p12", "password"] {
         private_path(&directory.join(name), false).unwrap();
     }
     let inode = fs::metadata(directory.join("identity.p12")).unwrap().ino();
-    assert!(!prepare_p12(&directory).unwrap());
+    assert_eq!(prepare_p12(&directory).unwrap(), (false, identity));
     assert_eq!(
         fs::metadata(directory.join("identity.p12")).unwrap().ino(),
         inode
@@ -24,7 +27,7 @@ fn local_p12_signs_without_trust_and_preserves_private_credentials() {
         path = keychain.path.clone();
         let hash = find_identity(&path, false).unwrap().unwrap();
         assert!(find_identity(&path, true).unwrap().is_none());
-        let fixture = material.file("signing-fixture");
+        let fixture = stage.path().join("signing-fixture");
         fs::copy(std::env::current_exe().unwrap(), &fixture).unwrap();
         signing_result = checked(&mut sign_command(&path, &hash, &fixture))
             .and_then(|_| {
@@ -35,7 +38,6 @@ fn local_p12_signs_without_trust_and_preserves_private_credentials() {
                 )
             })
             .and_then(|_| verify_runtime(&fixture));
-        fs::remove_file(fixture).unwrap();
         keychain.clean().unwrap();
     }
     assert!(!path.exists());
@@ -52,15 +54,13 @@ fn local_p12_signs_without_trust_and_preserves_private_credentials() {
     );
     fs::remove_file(directory.join("password")).unwrap();
     assert!(prepare_p12(&directory).is_err());
-    fs::remove_file(directory.join("identity.p12")).unwrap();
-    fs::remove_dir(directory).unwrap();
     signing_result.unwrap();
 }
 
 #[test]
 fn ad_hoc_signature_requires_explicit_hardened_runtime() {
-    let material = Material::new().unwrap();
-    let fixture = material.file("signing-fixture");
+    let stage = Stage::new(Path::new("/private/tmp")).unwrap();
+    let fixture = stage.path().join("signing-fixture");
     fs::copy(std::env::current_exe().unwrap(), &fixture).unwrap();
     for (options, hardened) in [("0", false), ("runtime", true)] {
         checked(
@@ -71,13 +71,13 @@ fn ad_hoc_signature_requires_explicit_hardened_runtime() {
         .unwrap();
         assert_eq!(verify_runtime(&fixture).is_ok(), hardened);
     }
-    fs::remove_file(fixture).unwrap();
 }
 
 #[test]
 fn local_signing_rejects_symlinked_credentials() {
     let material = Material::new().unwrap();
-    let directory = material.file("saved");
+    let stage = Stage::new(&material.directory).unwrap();
+    let directory = stage.path().join("saved");
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&directory)
@@ -85,8 +85,6 @@ fn local_signing_rejects_symlinked_credentials() {
     fs::write(material.file("password"), "fixture").unwrap();
     std::os::unix::fs::symlink(material.file("password"), directory.join("password")).unwrap();
     assert!(prepare_p12(&directory).is_err());
-    fs::remove_file(directory.join("password")).unwrap();
-    fs::remove_dir(directory).unwrap();
 }
 
 #[test]

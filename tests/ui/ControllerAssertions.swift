@@ -87,6 +87,16 @@ extension SwitcherUI {
     output.removeAll()
     defer { ui.overlay.hide() }
     let card = ui.overlay.cards[0]
+    let panel = ui.overlay.panel
+    let previous = panel.mouseDispatched
+    var order: [UInt64] = []
+    panel.mouseDispatched = { order.append($0) }
+    panel.dispatchMouseDown(1, hit: ui.overlay.scroll.verticalScroller) { order.append(2) }
+    panel.dispatchMouseDown(4, hit: card.closeButton) { order.append(3) }
+    panel.mouseDispatched = previous
+    guard order == [1, 2, 3, 4] else {
+      throw UiError("Scrollbar tracking blocked dispatch or a tile action was acknowledged early")
+    }
     let buttonPoint = card.convert(
       NSPoint(x: card.closeButton.frame.midX, y: card.closeButton.frame.midY), to: card.superview)
     guard card.hitTest(buttonPoint) === card.closeButton, !ui.overlay.panel.ignoresMouseEvents

@@ -37,6 +37,13 @@ pub struct Ui {
 }
 
 impl Ui {
+    pub fn check_click(&mut self, mouse_down_ns: u64) -> Result<()> {
+        self.send(Message::CheckClick {
+            generation: self.generation(),
+            mouse_down_ns,
+        })
+    }
+
     pub fn record_shortcut(&mut self, uptime_ns: u64) {
         self.shortcut_ns = (std::env::var_os("TINY_SWITCHER_PERF").as_deref()
             == Some("1".as_ref()))

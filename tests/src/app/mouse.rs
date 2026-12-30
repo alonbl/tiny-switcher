@@ -36,6 +36,66 @@ fn release_waits_for_the_clicked_tile_but_not_indefinitely() {
 }
 
 #[test]
+fn first_replacement_frame_distinguishes_outside_clicks_from_delayed_tile_actions() {
+    for (x, presented_ns, outside) in [(-500., 90, true), (50., 90, false), (50., 110, true)] {
+        let (_directory, _events, mut app) = fixture();
+        let now = Instant::now();
+        let session = app.switching.session().unwrap();
+        app.ui.begin_session(session, now).unwrap();
+        app.ui
+            .reveal(session, now + Duration::from_secs(1), true)
+            .unwrap();
+        app.ui.start_replacement().unwrap();
+        assert!(app.ui.visible());
+        app.switching
+            .pointer_down(
+                input::next_sequence().unwrap(),
+                100,
+                now,
+                Some(core_graphics::geometry::CGPoint::new(x, 10.)),
+            )
+            .unwrap();
+        app.action(Action::Commit).unwrap();
+        assert!(!app.switching.expire_click(now + Duration::from_millis(100)));
+        app.switching
+            .set_panel_frame([0., 0., 300., 200.], presented_ns);
+        app.switching.set_panel_frame([-600., 0., 0., 200.], 120);
+        app.switching.layout_checked(100);
+        assert_eq!(
+            app.switching.expire_click(now + Duration::from_millis(110)),
+            outside
+        );
+    }
+}
+
+#[test]
+fn relocated_panel_uses_the_frame_at_mouse_down_even_when_layout_arrives_late() {
+    for moved_at in [90, 110] {
+        let (_directory, _events, mut app) = fixture();
+        let now = Instant::now();
+        app.switching.set_panel_frame([-500., 0., 0., 300.], 50);
+        app.switching
+            .pointer_down(
+                input::next_sequence().unwrap(),
+                100,
+                now,
+                Some(core_graphics::geometry::CGPoint::new(50., 10.)),
+            )
+            .unwrap();
+        app.action(Action::Commit).unwrap();
+        app.switching.layout_checked(99);
+        assert!(!app.switching.expire_click(now + Duration::from_millis(100)));
+        app.switching
+            .set_panel_frame([0., 0., 300., 200.], moved_at);
+        app.switching.layout_checked(100);
+        assert_eq!(
+            app.switching.expire_click(now + Duration::from_millis(110)),
+            moved_at > 100
+        );
+    }
+}
+
+#[test]
 fn panel_click_waits_for_appkit_and_never_commits_a_stale_highlight() {
     for delivered in [true, false] {
         let (_directory, _events, mut app) = fixture();
@@ -47,7 +107,7 @@ fn panel_click_waits_for_appkit_and_never_commits_a_stale_highlight() {
             .session_mut()
             .unwrap()
             .set_columns(NonZeroUsize::MIN);
-        app.switching.panel_frame = Some([-500., 0., 0., 300.]);
+        app.switching.set_panel_frame([-500., 0., 0., 300.], 90);
         app.switching
             .pointer_down(
                 input::next_sequence().unwrap(),
@@ -57,6 +117,7 @@ fn panel_click_waits_for_appkit_and_never_commits_a_stale_highlight() {
             )
             .unwrap();
         app.action(Action::Commit).unwrap();
+        app.switching.layout_checked(100);
         assert!(!app.switching.expire_click(now + Duration::from_millis(200)));
         if delivered {
             let error = app
@@ -234,6 +295,7 @@ fn confirmed_close_waits_for_an_in_flight_panel_selection() {
     session.watch_close(1, now);
     app.ui.begin_session(session, now).unwrap();
     app.action(Action::Commit).unwrap();
+    app.switching.set_panel_frame([0., 0., 300., 200.], 90);
     app.switching
         .pointer_down(
             input::next_sequence().unwrap(),

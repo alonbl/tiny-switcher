@@ -305,9 +305,20 @@ impl Tracker {
             .collect()
     }
 
+    fn allows_key_request(&self, pid: i32) -> bool {
+        self.apps
+            .get(&pid)
+            .is_some_and(TrackedApp::allows_key_request)
+            && self
+                .inventory
+                .candidates
+                .get(&pid)
+                .is_none_or(|ids| ids.iter().all(|&id| !self.can_adopt(WindowKey { pid, id })))
+    }
+
     pub fn focus(&self, key: WindowKey, allowed: impl FnMut() -> Result<bool>) -> Result<bool> {
         let window = self.window(key)?;
-        let request_key = self.apps[&key.pid].allows_key_request();
+        let request_key = self.allows_key_request(key.pid);
         window.focus(request_key, allowed)
     }
 
@@ -326,7 +337,13 @@ impl Tracker {
 impl TrackedApp {
     fn allows_key_request(&self) -> bool {
         // Even an off-content focus event can dismiss a sibling dialog.
-        !self.initializing && self.windows_readable && self.windows.iter().all(|w| w.standard)
+        !self.initializing
+            && self.windows_readable
+            && !self
+                .task
+                .as_ref()
+                .is_some_and(AppTask::refreshing_inventory)
+            && self.windows.iter().all(|w| w.standard)
     }
 
     fn new(info: AppInfo) -> Self {

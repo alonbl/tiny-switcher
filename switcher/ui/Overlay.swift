@@ -51,11 +51,22 @@ final class OverlayPanel: NSPanel {
   var mouseDispatched: ((UInt64) -> Void)?
 
   override func sendEvent(_ event: NSEvent) {
-    let dispatched = mouseDispatched
-    super.sendEvent(event)
-    if event.type == .leftMouseDown, let timestamp = event.cgEvent?.timestamp {
-      dispatched?(timestamp)
+    guard event.type == .leftMouseDown, let timestamp = event.cgEvent?.timestamp else {
+      super.sendEvent(event)
+      return
     }
+    let hit = contentView?.hitTest(event.locationInWindow)
+    dispatchMouseDown(timestamp, hit: hit) { super.sendEvent(event) }
+  }
+
+  func dispatchMouseDown(_ timestamp: UInt64, hit: NSView?, send: () -> Void) {
+    let dispatched = mouseDispatched
+    // Scroller tracking may not return until mouse-up. Tile actions must go first.
+    var view = hit
+    while let current = view, !(current is NSScroller) { view = current.superview }
+    if view != nil { dispatched?(timestamp) }
+    send()
+    if view == nil { dispatched?(timestamp) }
   }
 }
 
@@ -92,6 +103,7 @@ final class OverlayController: NSObject {
   private(set) var metrics: OverlayMetrics?
   private var requestedFrame: NSRect = .zero
   private var reportedLayout: LayoutResponse?
+  private var presentedNS: UInt64?
   private var rendering = false
 
   init(
@@ -233,7 +245,9 @@ final class OverlayController: NSObject {
 
   private func layoutPanel(_ frame: NSRect) {
     requestedFrame = frame
+    let previous = panel.frame
     panel.setFrame(frame, display: false)
+    if visible && panel.frame != previous { presentedNS = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
     let width = frame.width
     let height = frame.height
     scroll.frame = NSRect(x: 16, y: 16, width: width - 32, height: height - 32)
@@ -315,17 +329,19 @@ final class OverlayController: NSObject {
     return entries.contains { $0.identity == previous }
   }
 
-  private func reconcileCards(_ entries: [Entry], newSession: Bool) {
-    if newSession {
-      previews.stop()
-      for card in cards {
-        card.clearPreview()
-        card.clearFavicon()
-        card.removeFromSuperview()
-      }
-      cards.removeAll()
-      cardsByIdentity.removeAll()
+  private func retireCards() {
+    previews.stop()
+    for card in cards {
+      card.clearPreview()
+      card.clearFavicon()
+      card.removeFromSuperview()
     }
+    cards.removeAll()
+    cardsByIdentity.removeAll()
+  }
+
+  private func reconcileCards(_ entries: [Entry], newSession: Bool) {
+    if newSession { retireCards() }
     let token = sessionGeneration
     cards = entries.map { entry in
       if let card = cardsByIdentity.removeValue(forKey: entry.identity) {
@@ -384,11 +400,18 @@ final class OverlayController: NSObject {
     reportLayout()
   }
 
+  func checkClick(generation: UInt64, mouseDownNS: UInt64) {
+    guard visible, generation == sessionGeneration, var layout = reportedLayout else { return }
+    // This reply follows any pending frame changes on the same output pipe.
+    layout.checkedMouseDownNS = mouseDownNS
+    output.send(.layout(layout))
+  }
+
   private func reportLayout() {
     let frame = panel.frame
     let layout = LayoutResponse(
       generation: sessionGeneration, columns: columns,
-      frame: [frame.minX, frame.minY, frame.maxX, frame.maxY])
+      frame: [frame.minX, frame.minY, frame.maxX, frame.maxY], presentedNS: presentedNS)
     if layout != reportedLayout, output.send(.layout(layout)) { reportedLayout = layout }
   }
 
@@ -400,14 +423,16 @@ final class OverlayController: NSObject {
       finishMetrics()
       metrics = OverlayMetrics(shortcutNS: shortcutNS)
     }
+    let firstShow = !visible || generation != sessionGeneration
     render(generation: generation, mode: mode, entries: entries, selected: selected)
     presentation = .visible
     panel.mouseDispatched = { [weak self] timestamp in
       self?.output.send(
         .mouseDispatched(MouseDispatch(generation: generation, mouseDownNS: timestamp)))
     }
-    reportLayout()
     panel.orderFrontRegardless()
+    if firstShow { presentedNS = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+    reportLayout()
     metrics?.presented()
     previews.requestPreviews()
   }
@@ -420,14 +445,11 @@ final class OverlayController: NSObject {
   func hide() {
     panel.mouseDispatched = nil
     reportedLayout = nil
+    presentedNS = nil
     presentation = .idle
     mode = nil
-    previews.stop()
-    for card in cards {
-      card.clearPreview()
-      card.clearFavicon()
-    }
     panel.orderOut(nil)
+    retireCards()
     finishMetrics()
     panelMessage.isHidden = true
   }

@@ -207,7 +207,7 @@ fn private_copy(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn prepare_p12(directory: &Path) -> Result<bool> {
+fn prepare_p12(directory: &Path) -> Result<(bool, String)> {
     match fs::symlink_metadata(directory) {
         Ok(_) => private_path(directory, true)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -220,7 +220,7 @@ fn prepare_p12(directory: &Path) -> Result<bool> {
     if p12.try_exists()? || password.try_exists()? {
         private_path(&p12, false)?;
         private_path(&password, false)?;
-        return Ok(false);
+        return Ok((false, validate_p12(directory)?));
     }
     ensure!(
         fs::read_dir(directory)?.next().is_none(),
@@ -249,10 +249,18 @@ fn prepare_p12(directory: &Path) -> Result<bool> {
             .arg("-out")
             .arg(material.file("identity.p12")),
     )?;
-    private_copy(&material.file("password"), &password)?;
-    private_copy(&material.file("identity.p12"), &p12)?;
+    let stage =
+        crate::installation::Stage::new(directory.parent().context("Missing signing parent")?)?;
+    let pair = stage.path().join("signing");
+    fs::DirBuilder::new().mode(0o700).create(&pair)?;
+    for name in ["password", "identity.p12"] {
+        private_copy(&material.file(name), &pair.join(name))?;
+    }
     material.clean()?;
-    Ok(true)
+    let hash = validate_p12(&pair)?;
+    // A directory rename replaces only an empty directory, never an existing pair.
+    fs::rename(&pair, directory).context("Cannot publish the local signing identity")?;
+    Ok((true, hash))
 }
 
 struct TemporaryKeychain {
@@ -363,15 +371,19 @@ impl Drop for TemporaryKeychain {
     }
 }
 
-pub fn create_p12(directory: &Path) -> Result<()> {
-    let _lock = signing_lock()?;
-    let created = prepare_p12(directory)?;
+fn validate_p12(directory: &Path) -> Result<String> {
     let material = Material::new()?;
     let mut keychain = TemporaryKeychain::import(directory, &material)?;
     let hash = find_identity(&keychain.path, false)?
         .context("P12 does not contain a unique tiny-switcher Development signing identity")?;
     keychain.clean()?;
     material.clean()?;
+    Ok(hash)
+}
+
+pub fn create_p12(directory: &Path) -> Result<()> {
+    let _lock = signing_lock()?;
+    let (created, hash) = prepare_p12(directory)?;
     println!(
         "{} local signing identity in {} ({hash}); make clean preserves it.",
         if created { "Created" } else { "Reusing" },

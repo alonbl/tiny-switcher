@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn rejected_refresh_retires_the_session_before_another_selection() {
+fn refresh_shortens_large_labels_but_retires_an_unrepresentable_snapshot() {
     let (_directory, events, mut app) = make_fixture(true);
     app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
         .unwrap();
@@ -11,6 +11,13 @@ fn rejected_refresh_retires_the_session_before_another_selection() {
     app.tracker.apps.get_mut(&pid).unwrap().info.name = "x".repeat(1024 * 1024);
     app.switching.overlay_revision = u64::MAX;
     app.refresh_overlay(Instant::now()).unwrap();
+    assert!(app.ui.accepts(generation));
+    assert!(app.switching.session().is_some());
+    app.action(Action::Navigate(Direction::Right)).unwrap();
+
+    app.tracker.fixture_many_apps(100_000..111_000);
+    app.switching.overlay_revision = u64::MAX;
+    app.refresh_overlay(app.switching.overlay_refresh).unwrap();
     assert!(app.switching.session().is_none());
     assert!(!app.ui.accepts(generation));
     app.action(Action::Navigate(Direction::Right)).unwrap();

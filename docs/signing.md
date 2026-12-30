@@ -33,7 +33,8 @@ publishing and on every verification of the final bundle.
 The explicit `create-signing-p12` CMake target runs the build-only Rust utility.
 It generates an RSA code-signing identity and an encrypted P12 using system
 OpenSSL, saving `identity.p12` and its random password in the build directory's
-owner-only `signing/` directory. Both files are `0600`; symlinks, hard-linked files,
+owner-only `signing/` directory. New pairs are validated in staging and
+published together by directory rename. Both files are `0600`; symlinks, hard-linked files,
 foreign owners and permissive modes are rejected. Existing credentials are reused,
 not rotated. These persistent credentials are inputs, not CMake outputs or
 byproducts, so the clean target preserves them.

@@ -25,6 +25,7 @@ extension Message {
       case .show(.appWindows, 0, let shown, 42, 123) = try next(),
       shown.first?.title == "Fixture\n\u{200B}日本語",
       case .select(42, 0) = try next(),
+      case .checkClick(42, 456) = try next(),
       case .pages(42, let pages) = try next(), pages.first?.pageID == 99,
       case .favicons(42, let icons) = try next(), icons.first?.data == Data([1, 2, 3]),
       case .faviconAccess(true) = try next(),
@@ -34,7 +35,11 @@ extension Message {
       case .error("error") = try next(),
       case .hide = try next()
     else { throw UiError("Unexpected command or payload") }
-    try send(.layout(LayoutResponse(generation: 42, columns: 3, frame: [-500, 0, 0, 300])))
+    try send(
+      .layout(
+        LayoutResponse(
+          generation: 42, columns: 3, frame: [-500, 0, 0, 300], presentedNS: 123,
+          checkedMouseDownNS: 456)))
     for command in [MouseCommand.select, .close] {
       try send(
         .mouse(
