@@ -132,6 +132,7 @@ impl App {
             }
             CloseStage::Enumerating if !self.tracker.enumerating(pid) && !events_waiting() => {
                 refresh_inventory(&mut self.tracker)?;
+                self.reconcile_window_ranks();
                 if self.stopping() || Instant::now() >= pending.deadline {
                     return Ok(None);
                 }

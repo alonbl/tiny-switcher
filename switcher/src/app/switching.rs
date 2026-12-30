@@ -12,6 +12,8 @@ use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
+const CLICK_TIMEOUT: Duration = Duration::from_millis(80);
+const CLICK_QUEUE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DEFERRED_INPUTS: usize = 128;
 
 #[cfg(test)]
@@ -38,11 +40,29 @@ enum Phase {
     Active(Session),
 }
 
+struct Click {
+    sequence: crate::model::InputSequence,
+    timestamp: u64,
+    received_at: Instant,
+    in_panel: bool,
+}
+
+pub(super) struct NavigationPair {
+    pub(super) cursor: WindowKey,
+    pub(super) sibling: WindowKey,
+    non_key: WindowKey,
+}
+
 pub(super) struct Switching {
     phase: Phase,
+    replacement_closes: crate::model::CloseRequests,
+    clicks: VecDeque<Click>,
+    pub(super) panel_frame: Option<[f64; 4]>,
+    click_queue_deadline: Option<Instant>,
+    retired_click: Option<u64>,
     // A dialog may be raised while its parent remains the AX key window.
     // This cursor is only for consecutive gestures, never for focus history.
-    pub(super) navigation_pair: Option<[WindowKey; 2]>,
+    pub(super) navigation_pair: Option<NavigationPair>,
     pub(super) pending_actions: VecDeque<Input>,
     pub(super) overlay_refresh: Instant,
     pub(super) overlay_revision: u64,
@@ -51,9 +71,9 @@ pub(super) struct Switching {
 impl Switching {
     pub(super) fn raised(&mut self, target: WindowKey) {
         if let Some(pair) = &mut self.navigation_pair {
-            if target == pair[1] {
-                pair.swap(0, 1);
-            } else if target != pair[0] {
+            if target == pair.sibling {
+                std::mem::swap(&mut pair.cursor, &mut pair.sibling);
+            } else if target != pair.cursor {
                 self.navigation_pair = None;
             }
         }
@@ -65,7 +85,10 @@ impl Switching {
         front: Option<i32>,
         visible: impl FnOnce(WindowKey, WindowKey) -> Result<bool>,
     ) -> Result<Option<u32>> {
-        let Some([cursor, sibling]) = self.navigation_pair else {
+        let Some(NavigationPair {
+            cursor, sibling, ..
+        }) = self.navigation_pair
+        else {
             return Ok(None);
         };
         if front != Some(cursor.pid) || !visible(cursor, sibling)? {
@@ -106,6 +129,11 @@ impl Switching {
     pub(super) fn new() -> Self {
         Self {
             phase: Phase::Idle,
+            replacement_closes: Default::default(),
+            clicks: VecDeque::new(),
+            panel_frame: None,
+            click_queue_deadline: None,
+            retired_click: None,
             navigation_pair: None,
             pending_actions: VecDeque::new(),
             overlay_refresh: Instant::now(),
@@ -142,11 +170,18 @@ impl Switching {
         }
     }
 
-    pub(super) fn set_session(&mut self, session: Option<Session>) {
+    pub(super) fn set_session(&mut self, mut session: Option<Session>) {
+        self.panel_frame = None;
+        let closes = std::mem::take(&mut self.replacement_closes);
+        if let Some(session) = &mut session {
+            session.inherit_closes(closes);
+        }
         self.phase = session.map_or(Phase::Idle, Phase::Active);
     }
 
     fn take_session(&mut self) -> Option<Session> {
+        self.clicks.clear();
+        self.retired_click = None;
         match std::mem::take(&mut self.phase) {
             Phase::Active(session) => Some(session),
             other => {
@@ -168,7 +203,89 @@ impl Switching {
         self.session().is_some_and(Session::is_committing)
     }
 
-    fn admit(&mut self, input: Input) -> Result<bool> {
+    pub(super) fn pointer_down(
+        &mut self,
+        sequence: crate::model::InputSequence,
+        timestamp: u64,
+        now: Instant,
+        point: Option<core_graphics::geometry::CGPoint>,
+    ) -> Result<()> {
+        if self.session().is_some() {
+            if self.clicks.is_empty() && !self.pending_actions.is_empty() {
+                self.click_queue_deadline = Some(now + CLICK_QUEUE_TIMEOUT);
+            }
+            self.expire_click(now);
+            if self.clicks.len() >= MAX_DEFERRED_INPUTS {
+                bail!("Mouse queue full while waiting for the switcher");
+            }
+            self.clicks.push_back(Click {
+                sequence,
+                timestamp,
+                received_at: now,
+                in_panel: point.is_some_and(|point| {
+                    self.panel_frame.is_none_or(|[x, y, right, top]| {
+                        (x..right).contains(&point.x) && (y..top).contains(&point.y)
+                    })
+                }),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn expire_click(&mut self, now: Instant) -> bool {
+        if self.clicks.is_empty() {
+            return false;
+        }
+        // Outside clicks have no UI reply. Only use the short wait to unblock keys.
+        let waiting = !self.pending_actions.is_empty();
+        let timeout = if waiting {
+            CLICK_TIMEOUT
+        } else {
+            CLICK_QUEUE_TIMEOUT
+        };
+        while self
+            .clicks
+            .front()
+            .is_some_and(|click| !click.in_panel && now >= click.received_at + timeout)
+        {
+            self.retired_click = self.clicks.pop_front().map(|click| click.timestamp);
+        }
+        waiting && self.clicks.is_empty()
+    }
+
+    pub(super) fn mouse_dispatched(&mut self, timestamp: u64) {
+        if let Some(index) = self
+            .clicks
+            .iter()
+            .position(|click| click.timestamp == timestamp)
+        {
+            self.clicks.drain(..=index);
+            self.retired_click = Some(timestamp);
+        }
+    }
+
+    fn match_click(&mut self, action: &ui::MouseAction) -> Option<crate::model::InputSequence> {
+        let Some(timestamp) = action.mouse_down_ns else {
+            return Some(action.sequence);
+        };
+        if self.retired_click.is_some_and(|old| timestamp <= old) {
+            return None;
+        }
+        let sequence = if self.clicks.is_empty() {
+            action.sequence
+        } else {
+            let index = self
+                .clicks
+                .iter()
+                .position(|click| click.timestamp == timestamp)?;
+            // UI responses are ordered; preceding unmatched clicks were outside the tiles.
+            self.clicks.drain(..=index).next_back()?.sequence
+        };
+        self.retired_click = Some(timestamp);
+        Some(sequence)
+    }
+
+    fn admit(&mut self, input: Input, now: Instant) -> Result<bool> {
         let action = input.action;
         if action == Action::Cancel {
             return Ok(true);
@@ -179,18 +296,21 @@ impl Switching {
         }
         let behind_commit = self.committing()
             && (!self.pending_actions.is_empty() || matches!(action, Action::Cycle(..)));
-        if self.startup().is_none() && !behind_commit {
+        if self.startup().is_none() && !behind_commit && self.clicks.is_empty() {
             return Ok(self.active() || !matches!(action, Action::Commit | Action::Confirm));
         }
         if self.pending_actions.len() >= MAX_DEFERRED_INPUTS {
             bail!("Input queue full while waiting for the switcher");
+        }
+        if self.pending_actions.is_empty() && !self.clicks.is_empty() {
+            self.click_queue_deadline = Some(now + CLICK_QUEUE_TIMEOUT);
         }
         self.pending_actions.push_back(input);
         Ok(false)
     }
 
     fn next_action(&mut self) -> Option<Input> {
-        if self.startup().is_some() || self.committing() {
+        if self.startup().is_some() || self.committing() || !self.clicks.is_empty() {
             return None;
         }
         self.pending_actions.pop_front()
@@ -204,11 +324,30 @@ impl Switching {
             Phase::Active(session) if session.layout_timed_out(now) => {
                 Some("Switcher layout did not arrive within two seconds; switching cancelled")
             }
+            Phase::Active(_)
+                if self.clicks.front().is_some_and(|click| {
+                    click.in_panel && now >= click.received_at + CLICK_QUEUE_TIMEOUT
+                }) =>
+            {
+                Some("Overlay click was not acknowledged; switching cancelled")
+            }
+            Phase::Active(_)
+                if !self.clicks.is_empty()
+                    && !self.pending_actions.is_empty()
+                    && self
+                        .click_queue_deadline
+                        .is_some_and(|deadline| now >= deadline) =>
+            {
+                Some("Mouse input delayed switching for two seconds; switching cancelled")
+            }
             _ => None,
         }
     }
 
     fn cancel(&mut self, failed: bool) {
+        self.replacement_closes.clear();
+        self.clicks.clear();
+        self.retired_click = None;
         // A failed commit already retired its session. Keep later gestures queued.
         if failed && !self.active() {
             return;
@@ -231,13 +370,26 @@ impl Switching {
 }
 
 impl App {
+    pub(super) fn confirm_key_window(&mut self, pid: i32, focused: Option<u32>) {
+        // Returning to the key parent preserves the round trip; a dialog that
+        // actually takes keyboard focus no longer needs a navigation override.
+        self.switching
+            .navigation_pair
+            .take_if(|pair| pair.non_key.pid == pid && focused == Some(pair.non_key.id));
+    }
+
     pub(super) fn observe_navigation_pair(&mut self, pid: i32, focused: Option<u32>) {
+        self.confirm_key_window(pid, focused);
         if let Some(target) = self.history.transition.target()
             && target.pid == pid
             && let Some(id) = focused
             && id != target.id
         {
-            self.switching.navigation_pair = Some([target, WindowKey { pid, id }]);
+            self.switching.navigation_pair = Some(NavigationPair {
+                cursor: target,
+                sibling: WindowKey { pid, id },
+                non_key: target,
+            });
         }
     }
 
@@ -287,22 +439,27 @@ impl App {
         input: Input,
         front: Option<i32>,
     ) -> Result<()> {
-        if self.switching.take_session().is_some() {
+        if let Some(previous) = self.switching.take_session() {
+            self.switching.replacement_closes = previous.close_requests;
             self.ui.start_replacement()?;
         }
         if let Some(pid) = front {
             let pending = self.history.transition.target();
-            let current = self.history.current_entry(pid);
+            // Only observed focus can skip the read. Visibility may have changed
+            // without an AX notification since the last app-only observation.
+            let current = self.history.current_window(pid);
             let needs_focus = pending.is_none_or(|key| key.pid == pid)
                 && (current.is_none() || pending.is_some_and(|key| current != Some(key.id)))
                 && self.tracker.apps.contains_key(&pid);
-            if needs_focus
-                && self
+            if needs_focus {
+                self.history.clear_representative(pid);
+                if self
                     .activation_read
                     .as_ref()
                     .is_none_or(|read| read.pid != pid)
-            {
-                self.activation_read = Some(native::ActivationRead::new(pid));
+                {
+                    self.activation_read = Some(native::ActivationRead::new(pid));
+                }
             }
             let missing_window = self.focused_window_missing(pid);
             if missing_window {
@@ -392,7 +549,7 @@ impl App {
         {
             return Ok(());
         }
-        if !self.switching.admit(input)? {
+        if !self.switching.admit(input, now)? {
             return Ok(());
         }
         self.pending_close = None;
@@ -416,52 +573,71 @@ impl App {
                 Ok(())
             }
             Action::Cancel => self.cancel_session(None),
-            Action::Commit | Action::Confirm => {
-                if let Some(session) = self.switching.session_mut() {
-                    let intent = if action == Action::Confirm {
-                        CommitIntent::Confirm
-                    } else {
-                        CommitIntent::Release
-                    };
-                    if session.defer_commit(intent) {
-                        return Ok(());
-                    }
-                    // Return confirms the displayed highlight, not a fallback created below.
-                    if action == Action::Confirm {
-                        session.select(session.selected);
-                    }
-                }
-                // Only repainting is throttled; commit against the latest cached inventory.
-                self.switching.refresh_session(&self.tracker, &self.history);
-                let session = self.switching.take_session();
-                self.ui.hide()?;
-                if let Some(session) = session
-                    && let Some(selected) = session.commit_target()
-                {
-                    #[cfg(debug_assertions)]
-                    eprintln!(
-                        "tiny-switcher: committing PID {} window {:?}",
-                        selected.pid, selected.window_id
-                    );
-                    match selected.window_id {
-                        Some(id) => {
-                            let target = WindowKey {
-                                pid: selected.pid,
-                                id,
-                            };
-                            self.focus_window(target, |_| Ok(true))?;
-                        }
-                        None => {
-                            self.switching.navigation_pair = None;
-                            self.history.transition.cancel();
-                            native::reopen(selected.pid, self.ui.generation())?;
-                        }
-                    }
-                    // Requests do not change MRU. Only observed focus does.
-                }
-                Ok(())
+            Action::Commit => self.request_commit(CommitIntent::Release, now),
+            Action::Confirm => self.request_commit(CommitIntent::Confirm, now),
+        }
+    }
+
+    fn request_commit(&mut self, intent: CommitIntent, now: Instant) -> Result<()> {
+        if let Some(session) = self.switching.session_mut() {
+            if session.defer_commit(intent) {
+                return Ok(());
+            }
+            // Return confirms the displayed highlight, not a fallback created below.
+            if intent == CommitIntent::Confirm {
+                session.select(session.selected);
             }
         }
+        // Only repainting is throttled; commit against the latest cached inventory.
+        if intent == CommitIntent::Release
+            && self
+                .switching
+                .session()
+                .is_some_and(Session::has_close_requests)
+        {
+            self.refresh_snapshot(now)?;
+        } else {
+            self.switching.refresh_session(&self.tracker, &self.history);
+        }
+        if intent == CommitIntent::Release
+            && self
+                .switching
+                .session_mut()
+                .is_some_and(|session| session.defer_release_for_close(now))
+        {
+            return Ok(());
+        }
+        self.commit_selection()
+    }
+
+    fn commit_selection(&mut self) -> Result<()> {
+        let session = self.switching.take_session();
+        self.ui.hide()?;
+        if let Some(session) = session
+            && let Some(selected) = session.commit_target()
+        {
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "tiny-switcher: committing PID {} window {:?}",
+                selected.pid, selected.window_id
+            );
+            match selected.window_id {
+                Some(id) => {
+                    let target = WindowKey {
+                        pid: selected.pid,
+                        id,
+                    };
+                    self.focus_window(target, |_| Ok(true))?;
+                }
+                None => {
+                    self.switching.navigation_pair = None;
+                    self.history.transition.cancel();
+                    native::reopen(selected.pid, self.ui.generation())?;
+                }
+            }
+            // Requests do not change MRU. Only observed focus does.
+        }
+        Ok(())
     }
 
     pub(super) fn mouse_action(&mut self, action: ui::MouseAction) -> Result<()> {
@@ -471,6 +647,9 @@ impl App {
         }
         // An app-only tile may already have been replaced by a window.
         self.refresh_snapshot(Instant::now())?;
+        let Some(sequence) = self.switching.match_click(&action) else {
+            return Ok(());
+        };
         let Some(session) = self.switching.session_mut() else {
             return Ok(());
         };
@@ -485,11 +664,12 @@ impl App {
         self.pending_close = None;
         match action.command {
             ui::MouseCommand::Select => {
-                input::cancel_through(action.sequence);
+                input::cancel_through(sequence);
                 session.select(index);
+                self.switching.clicks.clear();
                 self.switching
                     .pending_actions
-                    .retain(|input| input.sequence > action.sequence);
+                    .retain(|input| input.sequence > sequence);
                 self.action(Action::Confirm)
             }
             ui::MouseCommand::Close => {
@@ -498,7 +678,11 @@ impl App {
                         pid: action.pid,
                         id,
                     }),
-                    None if self.tracker.app_windows_closed(action.pid) => native::quit(action.pid),
+                    None if session.entries[index].closed
+                        && self.tracker.confirm_windowless(action.pid)? =>
+                    {
+                        native::quit(action.pid)
+                    }
                     None => return Ok(()),
                 }?;
                 let now = Instant::now();
@@ -519,9 +703,16 @@ impl App {
             && !self.check_gesture_timeout(now)?
             && let Some(session) = self.switching.session_mut()
         {
+            let previous = session.selected;
             match session.set_columns(columns) {
-                LayoutUpdate::Commit(CommitIntent::Release) => return self.action(Action::Commit),
-                LayoutUpdate::Commit(CommitIntent::Confirm) => return self.action(Action::Confirm),
+                LayoutUpdate::Commit(intent) => {
+                    self.request_commit(intent, now)?;
+                    if let Some(session) = self.switching.session()
+                        && session.selected != previous
+                    {
+                        self.ui.select(session)?;
+                    }
+                }
                 LayoutUpdate::SelectionChanged => self.ui.select(session)?,
                 LayoutUpdate::Unchanged => {}
             }
@@ -617,17 +808,35 @@ impl App {
         if now < self.switching.overlay_refresh {
             return Ok(());
         }
+        self.refresh_snapshot(now)?;
         let Some(session) = self.switching.session_mut() else {
             return Ok(());
         };
-        if session.awaiting_close(now) && !self.tracker.is_reconciling() {
+        if session.has_close_requests() && !self.tracker.is_reconciling() {
             self.switching.overlay_refresh = now + super::OVERLAY_REFRESH;
             self.synchronize()?;
+            self.refresh_snapshot(now)?;
         }
-        self.refresh_snapshot(now)
+        if !self.switching.clicks.iter().any(|click| click.in_panel)
+            && self
+                .switching
+                .session_mut()
+                .is_some_and(Session::release_ready)
+        {
+            // Complete the original release before admitting any later gesture.
+            if let Err(error) = self.commit_selection() {
+                self.cancel_session(Some(&format!("{error:#}")))?;
+            }
+            self.drain_actions()?;
+        }
+        Ok(())
     }
 
     fn refresh_snapshot(&mut self, now: Instant) -> Result<()> {
+        // Expire requests before choosing a survivor from the new inventory.
+        if let Some(session) = self.switching.session_mut() {
+            session.awaiting_close(now);
+        }
         match self.switching.refresh_session(&self.tracker, &self.history) {
             SessionRefresh::Inactive | SessionRefresh::RevisionUnchanged => return Ok(()),
             SessionRefresh::EntriesUnchanged => {}

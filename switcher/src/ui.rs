@@ -140,6 +140,10 @@ impl Ui {
         self.send(Message::Notice { message })
     }
 
+    pub fn visible(&self) -> bool {
+        matches!(self.presentation, Presentation::Visible(_))
+    }
+
     pub fn accepts(&self, generation: SessionGeneration) -> bool {
         !matches!(self.presentation, Presentation::Idle(_)) && self.generation() == generation
     }

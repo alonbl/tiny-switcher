@@ -34,10 +34,14 @@ extension Message {
       case .error("error") = try next(),
       case .hide = try next()
     else { throw UiError("Unexpected command or payload") }
-    try send(.layout(LayoutResponse(generation: 42, columns: 3)))
+    try send(.layout(LayoutResponse(generation: 42, columns: 3, frame: [-500, 0, 0, 300])))
     for command in [MouseCommand.select, .close] {
-      try send(.mouse(MouseAction(command: command, generation: 42, pid: 7, windowID: 10)))
+      try send(
+        .mouse(
+          MouseAction(
+            command: command, generation: 42, pid: 7, windowID: 10, mouseDownNS: 123_456_789)))
     }
+    try send(.mouseDispatched(MouseDispatch(generation: 42, mouseDownNS: 123_456_789)))
     try send(.retryFavicons(generation: 42, pageID: 99))
     try send(.requestAccessibility)
     try send(.requestInputMonitoring)

@@ -4,7 +4,10 @@ use super::{
 };
 use crate::{Event, STOP, model::SessionGeneration};
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
@@ -223,19 +226,35 @@ fn read_responses(
     Ok(())
 }
 
+pub(super) fn inherit_instance_lock(command: &mut Command, lock: &File) -> Result<()> {
+    let inherited = lock.try_clone()?;
+    command.env(
+        "TINY_SWITCHER_INSTANCE_FD",
+        inherited.as_raw_fd().to_string(),
+    );
+    // Only the forked UI may inherit the lock. The command owns the duplicate
+    // until spawn, and the child runs only async-signal-safe operations here.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(inherited.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
 impl Ui {
     pub fn closed(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    pub fn start(sender: SyncSender<Event>) -> Result<Self> {
+    pub fn start(sender: SyncSender<Event>, lock: &File) -> Result<Self> {
         let executable = std::env::current_exe()?.with_file_name("tiny-switcher-ui");
-        Self::spawn(
-            &mut Command::new(executable),
-            sender,
-            STARTUP_TIMEOUT,
-            SHUTDOWN_TIMEOUT,
-        )
+        let mut command = Command::new(executable);
+        inherit_instance_lock(&mut command, lock)?;
+        Self::spawn(&mut command, sender, STARTUP_TIMEOUT, SHUTDOWN_TIMEOUT)
     }
 
     pub(crate) fn spawn(
@@ -411,9 +430,8 @@ pub(super) fn join_transport(
 
 impl Drop for Ui {
     fn drop(&mut self) {
-        if self.shutting_down.load(Ordering::Relaxed)
-            && self.child.try_wait().is_ok_and(|status| status.is_some())
-        {
+        // An explicit shutdown already drained the transport and reported any timeout.
+        if self.shutting_down.load(Ordering::Relaxed) {
             return;
         }
         if let Err(error) = self.shutdown() {

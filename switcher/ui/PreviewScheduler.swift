@@ -12,10 +12,12 @@ final class PreviewScheduler {
     let card: WindowCard
     let generation: UInt64
     let revision: UInt64
+    let deadline: TimeInterval
   }
   private var attempt: Attempt?
   var inFlight: WindowCard? { attempt?.card }
-  private(set) var capturing = false
+  private var worker: Task<Void, Never>?
+  var capturing: Bool { worker != nil }
   private(set) var refreshTimer: Timer?
   private(set) var refreshDeadline: TimeInterval?
   private let refreshInterval: TimeInterval = 3
@@ -26,6 +28,7 @@ final class PreviewScheduler {
 
   func stop() {
     generation &+= 1
+    worker?.cancel()
     pending.removeAll()
     visibleCards.removeAll()
     scheduleRefresh(at: nil)
@@ -87,9 +90,25 @@ final class PreviewScheduler {
     if overlay.metrics != nil, current.contains(selected), selected.preview.image != nil {
       overlay.metrics?.previewDisplayed(selected: true, visible: current)
     }
-    let plan = prioritize(cards, selected: selected, now: ProcessInfo.processInfo.systemUptime)
-    scheduleRefresh(at: plan.deadline)
+    let now = ProcessInfo.processInfo.systemUptime
+    let plan = prioritize(cards, selected: selected, now: now)
+    var deadline = plan.deadline
     pending = plan.cards[...]
+    if let attempt {
+      if attempt.deadline <= now {
+        worker?.cancel()
+        for card in cards where isCurrent(card) || pending.contains(card) {
+          let detail = "Waiting for ScreenCaptureKit to respond."
+          card.lastError = detail
+          card.status(
+            card.preview.image == nil ? "Preview unavailable" : "Previous capture", detail: detail)
+        }
+        deadline = min(deadline ?? .infinity, now + refreshInterval)
+      } else {
+        deadline = min(deadline ?? .infinity, attempt.deadline)
+      }
+    }
+    scheduleRefresh(at: deadline)
     startCaptures()
   }
 
@@ -127,19 +146,30 @@ final class PreviewScheduler {
 
   private func startCaptures() {
     guard !capturing, !pending.isEmpty else { return }
-    capturing = true
-    Task {
-      while let card = pending.popFirst() {
+    worker = Task {
+      // ScreenCaptureKit may ignore cancellation. Keep the slot until it returns.
+      defer {
+        worker = nil
+        if pending.isEmpty { pending = [] }
+        startCaptures()
+      }
+      while !Task.isCancelled, let card = pending.popFirst() {
         guard self.overlay?.isVisible(card) == true, let id = card.entry.windowID
         else { continue }
-        attempt = Attempt(card: card, generation: generation, revision: card.previewRevision)
+        let start = ProcessInfo.processInfo.systemUptime
+        let deadline = start + refreshInterval
+        attempt = Attempt(
+          card: card, generation: generation, revision: card.previewRevision, deadline: deadline)
+        scheduleRefresh(at: min(refreshDeadline ?? .infinity, deadline))
         defer {
-          if currentOverlay(for: card) != nil, let attempt = card.lastAttempt {
-            scheduleRefresh(at: min(refreshDeadline ?? .infinity, attempt + refreshInterval))
+          if currentOverlay(for: card) != nil {
+            if Task.isCancelled { card.lastAttempt = ProcessInfo.processInfo.systemUptime }
+            if let last = card.lastAttempt {
+              scheduleRefresh(at: min(refreshDeadline ?? .infinity, last + refreshInterval))
+            }
           }
           attempt = nil
         }
-        let start = ProcessInfo.processInfo.systemUptime
         card.lastAttempt = start
         let metrics = self.overlay?.metrics
         if card.preview.image == nil && card.lastError == nil {
@@ -183,13 +213,12 @@ final class PreviewScheduler {
           card.previewMessage.toolTip = message
         }
       }
-      pending = []
-      capturing = false
     }
   }
 
   func resetPreviews() {
     generation &+= 1
+    worker?.cancel()
     capture.clear()
     for card in visibleCards { card.lastAttempt = nil }
     requestPreviews()

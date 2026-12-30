@@ -66,17 +66,24 @@ pub(crate) enum Event {
     TapDiagnostic(anyhow::Error),
     Input(input::Input),
     Mouse(ui::MouseAction),
+    MouseDispatched(SessionGeneration, u64),
     Layout {
         generation: SessionGeneration,
         columns: NonZeroUsize,
+        frame: [f64; 4],
     },
     Focus(i32, Result<native::Focus>),
     Activated {
         pid: i32,
         regular: bool,
     },
-    WorkspaceSuspended,
+    WorkspaceSuspended(crate::model::InputSequence),
     WorkspaceResumed,
+    LeftDown(
+        crate::model::InputSequence,
+        u64,
+        core_graphics::geometry::CGPoint,
+    ),
     UserInteraction,
     Refresh(i32),
     ApplicationsChanged,
@@ -150,6 +157,7 @@ impl App {
             self.forget_app(pid, native::frontmost)?;
         }
         self.history.prune_windows(&self.tracker.live_windows());
+        self.reconcile_window_ranks();
         self.discover()
     }
 
@@ -170,12 +178,13 @@ impl App {
         Ok(())
     }
 
-    fn suspend_workspace(&mut self) -> Result<()> {
+    fn suspend_workspace(&mut self, sequence: crate::model::InputSequence) -> Result<()> {
+        input::cancel_through(sequence);
         self.switching.navigation_pair = None;
         self.activation_read = None;
         self.awaiting_workspace_activation = true;
         self.scan.restart();
-        self.history.transition.cancel();
+        self.history.settle_focus(None);
         self.action(Action::Cancel)
     }
 
@@ -196,6 +205,19 @@ impl App {
         let retry_at = (!self.awaiting_workspace_activation && (more || restart))
             .then_some(now + DISCOVERY_PAUSE);
         self.scan = DiscoveryState::Ready { restart, retry_at };
+    }
+
+    fn workspace_resumed(&mut self, batch: &mut EventBatch, front: Option<i32>) {
+        batch.resume_workspace = true;
+        // Display wake need not produce an activation. Keep waiting if the
+        // login window, rather than a tracked regular app, is still frontmost.
+        if self.awaiting_workspace_activation
+            && let Some(pid) = front
+            && self.tracker.apps.contains_key(&pid)
+        {
+            self.awaiting_workspace_activation = false;
+            self.activation_read = Some(native::ActivationRead::new(pid));
+        }
     }
 
     fn resume_workspace(&mut self) -> Result<()> {
@@ -262,17 +284,24 @@ impl App {
         }
         // An intervening activation cancels Cmd-W even if the source is frontmost again.
         self.pending_close.take_if(|pending| pending.pid() != pid);
-        if front != Some(pid) {
+        if front != Some(pid) || (self.awaiting_workspace_activation && !regular) {
             return Ok(());
         }
         self.interrupt_startup(front)?;
         self.switching
             .navigation_pair
-            .take_if(|pair| pair[0].pid != pid);
+            .take_if(|pair| pair.cursor.pid != pid);
         if regular && self.awaiting_workspace_activation {
             self.awaiting_workspace_activation = false;
             batch.resume_workspace = true;
         }
+        self.observe_app_activation(pid, regular);
+        self.activation_read = regular.then(|| native::ActivationRead::new(pid));
+        self.tracker.prioritize_startup(pid);
+        Ok(())
+    }
+
+    fn observe_app_activation(&mut self, pid: i32, regular: bool) {
         if regular
             && let Some(app) = self.tracker.apps.get(&pid)
             && app.windows.is_empty()
@@ -282,24 +311,35 @@ impl App {
         } else {
             self.history.observe_activation(pid, None);
         }
-        self.activation_read = regular.then(|| native::ActivationRead::new(pid));
-        self.tracker.prioritize_startup(pid);
-        Ok(())
     }
 
-    fn inherit_startup_ranks(&mut self) {
-        self.history.inherit_startup_ranks(|pid| {
-            self.tracker
-                .apps
-                .get(&pid)
-                .into_iter()
-                .flat_map(|app| app.windows.iter().map(|window| window.key))
-        });
+    fn reconcile_window_ranks(&mut self) {
+        self.history.reconcile_window_ranks(
+            |pid| {
+                self.tracker
+                    .apps
+                    .get(&pid)
+                    .into_iter()
+                    .flat_map(|app| app.windows.iter().map(|window| window.key))
+            },
+            |pid| self.tracker.app_windows_closed(pid),
+        );
     }
 
     fn observe_focus(&mut self, batch: &mut EventBatch, pid: i32, id: Option<u32>) {
         self.tracker.cancel_focus_recovery(pid);
-        self.activation_read = None;
+        // A newer notification supersedes any AX element retained by the first step.
+        let conflicting = self
+            .history
+            .transition
+            .target()
+            .is_some_and(|target| target.pid == pid && Some(target.id) != id);
+        self.activation_read = (id.is_none()
+            || (conflicting && self.switching.awaiting_focus(pid)))
+        .then(|| native::ActivationRead::new(pid));
+        if !conflicting {
+            self.confirm_key_window(pid, id);
+        }
         if self.history.observe(pid, id) {
             if self.history.transition.target().is_none() {
                 self.switching.navigation_pair = None;
@@ -312,7 +352,11 @@ impl App {
 
     fn advance_activation(&mut self, batch: &mut EventBatch) -> Result<()> {
         use std::ops::ControlFlow::{Break, Continue};
-        let Some(read) = self.activation_read.take() else {
+        // A windowless AX result needs the completed foreground inventory to
+        // decide whether a sole visible window represents the app.
+        let Some(read) = self.activation_read.take_if(|read| {
+            !self.switching.awaiting_focus(read.pid) || !self.tracker.initializing(read.pid)
+        }) else {
             return Ok(());
         };
         let pid = read.pid;
@@ -340,6 +384,8 @@ impl App {
                 self.tracker.cancel_focus_recovery(pid);
                 if self.switching.awaiting_focus(pid) {
                     self.observe_navigation_pair(pid, id);
+                } else {
+                    self.confirm_key_window(pid, id);
                 }
                 self.history.observe_activation(pid, id);
                 self.queue_focus(batch, pid, id);
@@ -367,9 +413,8 @@ impl App {
             Event::Input(input) if input.is_cancelled() => {}
             Event::Input(input) => {
                 hotkeys.finish_input(input);
-                if batch.resume_workspace && !self.awaiting_workspace_activation {
+                if self.take_workspace_recovery(batch) {
                     self.resume_workspace()?;
-                    batch.resume_workspace = false;
                     maintenance.reconciliation = Instant::now();
                 }
                 self.handle_input(input)?;
@@ -384,15 +429,26 @@ impl App {
                     }
                 }
             }
+            Event::MouseDispatched(generation, timestamp) => {
+                if self.ui.accepts(generation) {
+                    self.switching.mouse_dispatched(timestamp);
+                }
+            }
             Event::Layout {
                 generation,
                 columns,
+                frame,
             } => {
+                if self.ui.accepts(generation) {
+                    self.switching.panel_frame = Some(frame);
+                }
                 if let Err(error) = self.layout(generation, columns, Instant::now()) {
                     eprintln!("tiny-switcher: {error:#}");
                     self.cancel_session(Some(&format!("{error:#}")))?;
                 }
             }
+            // AX observers can still report the pre-sleep window while suspended.
+            Event::Focus(..) if self.awaiting_workspace_activation => {}
             Event::Focus(pid, Err(error)) => {
                 eprintln!("tiny-switcher: unresolved focus PID {pid}: {error:#}");
                 if native::frontmost()? == Some(pid) {
@@ -410,13 +466,26 @@ impl App {
             Event::Activated { pid, regular } => {
                 self.activated(batch, pid, regular, native::frontmost()?)?;
             }
-            Event::WorkspaceSuspended => {
+            Event::WorkspaceSuspended(sequence) => {
                 self.browser_icons.invalidate();
-                hotkeys.cancel();
+                // The registered hotkey poll also observes this cutoff. A newer
+                // press may already be held by the time we drain this event.
                 batch.resume_workspace = false;
-                self.suspend_workspace()?;
+                self.suspend_workspace(sequence)?;
             }
-            Event::WorkspaceResumed => batch.resume_workspace = true,
+            Event::WorkspaceResumed => self.workspace_resumed(batch, native::frontmost()?),
+            Event::LeftDown(sequence, timestamp, point) => {
+                self.user_interaction(native::frontmost)?;
+                if let Err(error) = self.switching.pointer_down(
+                    sequence,
+                    timestamp,
+                    Instant::now(),
+                    self.ui.visible().then_some(point),
+                ) {
+                    hotkeys.cancel();
+                    self.cancel_session(Some(&format!("{error:#}")))?;
+                }
+            }
             Event::UserInteraction => self.user_interaction(native::frontmost)?,
             Event::Refresh(pid) => {
                 batch.refresh.insert(pid);
@@ -449,6 +518,16 @@ impl App {
         Ok(true)
     }
 
+    fn take_workspace_recovery(&mut self, batch: &mut EventBatch) -> bool {
+        // A verified Cmd-W can be the first interaction after display sleep,
+        // without a new activation for the same foreground app.
+        if self.awaiting_workspace_activation && self.pending_close.is_some() {
+            self.awaiting_workspace_activation = false;
+            batch.resume_workspace = true;
+        }
+        !self.awaiting_workspace_activation && std::mem::take(&mut batch.resume_workspace)
+    }
+
     fn finish_batch(
         &mut self,
         mut batch: EventBatch,
@@ -456,10 +535,13 @@ impl App {
         maintenance: &mut Maintenance,
         now: Instant,
     ) -> Result<()> {
+        if self.switching.expire_click(now) {
+            self.drain_actions()?;
+        }
         if self.check_gesture_timeout(now)? {
             hotkeys.cancel();
         }
-        if batch.resume_workspace && !self.awaiting_workspace_activation {
+        if self.take_workspace_recovery(&mut batch) {
             self.resume_workspace()?;
             maintenance.reconciliation = Instant::now();
         }
@@ -479,7 +561,7 @@ impl App {
             let result = self.tracker.reconcile();
             self.reconcile_closed_windows(result.newly_closed, native::frontmost)?;
             if revision != self.tracker.revision() {
-                self.inherit_startup_ranks();
+                self.reconcile_window_ranks();
             }
             if result.browser_metadata_changed {
                 self.browser_icons.changed();
@@ -546,7 +628,7 @@ pub fn run() -> Result<()> {
 }
 
 fn run_core() -> Result<()> {
-    let _lock = state_lock("instance.lock")
+    let lock = state_lock("instance.lock")
         .context("tiny-switcher is already running or its instance lock is unavailable")?;
     install_signal_handlers()?;
     let (sender, receiver) = sync_channel(EVENT_CAPACITY);
@@ -559,7 +641,7 @@ fn run_core() -> Result<()> {
         activation_read: None,
         history: History::default(),
         switching: switching::Switching::new(),
-        ui: ui::Ui::start(sender.clone())?,
+        ui: ui::Ui::start(sender.clone(), &lock)?,
         discovery: discovery::Discovery::start(sender.clone()),
         scan: DiscoveryState::Ready {
             restart: false,

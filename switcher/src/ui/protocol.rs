@@ -74,6 +74,7 @@ pub enum MouseCommand {
 
 #[derive(Debug)]
 pub struct MouseAction {
+    pub mouse_down_ns: Option<u64>,
     pub command: MouseCommand,
     pub generation: SessionGeneration,
     pub pid: i32,
@@ -108,11 +109,13 @@ impl Response {
 #[serde(tag = "command", rename_all = "lowercase", deny_unknown_fields)]
 enum StructuredResponse {
     Select {
+        mouse_down_ns: Option<u64>,
         generation: SessionGeneration,
         pid: i32,
         window_id: Option<u32>,
     },
     Close {
+        mouse_down_ns: Option<u64>,
         generation: SessionGeneration,
         pid: i32,
         window_id: Option<u32>,
@@ -120,6 +123,11 @@ enum StructuredResponse {
     Layout {
         generation: SessionGeneration,
         columns: NonZeroUsize,
+        frame: [f64; 4],
+    },
+    Dispatched {
+        generation: SessionGeneration,
+        mouse_down_ns: u64,
     },
     Retryfavicons {
         generation: SessionGeneration,
@@ -137,10 +145,12 @@ impl StructuredResponse {
                 return Ok(Event::RetryFavicons(generation, page_id));
             }
             Self::Select {
+                mouse_down_ns,
                 generation,
                 pid,
                 window_id,
             } => MouseAction {
+                mouse_down_ns,
                 command: MouseCommand::Select,
                 generation,
                 pid,
@@ -148,24 +158,37 @@ impl StructuredResponse {
                 sequence: crate::input::next_sequence()?,
             },
             Self::Close {
+                mouse_down_ns,
                 generation,
                 pid,
                 window_id,
             } => MouseAction {
+                mouse_down_ns,
                 command: MouseCommand::Close,
                 generation,
                 pid,
                 window_id,
                 sequence: crate::input::next_sequence()?,
             },
+            Self::Dispatched {
+                generation,
+                mouse_down_ns,
+            } => {
+                return Ok(Event::MouseDispatched(generation, mouse_down_ns));
+            }
             Self::Layout {
                 generation,
                 columns,
+                frame,
             } => {
-                ensure!(columns.get() <= 256, "Invalid switcher layout");
+                ensure!(
+                    columns.get() <= 256 && frame[0] < frame[2] && frame[1] < frame[3],
+                    "Invalid switcher layout"
+                );
                 return Ok(Event::Layout {
                     generation,
                     columns,
+                    frame,
                 });
             }
         };

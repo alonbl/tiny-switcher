@@ -22,6 +22,30 @@ fn command_w_does_not_watch_a_stale_window_after_interrupting_a_switch() {
 }
 
 #[test]
+fn verified_close_after_wake_resumes_tracking_without_an_activation() {
+    let (_directory, _events, mut app) = super::super::tests::fixture();
+    let source = WindowKey {
+        pid: std::process::id() as i32,
+        id: 30,
+    };
+    app.tracker.fixture_close_source(source);
+    app.suspend_workspace(crate::input::latest_sequence())
+        .unwrap();
+    let mut batch = super::super::EventBatch {
+        resume_workspace: true,
+        ..Default::default()
+    };
+    assert!(!app.take_workspace_recovery(&mut batch));
+    let now = Instant::now();
+    app.watch_close(Some(source.pid), now, now, || Ok(Some(source.pid)))
+        .unwrap();
+    assert!(app.take_workspace_recovery(&mut batch));
+    assert!(!app.awaiting_workspace_activation);
+    assert!(!app.take_workspace_recovery(&mut batch));
+    assert_eq!(app.pending_close.as_ref().unwrap().window.key, source);
+}
+
+#[test]
 fn delayed_command_w_uses_the_original_press_for_polling_and_expiry() {
     let (_directory, _events, mut app) = super::super::tests::fixture();
     app.action(Action::Cancel).unwrap();

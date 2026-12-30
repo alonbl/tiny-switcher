@@ -165,6 +165,12 @@ impl History {
         if self.current == Some((pid, window)) {
             return false;
         }
+        if self.current == Some((pid, None))
+            || (self.current.is_none() && self.apps.get(&pid) == Some(&self.clock))
+        {
+            // Resolving the same activation does not make its siblings previous targets.
+            self.startup_ranks.retain(|_, rank| *rank != self.clock);
+        }
         self.representatives.remove(&pid);
         self.loading.remove(&pid);
         self.current = Some((pid, window));
@@ -191,18 +197,25 @@ impl History {
         self.representatives.insert(key.pid, key.id);
     }
 
+    pub fn clear_representative(&mut self, pid: i32) {
+        self.representatives.remove(&pid);
+    }
+
     pub fn observe_loading(&mut self, pid: i32) {
         if self.observe_activation(pid, None) {
             self.loading.insert(pid);
         }
     }
 
-    // Bind the placeholder rank to the windows discovered before first focus.
-    // Later focus promotes only that window; siblings retain the original rank.
-    pub fn inherit_startup_ranks<I: Iterator<Item = WindowKey>>(
+    pub fn reconcile_window_ranks<I: Iterator<Item = WindowKey>>(
         &mut self,
         windows: impl Fn(i32) -> I,
+        confirmed_windowless: impl Fn(i32) -> bool,
     ) {
+        self.loading.retain(|&pid| !confirmed_windowless(pid));
+        self.representatives
+            .retain(|&pid, id| windows(pid).eq([WindowKey { pid, id: *id }]));
+        // Later focus promotes only that window; siblings retain the original rank.
         for &pid in &self.loading {
             for key in windows(pid) {
                 self.startup_ranks.entry(key).or_insert(self.apps[&pid]);
@@ -309,6 +322,10 @@ impl History {
                         self.startup_ranks
                             .get(&key)
                             .copied()
+                            // This activation is not a previous target until focus moves on.
+                            .filter(|&rank| {
+                                rank != self.clock || self.current != Some((entry.pid, None))
+                            })
                             .unwrap_or_else(|| self.window_rank(entry.pid, id))
                     }
                     _ => self.apps.get(&entry.pid).copied().unwrap_or(0),
@@ -362,18 +379,28 @@ pub enum LayoutUpdate {
     Commit(CommitIntent),
 }
 
-struct CloseRequest {
-    pid: i32,
-    window_id: Option<u32>,
-    deadline: Instant,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseState {
+    Pending(Instant),
+    Expired,
+}
+
+pub(crate) type CloseRequests = HashMap<(i32, Option<u32>), CloseState>;
+
+#[derive(PartialEq, Eq)]
+enum Selection {
+    Committable,
+    CloseTimedOut,
+    NoSurvivor,
 }
 
 pub struct Session {
     pub mode: Mode,
     pub entries: Vec<Entry>,
     pub selected: usize,
-    implicit_selection: bool,
-    close_request: Option<CloseRequest>,
+    selection: Selection,
+    pub(crate) close_requests: CloseRequests,
+    release_deadline: Option<Instant>,
     pub scope_pid: Option<i32>,
     commit_pending: Option<CommitIntent>,
     layout_deadline: Option<Instant>,
@@ -396,8 +423,9 @@ impl Session {
             scope_pid: (mode == Mode::AppWindows).then(|| entries[0].pid),
             entries,
             selected: 0,
-            implicit_selection: false,
-            close_request: None,
+            selection: Selection::Committable,
+            close_requests: HashMap::new(),
+            release_deadline: None,
             commit_pending: None,
             layout_deadline: Some(Instant::now() + LAYOUT_TIMEOUT),
             columns: None,
@@ -414,7 +442,7 @@ impl Session {
         if count <= 1 {
             return;
         }
-        self.implicit_selection = false;
+        self.selection = Selection::Committable;
         self.selected = if direction == CycleDirection::Reverse {
             (self.selected + count - 1) % count
         } else {
@@ -459,7 +487,8 @@ impl Session {
     }
 
     pub fn select(&mut self, index: usize) {
-        self.implicit_selection = false;
+        self.release_deadline = None;
+        self.selection = Selection::Committable;
         self.selected = index;
         self.pending_navigation.clear();
         self.commit_pending = None;
@@ -468,11 +497,11 @@ impl Session {
     pub fn commit_target(&self) -> Option<&Entry> {
         self.entries
             .get(self.selected)
-            .filter(|_| !self.implicit_selection)
+            .filter(|_| self.selection == Selection::Committable)
     }
 
     pub fn is_committing(&self) -> bool {
-        self.commit_pending.is_some()
+        self.commit_pending.is_some() || self.release_deadline.is_some()
     }
 
     pub fn layout_timed_out(&self, now: Instant) -> bool {
@@ -508,7 +537,7 @@ impl Session {
                 if rows == 1 {
                     return;
                 }
-                self.implicit_selection = false;
+                self.selection = Selection::Committable;
                 let row = self.selected / columns;
                 let column = self.selected % columns;
                 let next_row = match direction {
@@ -521,26 +550,86 @@ impl Session {
     }
 
     pub fn watch_close(&mut self, index: usize, now: Instant) {
+        if index == self.selected && self.selection == Selection::CloseTimedOut {
+            self.selection = Selection::Committable;
+        }
         let entry = &self.entries[index];
-        self.close_request = Some(CloseRequest {
-            pid: entry.pid,
-            window_id: entry.window_id,
-            deadline: now + TILE_CLOSE_TIMEOUT,
-        });
+        self.close_requests.insert(
+            (entry.pid, entry.window_id),
+            CloseState::Pending(now + TILE_CLOSE_TIMEOUT),
+        );
+    }
+
+    fn close_states(&self, entry: &Entry) -> impl Iterator<Item = CloseState> + '_ {
+        [(entry.pid, entry.window_id), (entry.pid, None)]
+            .into_iter()
+            .filter_map(|key| self.close_requests.get(&key).copied())
+    }
+
+    pub(crate) fn inherit_closes(&mut self, requests: CloseRequests) {
+        self.close_requests.extend(requests);
+        if self.commit_target().is_some_and(|entry| {
+            self.close_states(entry)
+                .any(|state| state == CloseState::Expired)
+        }) {
+            self.selection = Selection::CloseTimedOut;
+        }
+    }
+
+    fn closing_selection(&self) -> bool {
+        self.commit_target().is_some_and(|entry| {
+            self.close_states(entry)
+                .any(|state| matches!(state, CloseState::Pending(_)))
+        })
+    }
+
+    pub fn defer_release_for_close(&mut self, now: Instant) -> bool {
+        if !self.closing_selection() {
+            return false;
+        }
+        self.release_deadline
+            .get_or_insert(now + TILE_CLOSE_TIMEOUT);
+        true
+    }
+
+    pub fn release_ready(&mut self) -> bool {
+        if self.release_deadline.is_some() && !self.closing_selection() {
+            self.release_deadline = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn has_close_requests(&self) -> bool {
+        self.close_requests
+            .values()
+            .any(|state| matches!(state, CloseState::Pending(_)))
     }
 
     pub fn awaiting_close(&mut self, now: Instant) -> bool {
-        self.close_request
-            .take_if(|request| now >= request.deadline);
-        self.close_request.is_some()
+        let closing = self.closing_selection();
+        for state in self.close_requests.values_mut() {
+            if matches!(state, CloseState::Pending(deadline) if now >= *deadline) {
+                *state = CloseState::Expired;
+            }
+        }
+        if closing
+            && (!self.closing_selection()
+                || self
+                    .release_deadline
+                    .is_some_and(|deadline| now >= deadline))
+        {
+            self.selection = Selection::CloseTimedOut;
+        }
+        self.has_close_requests()
     }
 
     pub fn refresh(&mut self, updates: Vec<Entry>) -> bool {
-        self.close_request.take_if(|request| {
-            !updates.iter().any(|entry| {
-                entry.pid == request.pid
-                    && (request.window_id.is_none() || entry.window_id == request.window_id)
-            })
+        self.close_requests.retain(|&(pid, window_id), _| {
+            self.scope_pid.is_some_and(|scope| scope != pid)
+                || updates.iter().any(|entry| {
+                    entry.pid == pid && (window_id.is_none() || entry.window_id == window_id)
+                })
         });
         let mut positions: HashMap<_, _> = self
             .entries
@@ -563,14 +652,24 @@ impl Session {
         }
         let old_selected = self.selected;
         let mut selected_slot = old_selected;
-        if !self.implicit_selection && slots.get(old_selected).is_none_or(Option::is_none) {
+        if self.selection != Selection::NoSurvivor
+            && slots.get(old_selected).is_none_or(Option::is_none)
+        {
             // Only windows present in both snapshots can inherit a removed selection.
             let survivor = (old_selected..slots.len())
                 .chain((0..old_selected).rev())
-                .find(|&index| slots[index].is_some() && self.entries[index].window_id.is_some());
-            self.implicit_selection = survivor.is_none();
+                .find(|&index| {
+                    slots[index].is_some()
+                        && self.entries[index].window_id.is_some()
+                        && !self
+                            .close_states(&self.entries[index])
+                            .any(|state| state == CloseState::Expired)
+                });
             if let Some(index) = survivor {
+                self.selection = Selection::Committable;
                 selected_slot = index;
+            } else {
+                self.selection = Selection::NoSurvivor;
             }
         }
         let mut next = Vec::with_capacity(slots.len() + additions.len());

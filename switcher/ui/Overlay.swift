@@ -48,6 +48,15 @@ final class OverlayMetrics {
 final class OverlayPanel: NSPanel {
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
+  var mouseDispatched: ((UInt64) -> Void)?
+
+  override func sendEvent(_ event: NSEvent) {
+    let dispatched = mouseDispatched
+    super.sendEvent(event)
+    if event.type == .leftMouseDown, let timestamp = event.cgEvent?.timestamp {
+      dispatched?(timestamp)
+    }
+  }
 }
 
 final class FlippedView: NSView {
@@ -203,11 +212,13 @@ final class OverlayController: NSObject {
   private func sendMouseAction(_ command: MouseCommand, card: WindowCard, generation: UInt64) {
     guard visible, generation == sessionGeneration, cardsByIdentity[card.entry.identity] === card
     else { return }
+    let event = NSApp.currentEvent
     output.send(
       .mouse(
         MouseAction(
           command: command, generation: generation, pid: card.entry.pid,
-          windowID: card.entry.windowID)))
+          windowID: card.entry.windowID,
+          mouseDownNS: event?.type == .leftMouseDown ? event?.cgEvent?.timestamp : nil)))
   }
 
   private static func screenFrame() -> NSRect {
@@ -374,7 +385,10 @@ final class OverlayController: NSObject {
   }
 
   private func reportLayout() {
-    let layout = LayoutResponse(generation: sessionGeneration, columns: columns)
+    let frame = panel.frame
+    let layout = LayoutResponse(
+      generation: sessionGeneration, columns: columns,
+      frame: [frame.minX, frame.minY, frame.maxX, frame.maxY])
     if layout != reportedLayout, output.send(.layout(layout)) { reportedLayout = layout }
   }
 
@@ -388,6 +402,10 @@ final class OverlayController: NSObject {
     }
     render(generation: generation, mode: mode, entries: entries, selected: selected)
     presentation = .visible
+    panel.mouseDispatched = { [weak self] timestamp in
+      self?.output.send(
+        .mouseDispatched(MouseDispatch(generation: generation, mouseDownNS: timestamp)))
+    }
     reportLayout()
     panel.orderFrontRegardless()
     metrics?.presented()
@@ -400,6 +418,7 @@ final class OverlayController: NSObject {
   }
 
   func hide() {
+    panel.mouseDispatched = nil
     reportedLayout = nil
     presentation = .idle
     mode = nil

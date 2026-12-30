@@ -105,7 +105,9 @@ shortcuts, mode changes, arrow navigation and early release.
   External AppleEvent delivery is initialized before the UI starts. Quit requests
   are acknowledged before orderly Rust shutdown, including during permission setup.
 - A held lock under `~/Library/Application Support/tiny-switcher/` enforces one
-  core per user. File presence alone does not mean the app is running.
+  core per user. The UI inherits the same `instance.lock` file description
+  and marks it close-on-exec so a surviving UI blocks relaunch and replacement
+  until it exits. File presence alone does not mean the app is running.
 - Rust prioritizes Accessibility setup, then attempts the actual active hotkey
   event tap. Passive-listening preflight does not gate that attempt. Input
   Monitoring appears only if tap creation fails and listening access is denied;
@@ -141,6 +143,14 @@ duplicate steps. Carbon callbacks stay on the AppKit main thread; modifier
 state polling completes a Carbon-started selection when Command is released,
 including when release preceded callback delivery. Held shortcuts use macOS
 repeat timing. Arrow, Escape and Return registrations exist only during a selection.
+The tap also checks modifier state every 100 ms during a hold. Two consecutive
+samples without Command recover a release lost when Secure Input began.
+After a left mouse-down during switching, subsequent input except Escape waits
+up to 80 ms for outside clicks. The tap's unflipped screen point and AppKit's
+reported panel frame identify overlay clicks. AppKit acknowledges dispatch
+after any tile action; a missing reply cancels switching after two seconds.
+The tap and AppKit match physical clicks by their Core Graphics event timestamp
+so an expired response cannot consume a newer click.
 Physical presses and received mouse actions share increasing input sequences.
 Autorepeat retains its originating press's sequence. A valid tile selection
 retires older queued input and held shortcuts without cancelling newer presses.
@@ -252,9 +262,13 @@ is recorded and the failed switch is reported.
 
 Window switching names the target WindowServer ID when fronting its process,
 rather than activating the application first and potentially visiting its
-previous Space. Minimized windows are restored first. An Accessibility raise
-follows targeted activation without a synthetic mouse click, which can dismiss
-dialogs. If AX still reports a sibling as focused, consecutive gestures use
+previous Space. Minimized windows are restored first. Between fronting the
+process and raising the window with Accessibility, the core requests key
+status using a mouse-down/up pair addressed to the selected window outside
+its content. The pair is skipped while the left button is held, when the
+AX inventory is incomplete, or when any tracked window of the app has a
+nonstandard or unknown subrole, since a click could dismiss a dialog.
+If AX still reports a sibling as focused, consecutive gestures use
 the raised and focused windows as a navigation pair while both are visible
 in the foreground app. This does not change focus history or suppress a
 verification failure. External input, app changes and closure retire the pair.
@@ -281,6 +295,8 @@ budget; AX reads have a 200 ms timeout. Input is processed between batches.
 The overlay skips rebuilding candidates when the tracker revision is unchanged.
 Successful tile close requests accelerate reconciliation until the target
 disappears, the session ends or two seconds elapse.
+Before requesting an app quit from a closed tile, the core rechecks the AX
+window list, focused and main windows, then refreshes WindowServer inventory.
 Partial or unavailable `AXWindows` lists cannot establish closure. The HID tap
 samples the foreground PID on Cmd-W using the legacy Process Manager calls
 `GetFrontProcess` and `GetProcessPID` without accessing AppKit. An unknown PID
@@ -315,15 +331,17 @@ survive Space changes.
 
 Workspace session/display/system notifications arm recovery. Lock-screen
 activation through `com.apple.loginwindow` also suspends window reconciliation,
-including locks without a session-switch notification. The next regular-app
-activation or switcher shortcut queues every tracked app for refresh,
+including locks without a session-switch notification. Wake with a tracked
+regular app already frontmost, or the next regular-app
+activation, switcher shortcut or verified Cmd-W handoff queues every tracked app for refresh,
 restarts discovery and invalidates the UI's ScreenCaptureKit inventory. A shortcut
 can arrive after unlock while macOS still reports loginwindow as frontmost.
 Recovery retires old scan cursors/backoff and capture results, not window recency
 or valid displayed images. Closure exclusions are cleared, and AX handles
 invalidated during recovery are retired without declaring their WindowServer
 surfaces closed; cross-Space discovery can resolve fresh handles for them.
-Suspending the workspace cancels an open switch or pending close handoff.
+Suspending the workspace cancels an open switch or pending close handoff and
+clears the current focus observation without discarding historical ranks.
 
 ## Favicons
 
@@ -382,8 +400,9 @@ not prevent matches in healthy profiles. With an incomplete search, a miss
 reports a read error and a same-origin fallback remains eligible for retry.
 Unchanged snapshots are reused. Source databases are never opened for writing.
 
-Firefox snapshots are limited to 16 profiles and 64 MiB in total. Copying checks
-cancellation between 64 KiB chunks with a 250 ms deadline; SQLite queries use
+Firefox snapshots are limited to 16 profiles and 64 MiB in total. Each profile
+gets an equal share of the remaining 250 ms snapshot budget, with unused time
+carried forward. Copying checks cancellation between 64 KiB chunks; SQLite queries use
 the same deadline/cancellation handling as Safari. Exact page matches across
 profiles precede same-origin fallbacks, including root `/favicon.ico` records
 that Firefox does not associate with individual pages. For both browsers, Rust
@@ -446,6 +465,9 @@ visibility before starting and before delivering its result.
 ScreenCaptureKit captures visible tiles serially, prioritizing uncaptured tiles
 and the selection, at up to 512 by 320 pixels. Images are released when tiles
 scroll out of view or the overlay closes; retired results are rejected.
+Overlay retirement and the three-second capture deadline request cancellation.
+The worker keeps its slot until the native call returns, even across sessions.
+While an overdue call is outstanding, waiting tiles report the delay.
 The shareable-content inventory is indexed by PID and window ID. Each cached
 window is consumed once so the next capture can pick up resized frames. Unused
 entries expire after three seconds. Missing windows share a 250 ms negative

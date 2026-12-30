@@ -29,6 +29,15 @@ struct TinySwitcherUI {
       log("Expected no arguments or --unregister-login-item")
       exit(1)
     }
+    if let descriptor = ProcessInfo.processInfo.environment["TINY_SWITCHER_INSTANCE_FD"] {
+      guard let fd = Int32(descriptor), fd > STDERR_FILENO,
+        fcntl(fd, F_SETFD, FD_CLOEXEC) == 0
+      else {
+        log("Cannot retain the instance lock for the UI lifetime.")
+        exit(1)
+      }
+      unsetenv("TINY_SWITCHER_INSTANCE_FD")
+    }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let ui = SwitcherUI(capture: Capture())

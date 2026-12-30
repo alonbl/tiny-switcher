@@ -7,15 +7,17 @@ use std::time::Instant;
 impl App {
     pub(super) fn observe_frontmost(&mut self, pid: i32, focused: Result<Option<u32>>) {
         match focused {
-            Ok(id) => {
-                self.history.observe_activation(pid, id);
+            Ok(Some(id)) => {
+                self.history.observe_activation(pid, Some(id));
+                return;
             }
             Err(error) => {
                 eprintln!("tiny-switcher: focused window for PID {pid}: {error:#}");
-                self.history.observe_activation(pid, None);
                 self.activation_read = Some(native::ActivationRead::new(pid));
             }
+            Ok(None) => {}
         }
+        self.observe_app_activation(pid, self.tracker.apps.contains_key(&pid));
     }
 
     pub(super) fn retry_focus(&mut self, batch: &mut super::EventBatch, pid: i32) {
@@ -68,7 +70,7 @@ impl App {
         self.activation_read.take_if(|read| read.pid == pid);
         self.switching
             .navigation_pair
-            .take_if(|pair| pair[0].pid == pid);
+            .take_if(|pair| pair.cursor.pid == pid);
         if let Some(generation) = self.history.forget(pid) {
             self.refresh_foreground(frontmost()?.filter(|front| *front != pid));
             self.report_activation_error(
@@ -88,7 +90,7 @@ impl App {
         for key in newly_closed {
             self.switching
                 .navigation_pair
-                .take_if(|pair| pair.contains(&key));
+                .take_if(|pair| pair.cursor == key || pair.sibling == key);
             if self.history.current_window(key.pid) == Some(key.id) {
                 self.activation_read = Some(native::ActivationRead::new(key.pid));
             }

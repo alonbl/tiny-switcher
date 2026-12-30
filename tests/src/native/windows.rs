@@ -98,6 +98,44 @@ fn revision_tracks_visible_changes_independently_of_browser_revalidation() {
 }
 
 #[test]
+fn quit_requires_fresh_empty_accessibility_and_window_server_inventories() {
+    let pid = std::process::id() as i32;
+    let mut tracker = Tracker::default();
+    tracker.fixture_windowless(pid, None);
+    assert!(
+        tracker
+            .confirm_windowless_with(pid, || Ok(true), || Ok(Inventory::default()))
+            .unwrap()
+    );
+    tracker.queue_refresh(pid);
+    assert!(tracker.app_windows_closed(pid));
+    assert!(
+        !tracker
+            .confirm_windowless_with(pid, || Ok(false), || panic!("AX found a window"))
+            .unwrap()
+    );
+    assert!(
+        tracker
+            .confirm_windowless_with(pid, || bail!("AX timeout"), || unreachable!())
+            .is_err()
+    );
+    assert!(
+        !tracker
+            .confirm_windowless_with(
+                pid,
+                || Ok(true),
+                || {
+                    let mut inventory = Inventory::default();
+                    inventory.candidates.insert(pid, HashSet::from([42]));
+                    Ok(inventory)
+                }
+            )
+            .unwrap()
+    );
+    assert!(!tracker.app_windows_closed(pid));
+}
+
+#[test]
 fn inventory_dirties_only_changed_windowless_status() {
     let mut app = tracked_app();
     let pid = app.info.pid;
@@ -136,6 +174,47 @@ fn failed_title_update_retries_without_another_notification() {
     };
     tracker.refresh_changed_window(key, change, due, Ok(Some(cached_window(1, "After"))));
     assert_eq!(tracker.apps[&key.pid].windows[0].title, "After");
+    assert!(tracker.metadata_retries.is_empty());
+}
+
+#[test]
+fn failed_title_read_keeps_the_window_and_retries_until_readable() {
+    let now = Instant::now();
+    let mut tracker = Tracker::default();
+    let mut app = tracked_app();
+    let element = cached_window(1, "Document").element;
+    let window = Window::from_read(
+        &app.info,
+        element,
+        1,
+        Err(anyhow::anyhow!("timeout")),
+        false,
+    );
+    let key = window.key;
+    app.adopt(vec![window.clone()]);
+    tracker.apps.insert(key.pid, app);
+    tracker.subscribe_new(key, now);
+    assert!(
+        tracker
+            .window(key)
+            .unwrap()
+            .title
+            .contains("Title unavailable")
+    );
+    let due = now + Duration::from_secs(2);
+    assert!(matches!(
+        tracker.next_work(due),
+        Some(Work::Metadata(_, Change::State, ReadLane::Retry))
+    ));
+    tracker.refresh_changed_window(key, Change::State, due, Ok(Some(window)));
+    assert!(tracker.metadata_retries.contains_key(&key));
+    tracker.refresh_changed_window(
+        key,
+        Change::State,
+        due,
+        Ok(Some(cached_window(1, "Document"))),
+    );
+    assert_eq!(tracker.window(key).unwrap().title, "Document");
     assert!(tracker.metadata_retries.is_empty());
 }
 

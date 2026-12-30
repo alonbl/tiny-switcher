@@ -90,7 +90,6 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
             "-DSIGNING_IDENTITY=${SIGNING_IDENTITY}" "-DSIGNING_KEYCHAIN=${SIGNING_KEYCHAIN}"
           cmake --build build --target check
-          cmake --build build --target package
 
       - name: Remove signing material
         if: always()

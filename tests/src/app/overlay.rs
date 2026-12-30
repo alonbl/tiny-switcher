@@ -145,6 +145,14 @@ fn mode_change_waits_for_focus_without_restarting_the_reveal_delay() {
         app.apply_input(initial).unwrap();
         expect_layout(&mut app, &events);
         let retired = app.ui.generation();
+        let session = app.switching.session_mut().unwrap();
+        let closing = session
+            .entries
+            .iter()
+            .position(|entry| entry.window_id == Some(10))
+            .unwrap();
+        session.watch_close(closing, Instant::now());
+        let deadlines = session.close_requests.clone();
         app.history = History::default();
         let input = Input::new(Action::Cycle(next, CycleDirection::Forward)).unwrap();
         app.cycle_for_frontmost(next, CycleDirection::Forward, input, Some(pid))
@@ -162,10 +170,44 @@ fn mode_change_waits_for_focus_without_restarting_the_reveal_delay() {
         expect_layout(&mut app, &events);
         let session = app.switching.session().unwrap();
         assert_eq!(session.mode, next);
+        assert_eq!(session.close_requests, deadlines);
         app.ui.reveal(session, input.pressed_at, true).unwrap();
         expect_selection(&app, &events, 10);
+        app.action(Action::Commit).unwrap();
+        assert!(app.switching.session().unwrap().is_committing());
         app.action(Action::Cancel).unwrap();
     }
+}
+
+#[test]
+fn resolved_navigation_updates_the_highlight_while_release_waits_for_close() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
+    expect_layout(&mut app, &events);
+    let now = Instant::now();
+    app.switching.session_mut().unwrap().watch_close(0, now);
+    app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+        .unwrap();
+    let Event::Layout { generation, .. } = events.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("missing replacement layout")
+    };
+    app.ui
+        .reveal(
+            app.switching.session().unwrap(),
+            now + Duration::from_secs(1),
+            true,
+        )
+        .unwrap();
+    expect_selection(&app, &events, 20);
+    app.action(Action::Navigate(Direction::Down)).unwrap();
+    app.action(Action::Commit).unwrap();
+    app.layout(generation, NonZeroUsize::MIN, Instant::now())
+        .unwrap();
+    assert!(app.switching.session().unwrap().is_committing());
+    expect_selection(&app, &events, 10);
+    app.action(Action::Cancel).unwrap();
 }
 
 #[test]
@@ -200,6 +242,7 @@ fn release_before_first_layout_ignores_the_retired_reply() {
     let Event::Layout {
         generation,
         columns,
+        ..
     } = events.recv_timeout(Duration::from_secs(5)).unwrap()
     else {
         panic!("missing layout")

@@ -89,12 +89,21 @@ pub(crate) fn replace(staged: &Path, destination: &Path, replacing: bool) -> Res
     Ok(())
 }
 
+pub(crate) fn bundle_locks(
+    operation: &str,
+    lock: fn(&str) -> Result<fs::File>,
+) -> Result<(fs::File, fs::File)> {
+    let instance =
+        lock("instance.lock").with_context(|| format!("Quit tiny-switcher before {operation}"))?;
+    let hotkeys = lock("hotkeys.lock").with_context(|| {
+        format!("Wait for tiny-switcher's native shortcut restoration before {operation}")
+    })?;
+    Ok((instance, hotkeys))
+}
+
 pub fn install(source: &Path, prefix: &Path) -> Result<()> {
     crate::install_signal_handlers()?;
-    let _lock = crate::state_lock("instance.lock")
-        .context("Quit tiny-switcher before installing; the running app will not be replaced")?;
-    let _hotkeys = crate::state_lock("hotkeys.lock")
-        .context("Wait for tiny-switcher's native shortcut restoration before installing")?;
+    let _locks = bundle_locks("installing", crate::state_lock)?;
     verify_identity(source).context("Invalid installation source")?;
     let source = source.canonicalize()?;
     fs::create_dir_all(prefix).context("Cannot create the installation directory")?;
@@ -131,10 +140,7 @@ pub fn install(source: &Path, prefix: &Path) -> Result<()> {
 
 pub fn uninstall(prefix: &Path) -> Result<()> {
     crate::install_signal_handlers()?;
-    let _lock = crate::state_lock("instance.lock")
-        .context("Quit tiny-switcher before uninstalling; the running app will not be removed")?;
-    let _hotkeys = crate::state_lock("hotkeys.lock")
-        .context("Wait for tiny-switcher's native shortcut restoration before uninstalling")?;
+    let _locks = bundle_locks("uninstalling", crate::state_lock)?;
     uninstall_with(prefix, checked)
 }
 

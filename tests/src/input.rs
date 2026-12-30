@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn independent_test_event_loops_do_not_cancel_each_others_input() {
+    let queued = Input::new(Action::Cycle(Mode::AllWindows, CycleDirection::Forward)).unwrap();
+    std::thread::spawn(move || {
+        cancel_through(queued.sequence);
+        assert!(queued.is_cancelled());
+    })
+    .join()
+    .unwrap();
+    assert!(!queued.is_cancelled());
+}
+
+#[test]
 fn mouse_downs_signal_user_interaction_without_consuming_the_click() {
     use core_graphics::event::CGEventType;
 
@@ -30,8 +42,26 @@ fn mouse_downs_signal_user_interaction_without_consuming_the_click() {
             ptr::from_mut(&mut state).cast(),
         );
         assert_eq!(result, raw);
-        assert!(matches!(receiver.try_recv(), Ok(Event::UserInteraction)));
+        if kind as u32 == LEFT_DOWN {
+            assert!(matches!(receiver.try_recv(), Ok(Event::LeftDown(..))));
+        } else {
+            assert!(matches!(receiver.try_recv(), Ok(Event::UserInteraction)));
+        }
     }
+}
+
+#[test]
+fn missed_command_release_is_recovered_once_for_the_original_hold() {
+    let mut keys = Keys::default();
+    let (_, action) = keys.handle(KEY_DOWN, key::TAB, CMD);
+    keys.input(action.unwrap()).unwrap();
+    assert_eq!(keys.poll_release(false), None);
+    assert_eq!(keys.poll_release(true), None);
+    assert_eq!(keys.poll_release(false), None);
+    assert_eq!(keys.poll_release(false), Some(Action::Commit));
+    assert_eq!(keys.handle(FLAGS_CHANGED, 55, 0), (false, None));
+    assert_eq!(keys.poll_release(false), None);
+    assert_eq!(keys.handle(KEY_UP, key::TAB, 0), (true, None));
 }
 
 #[test]
@@ -377,6 +407,29 @@ fn mouse_retirement_discards_held_repeats_but_allows_a_new_press() {
         assert_eq!(keys.handle(10, 12, CMD), (true, None));
         assert_eq!(keys.handle(12, 55, 0), (false, Some(Action::Commit)));
     }
+}
+
+#[test]
+fn fresh_press_after_sleep_supersedes_a_missed_release_but_not_a_repeat() {
+    let mut keys = Keys::default();
+    let (_, action) = keys.handle_event(KEY_DOWN, key::TAB, CMD, false);
+    let original = keys.input(action.unwrap()).unwrap();
+    keys.cancel_through(original.sequence);
+    assert_eq!(
+        keys.handle_event(KEY_DOWN, key::TAB, CMD, true),
+        (true, None)
+    );
+    let (absorbed, action) = keys.handle_event(KEY_DOWN, key::TAB, CMD, false);
+    assert!(absorbed);
+    assert!(keys.input(action.unwrap()).unwrap().sequence > original.sequence);
+    assert_eq!(
+        keys.handle_event(KEY_UP, key::TAB, CMD, false),
+        (true, None)
+    );
+    assert_eq!(
+        keys.handle_event(FLAGS_CHANGED, 55, 0, false),
+        (false, Some(Action::Commit))
+    );
 }
 
 #[test]

@@ -35,7 +35,10 @@ fn layout_protocol_validates_generation_and_bounded_nonzero_columns() {
     let Response::Event(Event::Layout {
         generation,
         columns,
-    }) = Response::parse(r#"{"command":"layout","generation":3,"columns":7}"#).unwrap()
+        ..
+    }) =
+        Response::parse(r#"{"command":"layout","generation":3,"columns":7,"frame":[0,0,800,600]}"#)
+            .unwrap()
     else {
         panic!("Expected layout response")
     };
@@ -44,12 +47,13 @@ fn layout_protocol_validates_generation_and_bounded_nonzero_columns() {
         (SessionGeneration::fixture(3), 7)
     );
     for invalid in [
-        r#"{"command":"layout","generation":0,"columns":7}"#,
-        r#"{"command":"layout","generation":1,"columns":0}"#,
-        r#"{"command":"layout","generation":1,"columns":-1}"#,
-        r#"{"command":"layout","generation":1,"columns":257}"#,
-        r#"{"command":"layout","generation":1}"#,
-        r#"{"command":"layout","generation":1,"columns":7,"pid":1}"#,
+        r#"{"command":"layout","generation":0,"columns":7,"frame":[0,0,800,600]}"#,
+        r#"{"command":"layout","generation":1,"columns":0,"frame":[0,0,800,600]}"#,
+        r#"{"command":"layout","generation":1,"columns":-1,"frame":[0,0,800,600]}"#,
+        r#"{"command":"layout","generation":1,"columns":257,"frame":[0,0,800,600]}"#,
+        r#"{"command":"layout","generation":1,"frame":[0,0,800,600]}"#,
+        r#"{"command":"layout","generation":1,"columns":7,"pid":1,"frame":[0,0,800,600]}"#,
+        r#"{"command":"layout","generation":1,"columns":7,"frame":[0,0,0,600]}"#,
     ] {
         assert!(Response::parse(invalid).is_err());
     }
@@ -180,13 +184,14 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
             .recv_timeout(Duration::from_secs(3))
     };
     assert!(
-        matches!(next()?, Event::Layout { generation: g, columns } if g == generation && columns.get() == 3)
+        matches!(next()?, Event::Layout { generation: g, columns, frame } if g == generation && columns.get() == 3 && frame == [-500.,0.,0.,300.])
     );
     for expected in [MouseCommand::Select, MouseCommand::Close] {
         assert!(
-            matches!(next()?, Event::Mouse(MouseAction { command, generation: g, pid: 7, window_id: Some(10), .. }) if g == generation && command == expected)
+            matches!(next()?, Event::Mouse(MouseAction { command, generation: g, pid: 7, window_id: Some(10), mouse_down_ns: Some(123456789), .. }) if g == generation && command == expected)
         );
     }
+    assert!(matches!(next()?, Event::MouseDispatched(g, 123456789) if g == generation));
     assert!(
         matches!(next()?, Event::RetryFavicons(g, page) if g == generation && Some(page) == page_id)
     );

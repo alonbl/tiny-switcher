@@ -46,6 +46,8 @@ architecture, signing, and release maintenance are documented in
   scrolling, but if the highlighted tile was visible, its replacement stays
   in view. Release Command to dismiss the
   switcher and activate the selected remaining window; Escape cancels.
+  If the highlighted target is still closing, release waits up to two seconds
+  for confirmation, then dismisses without reactivating that target.
   If the selected window disappears and only app tiles remain, release
   dismisses the switcher without reopening an app unless you select one.
   Press Return to explicitly confirm the highlighted tile.
@@ -203,6 +205,8 @@ one does not grant the other.
   initial window list. Escape cancels the wait; other apps continue loading.
 - Protected, closed, minimized or otherwise unavailable windows may not be
   capturable. Full-screen capture routing requires readable full-screen state.
+  If ScreenCaptureKit stops responding, previews wait for the outstanding
+  request to finish. Switching still works.
 - Cmd-\` uses a physical key code, not layout-aware shortcut configuration.
 - Password fields can enable macOS Secure Input. Switching shortcuts use
   registered hotkeys in that mode without reading protected typing. Ordinary
@@ -240,11 +244,12 @@ reported error before removing the app.
 For a Homebrew installation:
 
 ```bash
-brew uninstall --cask alonbl/tiny-switcher/tiny-switcher
+brew uninstall --cask --zap alonbl/tiny-switcher/tiny-switcher
 ```
 
-Homebrew runs the login-item cleanup helper and removes the app; it does not
-reset privacy permissions itself. If the app has already been deleted and
+`--zap` runs the login-item cleanup helper before removing the app. Normal
+uninstall and upgrade skip this cleanup. Homebrew does not reset privacy
+permissions itself. If the app has already been deleted and
 Homebrew reports that the uninstall script does not exist, remove the remaining
 Homebrew records with:
 

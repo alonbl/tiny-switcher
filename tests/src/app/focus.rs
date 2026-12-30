@@ -16,6 +16,70 @@ fn known_activation_only_refreshes_the_affected_application() {
 }
 
 #[test]
+fn windowless_notification_restarts_a_pending_activation_outside_switching() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let target = app.history.transition.target().unwrap();
+    app.history = History::default();
+    app.history.observe(target.pid + 1, Some(30));
+    app.tracker
+        .fixture_close_window(crate::model::WindowKey { id: 20, ..target });
+    let mut batch = EventBatch::default();
+    app.activated(&mut batch, target.pid, true, Some(target.pid))
+        .unwrap();
+    app.activation_read
+        .as_mut()
+        .unwrap()
+        .fixture_retain_element();
+    app.observe_focus(&mut batch, target.pid, None);
+    let read = app.activation_read.as_ref().unwrap();
+    assert_eq!(read.pid, target.pid);
+    assert!(!read.has_retained_element());
+    assert_eq!(app.history.current_window(target.pid), None);
+}
+
+#[test]
+fn discovering_a_sibling_retires_app_recency_and_rechecks_focus() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let key = app.history.transition.target().unwrap();
+    app.history = History::default();
+    app.history.observe(key.pid + 1, Some(30));
+    app.tracker.fixture_close_source(key);
+    app.history.observe_loading(key.pid);
+    app.reconcile_window_ranks();
+    app.history.observe_representative(key);
+    app.reconcile_window_ranks();
+    assert_eq!(app.history.current_entry(key.pid), Some(key.id));
+
+    app.tracker.fixture_windows();
+    app.reconcile_window_ranks();
+    assert_eq!(app.history.current_entry(key.pid), None);
+    let mut entries = [
+        Entry {
+            pid: key.pid,
+            ..entry(key.id)
+        },
+        Entry {
+            pid: key.pid + 1,
+            ..entry(30)
+        },
+    ];
+    app.history.order(&mut entries, None);
+    assert_eq!(entries[0].pid, key.pid + 1);
+    let input = Input::new(Action::Cycle(Mode::AllWindows, CycleDirection::Forward)).unwrap();
+    app.cycle_for_frontmost(
+        Mode::AllWindows,
+        CycleDirection::Forward,
+        input,
+        Some(key.pid),
+    )
+    .unwrap();
+    assert_eq!(app.activation_read.unwrap().pid, key.pid);
+    app.history.observe(key.pid + 2, Some(40));
+    app.history.order(&mut entries, None);
+    assert_eq!(entries[0].pid, key.pid);
+}
+
+#[test]
 fn confirmed_closure_requires_fresh_focus_before_the_next_shortcut() {
     let (_directory, _events, mut app) = make_fixture(true);
     let key = app.history.transition.target().unwrap();
@@ -114,6 +178,41 @@ fn interaction_rechecks_guarded_focus_before_selecting_the_previous_window() {
 }
 
 #[test]
+fn rejected_sibling_notification_does_not_finish_a_pending_shortcut() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    let target = app.history.transition.target().unwrap();
+    app.history = History::default();
+    app.history.observe(target.pid, Some(20));
+    app.history
+        .transition
+        .begin(target, SessionGeneration::INITIAL, Instant::now());
+    let input = Input::new(Action::Cycle(Mode::AppWindows, CycleDirection::Forward)).unwrap();
+    app.cycle_for_frontmost(
+        Mode::AppWindows,
+        CycleDirection::Forward,
+        input,
+        Some(target.pid),
+    )
+    .unwrap();
+    let mut batch = EventBatch::default();
+    app.observe_focus(&mut batch, target.pid, Some(20));
+    app.resume_startup(Instant::now()).unwrap();
+    assert!(app.switching.session().is_none());
+    assert_eq!(app.activation_read.as_ref().unwrap().pid, target.pid);
+    app.observe_focus(&mut batch, target.pid, Some(target.id));
+    app.resume_startup(Instant::now()).unwrap();
+    assert_eq!(
+        app.switching
+            .session()
+            .unwrap()
+            .commit_target()
+            .unwrap()
+            .window_id,
+        Some(20)
+    );
+}
+
+#[test]
 fn shortcut_rechecks_the_foreground_target_before_the_transition_deadline() {
     let (_directory, _events, mut app) = make_fixture(true);
     let target = app.history.transition.target().unwrap();
@@ -129,6 +228,7 @@ fn shortcut_rechecks_the_foreground_target_before_the_transition_deadline() {
     app.history
         .transition
         .begin(target, SessionGeneration::INITIAL, Instant::now());
+    app.history.observe_representative(target);
     let input = Input::new(Action::Cycle(Mode::AllWindows, CycleDirection::Forward)).unwrap();
     app.cycle_for_frontmost(
         Mode::AllWindows,
@@ -138,6 +238,7 @@ fn shortcut_rechecks_the_foreground_target_before_the_transition_deadline() {
     )
     .unwrap();
     assert_eq!(app.activation_read.take().unwrap().pid, target.pid);
+    assert_eq!(app.history.current_entry(target.pid), None);
     assert!(app.switching.session().is_none());
     app.history.observe_representative(target);
     app.resume_startup(Instant::now()).unwrap();

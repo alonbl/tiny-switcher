@@ -324,8 +324,8 @@ extension SwitcherUI {
     ui.overlay.show(generation: 2, mode: .allWindows, entries: entries, selected: 1)
     try await waitUntil { ui.overlay.previews.inFlight != nil }
     ui.overlay.hide()
-    fixture.paused = false
     try await waitUntil { !ui.overlay.previews.capturing }
+    fixture.paused = false
     guard ui.overlay.cards.allSatisfy({ $0.preview.image == nil }),
       ui.overlay.previews.pending.isEmpty, !ui.overlay.previews.capturing
     else {

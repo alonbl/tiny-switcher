@@ -14,9 +14,95 @@ fn close_polling_stops_on_confirmation_or_timeout_even_when_refused() {
     session.refresh(vec![entry(1, 10)]);
     assert!(session.awaiting_close(now + Duration::from_secs(1)));
     assert!(!session.awaiting_close(now + Duration::from_secs(2)));
+    assert!(session.commit_target().is_none());
+    session.select(0);
+    assert_eq!(session.commit_target().unwrap().window_id, Some(10));
     session.watch_close(0, now);
     session.refresh(vec![entry(1, 20)]);
     assert!(!session.awaiting_close(now));
+}
+
+#[test]
+fn retrying_a_timed_out_close_waits_for_the_new_request() {
+    let now = Instant::now();
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10), entry(1, 20)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    )
+    .unwrap();
+    session.watch_close(0, now);
+    let later = now + Duration::from_secs(3);
+    assert!(!session.awaiting_close(later));
+    session.watch_close(0, later);
+    assert!(session.defer_release_for_close(later));
+    assert!(!session.release_ready());
+    session.refresh(vec![entry(1, 20)]);
+    assert!(session.release_ready());
+    assert_eq!(session.commit_target().unwrap().window_id, Some(20));
+}
+
+#[test]
+fn late_close_confirmation_restores_a_surviving_window_before_release() {
+    let now = Instant::now();
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10), entry(1, 20)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    )
+    .unwrap();
+    session.watch_close(0, now);
+    assert!(!session.awaiting_close(now + Duration::from_secs(2)));
+    assert!(session.commit_target().is_none());
+    session.refresh(vec![entry(1, 20)]);
+    assert_eq!(session.commit_target().unwrap().window_id, Some(20));
+}
+
+#[test]
+fn an_expired_close_cannot_inherit_a_later_removed_selection() {
+    let now = Instant::now();
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10), entry(1, 20), entry(1, 30)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    )
+    .unwrap();
+    session.watch_close(1, now);
+    let later = now + Duration::from_secs(1);
+    session.watch_close(0, later);
+    assert!(session.defer_release_for_close(later));
+    assert!(session.awaiting_close(now + Duration::from_secs(2)));
+    session.refresh(vec![entry(1, 20), entry(1, 30)]);
+    assert!(session.release_ready());
+    assert_eq!(session.commit_target().unwrap().window_id, Some(30));
+    session.select(0);
+    assert_eq!(session.commit_target().unwrap().window_id, Some(20));
+}
+
+#[test]
+fn repeated_closes_and_releases_cannot_extend_the_original_release_deadline() {
+    let now = Instant::now();
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10), entry(1, 20)],
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    )
+    .unwrap();
+    session.watch_close(0, now);
+    assert!(session.defer_release_for_close(now));
+    let later = now + Duration::from_secs(1);
+    assert!(session.defer_release_for_close(later));
+    session.watch_close(0, later);
+    session.watch_close(1, later);
+    session.refresh(vec![entry(1, 20)]);
+    assert!(!session.release_ready());
+    assert!(session.awaiting_close(now + Duration::from_secs(2)));
+    assert!(session.release_ready());
+    assert!(session.commit_target().is_none());
 }
 
 #[test]

@@ -138,6 +138,119 @@ fn idle_snapshot_expires_and_worker_exit_releases_a_fresh_snapshot() {
 }
 
 #[test]
+fn failed_profile_releases_snapshot_capacity_before_the_next_copy() {
+    let (missing, db) = fixture();
+    let mut sources = profiles(missing.path()).unwrap();
+    drop(db);
+    drop(missing);
+    sources.files[0].database.bytes = MAXIMUM_SNAPSHOT_BYTES;
+    sources.files[0].wal = None;
+    let (healthy, _db) = fixture();
+    sources
+        .files
+        .extend(profiles(healthy.path()).unwrap().files);
+    let stop = Arc::new(AtomicBool::new(false));
+    let snapshot = Snapshot::read(sources, &stop, deadline()).unwrap();
+    assert!(snapshot.failure.is_some());
+    assert_eq!(fs::read_dir(snapshot._directory.path()).unwrap().count(), 1);
+    assert!(matches!(
+        lookup(
+            &snapshot.databases[0],
+            "https://example.test/page",
+            Match::Page
+        )
+        .unwrap(),
+        Some(Raster::Usable(_))
+    ));
+}
+
+#[test]
+fn expired_first_profile_share_leaves_time_for_the_next_profile() {
+    let (root, _db) = fixture();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut sources = profiles(root.path()).unwrap();
+    let (other, _other_db) = fixture();
+    sources.files.extend(profiles(other.path()).unwrap().files);
+    // The first half of the snapshot budget has elapsed, without sleeping.
+    let midpoint = Instant::now();
+    let half = Duration::from_secs(1);
+    let mut starts = [midpoint - half, midpoint].into_iter();
+    let snapshot =
+        Snapshot::read_until(sources, &stop, midpoint + half, || starts.next().unwrap()).unwrap();
+    assert!(snapshot.failure.unwrap().contains("timed out"));
+    assert_eq!(snapshot.databases.len(), 1);
+    assert!(matches!(
+        lookup(
+            &snapshot.databases[0],
+            "https://example.test/page",
+            Match::Page
+        )
+        .unwrap(),
+        Some(Raster::Usable(_))
+    ));
+}
+
+#[test]
+fn snapshot_timeout_preserves_completed_profiles_and_retries_missing_ones() {
+    let (root, _db) = fixture();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut sources = profiles(root.path()).unwrap();
+    sources.files.push(
+        Source::read(sources.files[0].path.clone())
+            .unwrap()
+            .unwrap(),
+    );
+    let end = deadline();
+    let mut times = [Instant::now(), end].into_iter();
+    let snapshot = Snapshot::read_until(sources, &stop, end, || times.next().unwrap()).unwrap();
+    let mut cache = Cache::new(root.path().into());
+    cache.snapshot = Some(snapshot);
+    let exact = cache
+        .lookup("https://example.test/page", &stop, deadline())
+        .unwrap()
+        .unwrap();
+    assert_eq!(exact.data, [1, 2, 3]);
+    assert!(!exact.retry);
+    let fallback = cache
+        .lookup("https://example.test/other", &stop, deadline())
+        .unwrap()
+        .unwrap();
+    assert!(fallback.retry);
+    assert!(
+        cache
+            .lookup("https://other.test/", &stop, deadline())
+            .is_err()
+    );
+}
+
+#[test]
+fn slow_profile_query_does_not_hide_a_later_exact_match() {
+    let (root, _db) = fixture();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut cache = Cache::new(root.path().into());
+    cache.refresh(&stop, deadline()).unwrap();
+    let slow = Connection::open_in_memory().unwrap();
+    slow.execute_batch(
+        "CREATE VIEW moz_pages_w_icons AS
+           WITH RECURSIVE pages(id) AS (
+             VALUES(1) UNION ALL SELECT id + 1 FROM pages WHERE id < 100000000
+           ) SELECT id, 'https://example.test/page' AS page_url FROM pages;
+         CREATE TABLE moz_icons (id INTEGER PRIMARY KEY, width INTEGER, data BLOB);
+         CREATE TABLE moz_icons_to_pages (page_id INTEGER, icon_id INTEGER);
+         INSERT INTO moz_icons VALUES (1, 32, x'04');
+         INSERT INTO moz_icons_to_pages VALUES (1, 1);",
+    )
+    .unwrap();
+    cache.snapshot.as_mut().unwrap().databases.insert(0, slow);
+    let icon = cache
+        .lookup("https://example.test/page", &stop, deadline())
+        .unwrap()
+        .unwrap();
+    assert_eq!(icon.data, [1, 2, 3]);
+    assert!(!icon.retry);
+}
+
+#[test]
 fn broken_profiles_do_not_hide_healthy_icons_or_turn_read_errors_into_misses() {
     let (root, _db) = fixture();
     let broken = root.path().join("Profiles/broken");

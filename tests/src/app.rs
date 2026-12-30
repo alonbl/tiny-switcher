@@ -102,11 +102,13 @@ fn expect_layout(app: &mut App, events: &std::sync::mpsc::Receiver<Event>) {
     let Event::Layout {
         generation,
         columns,
+        frame,
     } = events.recv_timeout(Duration::from_secs(5)).unwrap()
     else {
         panic!("Swift did not prepare the new session")
     };
     assert!(app.ui.accepts(generation));
+    app.switching.panel_frame = Some(frame);
     app.layout(generation, columns, Instant::now()).unwrap();
 }
 

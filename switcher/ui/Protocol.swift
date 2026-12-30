@@ -168,10 +168,12 @@ struct MouseAction: Encodable {
   let generation: UInt64
   let pid: Int32
   let windowID: UInt32?
+  var mouseDownNS: UInt64?
 
   enum CodingKeys: String, CodingKey {
     case command, generation, pid
     case windowID = "window_id"
+    case mouseDownNS = "mouse_down_ns"
   }
 }
 
@@ -180,6 +182,7 @@ enum UiResponse {
   case loginItemUnregistered
   case mouse(MouseAction)
   case layout(LayoutResponse)
+  case mouseDispatched(MouseDispatch)
   case retryFavicons(generation: UInt64, pageID: UInt64)
 
   func encoded() throws -> Data {
@@ -193,6 +196,7 @@ enum UiResponse {
     case .loginItemUnregistered: data = Data("LOGIN_ITEM_UNREGISTERED".utf8)
     case .mouse(let action): data = try JSONEncoder().encode(action)
     case .layout(let layout): data = try JSONEncoder().encode(layout)
+    case .mouseDispatched(let dispatch): data = try JSONEncoder().encode(dispatch)
     case .retryFavicons(let generation, let pageID):
       data = try JSONEncoder().encode(FaviconRetry(generation: generation, pageID: pageID))
     }
@@ -211,11 +215,22 @@ struct FaviconRetry: Encodable {
   }
 }
 
+struct MouseDispatch: Encodable {
+  let command = "dispatched"
+  let generation: UInt64
+  let mouseDownNS: UInt64
+  enum CodingKeys: String, CodingKey {
+    case command, generation
+    case mouseDownNS = "mouse_down_ns"
+  }
+}
+
 struct LayoutResponse: Encodable, Equatable {
   enum Command: String, Encodable { case layout }
   let command = Command.layout
   let generation: UInt64
   let columns: Int
+  let frame: [CGFloat]
 }
 
 struct UiError: Error, CustomStringConvertible {

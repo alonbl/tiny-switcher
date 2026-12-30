@@ -384,7 +384,7 @@ extern "C" fn workspace_notification(_: &Object, _: Sel, notification: Id) {
             | "NSWorkspaceWillSleepNotification"
             | "NSWorkspaceScreensDidSleepNotification" => {
                 eprintln!("tiny-switcher: workspace suspended ({name})");
-                emit(Event::WorkspaceSuspended);
+                emit(Event::WorkspaceSuspended(crate::input::latest_sequence()));
                 return;
             }
             "NSWorkspaceSessionDidBecomeActiveNotification"
@@ -413,7 +413,7 @@ extern "C" fn workspace_notification(_: &Object, _: Sel, notification: Id) {
             // Screen locking need not switch the user's session.
             if login_window {
                 eprintln!("tiny-switcher: loginwindow activated; awaiting workspace recovery");
-                emit(Event::WorkspaceSuspended);
+                emit(Event::WorkspaceSuspended(crate::input::latest_sequence()));
             }
             let policy: isize = msg_send![app, activationPolicy];
             emit(Event::Activated {

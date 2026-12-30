@@ -299,8 +299,13 @@ fn later_release_is_replayed_after_the_earlier_layout_commit() {
             Action::Commit
         ]
     );
+    app.switching
+        .left_down(input::next_sequence().unwrap(), 100, Instant::now())
+        .unwrap();
     app.layout(generation, NonZeroUsize::new(1).unwrap(), Instant::now())
         .unwrap_err();
+    assert!(app.switching.session().is_none());
+    assert_eq!(app.switching.pending_actions.len(), 2);
     app.switching.set_session(Session::new(
         Mode::AllWindows,
         vec![entry(10), entry(20)],

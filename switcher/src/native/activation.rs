@@ -3,12 +3,15 @@ use anyhow::{Result, ensure};
 use crate::model::WindowKey;
 
 const USER_GENERATED: u32 = 0x200;
+const RECORD_BYTES: usize = 0x100;
+const EVENT_KIND: usize = 0x08;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn GetFrontProcess(psn: *mut ProcessSerialNumber) -> i16;
     fn GetProcessPID(psn: *const ProcessSerialNumber, pid: *mut i32) -> i32;
     fn GetProcessForPID(pid: i32, psn: *mut ProcessSerialNumber) -> i32;
+    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
 }
 
 #[repr(C)]
@@ -30,6 +33,7 @@ pub fn foreground_pid_at_press() -> Result<i32> {
 
 pub(super) fn activate_window(
     key: WindowKey,
+    request_key: bool,
     allowed: impl FnOnce() -> Result<bool>,
 ) -> Result<bool> {
     type SetFrontWindow = unsafe extern "C" fn(*mut ProcessSerialNumber, u32, u32) -> i32;
@@ -53,9 +57,53 @@ pub(super) fn activate_window(
         "Cannot resolve process {} for window activation: OSStatus {status}",
         key.pid
     );
-    activate_if_allowed(key, allowed, || unsafe {
+    let activated = activate_if_allowed(key, allowed, || unsafe {
         set_front(&mut psn, key.id, USER_GENERATED)
-    })
+    })?;
+    // Combined session state, left button. Never interrupt a physical drag.
+    if activated && request_key && !unsafe { CGEventSourceButtonState(0, 0) } {
+        let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"SLPSPostEventRecordTo".as_ptr()) };
+        if symbol.is_null() {
+            eprintln!("tiny-switcher: cannot make {key:?} key: SLPSPostEventRecordTo unavailable");
+        } else {
+            type PostEvent = unsafe extern "C" fn(*mut ProcessSerialNumber, *mut u8) -> i32;
+            let post: PostEvent = unsafe { std::mem::transmute(symbol) };
+            // Still issue AXRaise and verify the observed focus if posting failed.
+            if let Err(error) =
+                make_key_window(key, |record| unsafe { post(&mut psn, record.as_mut_ptr()) })
+            {
+                eprintln!("tiny-switcher: {error:#}");
+            } else {
+                #[cfg(debug_assertions)]
+                eprintln!("tiny-switcher: posted key-window request for {key:?}");
+            }
+        }
+    }
+    Ok(activated)
+}
+
+pub(super) fn make_key_window(
+    key: WindowKey,
+    mut post: impl FnMut(&mut [u8; RECORD_BYTES]) -> i32,
+) -> Result<()> {
+    // Private CGSEventRecord: retain read padding after the declared 0xf8 bytes.
+    let mut record = [0u8; RECORD_BYTES];
+    record[0x04] = 0xf8;
+    record[0x3a] = 0x10;
+    record[0x3c..0x40].copy_from_slice(&key.id.to_ne_bytes());
+    // Keep global and window-local coordinates outside the window's content.
+    for offset in [0x10, 0x18, 0x20, 0x28] {
+        record[offset..offset + 8].copy_from_slice(&300_000f64.to_ne_bytes());
+    }
+    record[EVENT_KIND] = 1;
+    let down = post(&mut record);
+    record[EVENT_KIND] = 2;
+    let up = post(&mut record);
+    ensure!(
+        down == 0 && up == 0,
+        "Cannot make {key:?} key: WindowServer event errors down={down}, up={up}"
+    );
+    Ok(())
 }
 
 pub(super) fn activate_if_allowed(

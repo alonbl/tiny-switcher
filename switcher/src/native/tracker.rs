@@ -6,7 +6,7 @@ mod scheduler;
 mod window_cache;
 
 use super::{
-    AppInfo, Element, Window, WindowRead,
+    AppInfo, Element, Window, WindowElements, WindowRead,
     applications::apps,
     inventory::{Inventory, inventory, onscreen_inventory},
     observers::{self, Change, Observer},
@@ -210,6 +210,48 @@ impl Tracker {
         })
     }
 
+    pub fn confirm_windowless(&mut self, pid: i32) -> Result<bool> {
+        self.confirm_windowless_with(
+            pid,
+            || {
+                let app = Element::application(pid)?;
+                let mut cursor = WindowElements::default();
+                loop {
+                    if cursor.step(&app)?.is_some() {
+                        return Ok(false);
+                    }
+                    if let WindowElements::Done(complete) = cursor {
+                        return Ok(complete);
+                    }
+                }
+            },
+            inventory,
+        )
+    }
+
+    fn confirm_windowless_with(
+        &mut self,
+        pid: i32,
+        ax_empty: impl FnOnce() -> Result<bool>,
+        snapshot: impl FnOnce() -> Result<Inventory>,
+    ) -> Result<bool> {
+        if !self.app_windows_closed(pid) {
+            return Ok(false);
+        }
+        // A window-created notification can still be queued behind the click.
+        let result = ax_empty().and_then(|empty| {
+            if !empty {
+                return Ok(false);
+            }
+            self.replace_inventory(snapshot()?);
+            Ok(self.app_windows_closed(pid))
+        });
+        if !matches!(result, Ok(true)) {
+            self.queue_refresh(pid);
+        }
+        result
+    }
+
     pub fn visible_representative(&self, pid: i32) -> Result<Option<WindowKey>> {
         self.visible_representative_with(pid, onscreen_inventory)
     }
@@ -264,7 +306,9 @@ impl Tracker {
     }
 
     pub fn focus(&self, key: WindowKey, allowed: impl FnMut() -> Result<bool>) -> Result<bool> {
-        self.window(key)?.focus(allowed)
+        let window = self.window(key)?;
+        let request_key = self.apps[&key.pid].allows_key_request();
+        window.focus(request_key, allowed)
     }
 
     pub fn close(&self, key: WindowKey) -> Result<()> {
@@ -280,6 +324,11 @@ impl Tracker {
 }
 
 impl TrackedApp {
+    fn allows_key_request(&self) -> bool {
+        // Even an off-content focus event can dismiss a sibling dialog.
+        !self.initializing && self.windows_readable && self.windows.iter().all(|w| w.standard)
+    }
+
     fn new(info: AppInfo) -> Self {
         Self {
             info,

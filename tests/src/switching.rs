@@ -1,5 +1,100 @@
 use super::*;
 
+impl Switching {
+    pub(crate) fn left_down(
+        &mut self,
+        sequence: crate::model::InputSequence,
+        timestamp: u64,
+        now: Instant,
+    ) -> Result<()> {
+        self.pointer_down(sequence, timestamp, now, None)
+    }
+}
+
+#[test]
+fn outside_clicks_age_out_without_keyboard_input() {
+    let (_directory, _events, mut app) = super::super::tests::fixture();
+    let now = Instant::now();
+    for index in 0..=MAX_DEFERRED_INPUTS as u64 {
+        app.switching
+            .left_down(
+                input::next_sequence().unwrap(),
+                index,
+                now + Duration::from_millis(index * 100),
+            )
+            .unwrap();
+    }
+    assert!(app.switching.retired_click.is_some());
+    assert!(app.switching.session().is_some());
+}
+
+#[test]
+fn a_single_snapshot_expires_closes_before_selecting_a_survivor() {
+    let (_directory, _events, mut app) = super::super::tests::make_fixture(true);
+    let pid = std::process::id() as i32;
+    let mut entries = candidates::collect(&app.tracker, Mode::AllWindows, Some(pid));
+    let expected = entries[1].window_id;
+    let mut removed = entries[0].clone();
+    removed.window_id = Some(30);
+    entries.insert(0, removed);
+    let now = Instant::now();
+    let mut session = Session::new(
+        Mode::AllWindows,
+        entries,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    )
+    .unwrap();
+    session.watch_close(1, now);
+    session.watch_close(0, now + Duration::from_secs(1));
+    app.ui.begin_session(&session, now).unwrap();
+    app.switching.set_session(Some(session));
+    app.switching.overlay_revision = u64::MAX;
+    app.refresh_snapshot(now + Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        app.switching
+            .session()
+            .unwrap()
+            .commit_target()
+            .unwrap()
+            .window_id,
+        expected
+    );
+}
+
+#[test]
+fn confirmed_target_retires_a_transient_sibling_before_the_next_switch() {
+    let (_directory, _events, mut app) = super::super::tests::make_fixture(true);
+    let target = app.history.transition.target().unwrap();
+    let other = WindowKey {
+        pid: target.pid + 1,
+        id: 30,
+    };
+    app.tracker.fixture_close_source(other);
+    app.history.transition.cancel();
+    app.history.observe(other.pid, Some(other.id));
+    let now = Instant::now();
+    app.history
+        .transition
+        .begin(target, SessionGeneration::INITIAL, now);
+    app.observe_navigation_pair(target.pid, Some(20));
+    app.check_focus_transition(
+        now + Duration::from_secs(3),
+        || Ok(Some(target.pid)),
+        |_| Ok(Some(target.id)),
+    )
+    .unwrap();
+    let mut entries = candidates::collect(&app.tracker, Mode::AllWindows, Some(target.pid));
+    app.history.order(&mut entries, app.history.current_focus());
+    assert_eq!(
+        app.switching
+            .navigation_cursor(&mut entries, Some(target.pid), |_, _| Ok(true))
+            .unwrap(),
+        None
+    );
+    assert_eq!(entries[1].pid, other.pid);
+}
+
 #[test]
 fn non_key_dialog_round_trip_does_not_record_unobserved_focus() {
     let (_directory, _events, mut app) = super::super::tests::make_fixture(true);
@@ -100,7 +195,7 @@ fn interrupted_startup_retires_newer_presses_before_a_trailing_repeat() {
     let second = cycle(Mode::AppWindows);
     switching.wait_for_startup(7, first);
     for input in [second, first] {
-        assert!(!switching.admit(input).unwrap());
+        assert!(!switching.admit(input, Instant::now()).unwrap());
     }
     assert_eq!(switching.pending_actions.len(), 3);
     switching.cancel(false);
@@ -116,12 +211,12 @@ fn cancellation_followed_by_a_new_press_has_an_independent_deadline_and_release(
     switching.wait_for_startup(7, first);
     assert!(
         !switching
-            .admit(Input::new(Action::Commit).unwrap())
+            .admit(Input::new(Action::Commit).unwrap(), Instant::now())
             .unwrap()
     );
     assert!(
         switching
-            .admit(Input::new(Action::Cancel).unwrap())
+            .admit(Input::new(Action::Cancel).unwrap(), Instant::now())
             .unwrap()
     );
     switching.cancel(false);
@@ -129,7 +224,7 @@ fn cancellation_followed_by_a_new_press_has_an_independent_deadline_and_release(
     next.pressed_at = first.pressed_at + STARTUP_TIMEOUT;
     switching.wait_for_startup(8, next);
     let release = Input::new(Action::Commit).unwrap();
-    assert!(!switching.admit(release).unwrap());
+    assert!(!switching.admit(release, next.pressed_at).unwrap());
     assert!(switching.timeout(next.pressed_at).is_none());
     assert!(switching.next_action().is_none());
     assert_eq!(switching.pending_actions.len(), 2);

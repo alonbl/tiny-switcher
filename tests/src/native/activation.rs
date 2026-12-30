@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn key_requests_exclude_unresolved_inventories_and_sibling_dialogs() {
+    let mut app = tracked_app();
+    app.adopt(vec![cached_window(10, "Main"), cached_window(20, "Other")]);
+    assert!(!app.allows_key_request());
+    app.initializing = false;
+    assert!(!app.allows_key_request());
+    app.windows_readable = true;
+    assert!(app.allows_key_request());
+    let mut dialog = cached_window(20, "Dialog");
+    dialog.standard = false;
+    app.adopt(vec![dialog]);
+    assert!(!app.allows_key_request());
+}
+
+#[test]
+fn key_request_targets_only_the_selected_window_and_always_releases() {
+    let key = WindowKey { pid: 42, id: 1234 };
+    for statuses in [[0, 0], [1, 0], [0, 1], [1, 2]] {
+        let mut records = Vec::new();
+        let result = crate::native::activation::make_key_window(key, |record| {
+            records.push(*record);
+            statuses[records.len() - 1]
+        });
+        assert_eq!(result.is_ok(), statuses == [0, 0]);
+        assert_eq!(records.len(), 2);
+        assert_eq!((records[0][8], records[1][8]), (1, 2));
+        for record in records {
+            assert_eq!(
+                u32::from_ne_bytes(record[0x3c..0x40].try_into().unwrap()),
+                key.id
+            );
+            for offset in [0x10, 0x18, 0x20, 0x28] {
+                let point = f64::from_ne_bytes(record[offset..offset + 8].try_into().unwrap());
+                assert!(point.is_finite() && point > 100_000.);
+            }
+        }
+    }
+}
+
+#[test]
 fn adopting_an_ax_element_requires_a_successfully_configured_timeout() {
     let raw = unsafe { AXUIElementCreateApplication(std::process::id() as i32) };
     assert!(!raw.is_null());

@@ -12,12 +12,13 @@ cask "tiny-switcher" do
 
   app "tiny-switcher.app"
 
-  uninstall quit:   "local.tiny-switcher",
-            script: {
-              executable: "#{appdir}/tiny-switcher.app/Contents/MacOS/tiny-switcher-ui",
-              args:       ["--unregister-login-item"],
-              sudo:       false,
-            }
+  uninstall quit: "local.tiny-switcher"
+
+  zap script: {
+    executable: "#{appdir}/tiny-switcher.app/Contents/MacOS/tiny-switcher-ui",
+    args:       ["--unregister-login-item"],
+    sudo:       false,
+  }
 
   caveats <<~EOS
     This app is self-signed, not Apple-notarized. If macOS blocks launch,
@@ -29,5 +30,6 @@ cask "tiny-switcher" do
     "Enable window previews...", approve Screen Recording, then restart.
     Full Disk Access is optional for Safari favicons.
     Quit tiny-switcher before upgrading or uninstalling it.
+    Use brew uninstall --cask --zap tiny-switcher to unregister Launch at Login.
   EOS
 end

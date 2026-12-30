@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn resolving_loading_focus_does_not_promote_unfocused_siblings() {
+    for wake in [false, true] {
+        let mut history = History::default();
+        history.observe(1, Some(10));
+        history.observe_loading(2);
+        history.reconcile_window_ranks(
+            |pid| [20, 21].into_iter().map(move |id| WindowKey { pid, id }),
+            |_| false,
+        );
+        if wake {
+            history.settle_focus(None);
+        }
+        history.observe_activation(2, Some(20));
+        let mut entries = [entry(2, 21), entry(2, 20), entry(1, 10)];
+        history.order(&mut entries, history.current_focus());
+        assert_eq!(entries.map(|entry| entry.window_id.unwrap()), [20, 10, 21]);
+    }
+}
+
+#[test]
 fn foreground_app_without_ax_focus_round_trips_without_inventing_window_focus() {
     let mut history = History::default();
     let key = WindowKey { pid: 2, id: 20 };

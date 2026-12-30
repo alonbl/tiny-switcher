@@ -121,6 +121,8 @@ pub struct Window {
     pub key: WindowKey,
     pub title: String,
     title_available: bool,
+    title_failed: bool,
+    standard: bool,
     pub minimized: bool,
     pub fullscreen: Option<bool>,
     pub document_url: Option<String>,
@@ -136,7 +138,8 @@ enum WindowRead {
     Role(Element),
     Identity(Element),
     Title(Element, u32),
-    Minimized(Element, u32, Option<String>),
+    Minimized(Element, u32, Result<Option<String>>),
+    Subrole(Window),
     Fullscreen(Window),
 }
 
@@ -151,7 +154,7 @@ impl WindowRead {
             | Self::Identity(element)
             | Self::Title(element, _)
             | Self::Minimized(element, ..) => element,
-            Self::Fullscreen(window) => &window.element,
+            Self::Subrole(window) | Self::Fullscreen(window) => &window.element,
         };
         unsafe { CFEqual(element.raw().cast(), other.raw().cast()) != 0 }
     }
@@ -172,37 +175,68 @@ impl WindowRead {
                 Self::Title(element, id)
             }
             Self::Title(element, id) => {
-                let title = element.optional_text("AXTitle")?;
+                let title = element.optional_text("AXTitle");
                 Self::Minimized(element, id, title)
             }
             Self::Minimized(element, id, title) => {
                 let minimized = element.flag("AXMinimized")?;
-                Self::Fullscreen(Window {
-                    key: WindowKey { pid: info.pid, id },
-                    title_available: title.is_some(),
-                    title: match title {
-                        None => format!("{} - Title unavailable ({id})", info.name),
-                        Some(text) if blank_label(&text) => {
-                            format!("{} - Untitled window ({id})", info.name)
-                        }
-                        Some(text) => text,
-                    },
-                    minimized,
-                    fullscreen: None,
-                    document_url: None,
-                    page_id: None,
-                    document_revision: DocumentRevision(next_revision()),
-                    remote_id: None,
-                    document_retry_at: info.browser.map(|_| Instant::now()),
-                    element,
-                    subscriptions: None,
-                })
+                Self::Subrole(Window::from_read(info, element, id, title, minimized))
+            }
+            Self::Subrole(mut window) => {
+                match window.element.optional_text("AXSubrole") {
+                    Ok(role) => window.standard = role.as_deref() == Some("AXStandardWindow"),
+                    Err(error) => {
+                        eprintln!("tiny-switcher: subrole for {:?}: {error:#}", window.key)
+                    }
+                }
+                Self::Fullscreen(window)
             }
             Self::Fullscreen(mut window) => {
                 window.refresh_fullscreen();
                 return Ok(Break(window));
             }
         }))
+    }
+}
+
+impl Window {
+    fn from_read(
+        info: &AppInfo,
+        element: Element,
+        id: u32,
+        title: Result<Option<String>>,
+        minimized: bool,
+    ) -> Self {
+        let title_failed = title.is_err();
+        let title = title.unwrap_or_else(|error| {
+            eprintln!(
+                "tiny-switcher: title for PID {} window {id}: {error:#}; will retry",
+                info.pid
+            );
+            None
+        });
+        Self {
+            key: WindowKey { pid: info.pid, id },
+            title_failed,
+            standard: false,
+            title_available: title.is_some(),
+            title: match title {
+                None => format!("{} - Title unavailable ({id})", info.name),
+                Some(text) if blank_label(&text) => {
+                    format!("{} - Untitled window ({id})", info.name)
+                }
+                Some(text) => text,
+            },
+            minimized,
+            fullscreen: None,
+            document_url: None,
+            page_id: None,
+            document_revision: DocumentRevision(next_revision()),
+            remote_id: None,
+            document_retry_at: info.browser.map(|_| Instant::now()),
+            element,
+            subscriptions: None,
+        }
     }
 }
 
@@ -409,7 +443,7 @@ impl Window {
         )
     }
 
-    pub fn focus(&self, mut allowed: impl FnMut() -> Result<bool>) -> Result<bool> {
+    fn focus(&self, request_key: bool, mut allowed: impl FnMut() -> Result<bool>) -> Result<bool> {
         if self.element.flag("AXMinimized")? {
             if !allowed()? {
                 return Ok(false);
@@ -418,7 +452,7 @@ impl Window {
             eprintln!("tiny-switcher: restoring minimized window {:?}", self.key);
             self.element.set_flag("AXMinimized", false)?;
         }
-        if !activate_window(self.key, allowed)? {
+        if !activate_window(self.key, request_key, allowed)? {
             return Ok(false);
         }
         let action = CFString::new("AXRaise");

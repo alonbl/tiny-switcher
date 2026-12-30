@@ -27,6 +27,7 @@ add_custom_target(
 		package
 	VERBATIM
 )
+add_dependencies(check package-check)
 
 add_custom_target(
 	incremental-check
@@ -43,7 +44,6 @@ add_custom_target(
 	check-all
 	DEPENDS
 		check
-		package-check
 		incremental-check
 )
 

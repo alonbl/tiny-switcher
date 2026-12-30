@@ -33,6 +33,14 @@ pub fn install_signal_handlers() -> Result<()> {
 }
 
 pub fn state_lock(name: &str) -> Result<File> {
+    acquire_lock(name, libc::LOCK_EX)
+}
+
+pub fn shared_state_lock(name: &str) -> Result<File> {
+    acquire_lock(name, libc::LOCK_SH)
+}
+
+fn acquire_lock(name: &str, mode: libc::c_int) -> Result<File> {
     let home = std::env::var_os("HOME").context("HOME is missing")?;
     let directory =
         std::path::PathBuf::from(home).join("Library/Application Support/tiny-switcher");
@@ -51,7 +59,7 @@ pub fn state_lock(name: &str) -> Result<File> {
         "State lock has a different owner"
     );
     ensure!(
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+        unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0,
         "{name} is already locked or unavailable"
     );
     // Never unlink a held lock: another process could otherwise lock a new inode.

@@ -92,6 +92,32 @@ add_custom_target(
 		process-fixtures
 )
 tiny_switcher_check_rust(TARGET rust-check)
+add_custom_target(
+	switching-check
+	COMMAND
+		${CARGO_ENV_COMMAND}
+			"TINY_SWITCHER_TEST_OVERLAY=$<TARGET_PROPERTY:swift-tests,TINY_SWITCHER_FIXTURE>"
+			"TINY_SWITCHER_TEST_UI_FIXTURE=${CARGO_BINARY_DIRECTORY}/tiny-switcher-ui-fixture"
+			"TINY_SWITCHER_TEST_DIRECTORY=${CMAKE_BINARY_DIR}"
+			--
+		"${CARGO}"
+			test
+			--locked
+			--package tiny-switcher
+			--lib
+			--profile "${CARGO_PROFILE}"
+			--target-dir "${CARGO_TARGET_DIRECTORY}"
+			-- app:: model:: input:: hotkeys:: native::
+			ui::tests::protocol::layout_protocol
+			ui::tests::protocol::runtime_commands
+	DEPENDS
+		rust-style-check
+		ui-fixture
+		swift-tests
+	WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+	VERBATIM
+	USES_TERMINAL
+)
 tiny_switcher_build_rust(
 	TARGET compatibility-fixture
 	PACKAGE tiny-switcher-test-fixtures

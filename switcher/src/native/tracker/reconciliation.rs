@@ -184,6 +184,10 @@ impl Tracker {
                 if let Some(task) = &mut app.task {
                     task.retire_partial_read(cached);
                 }
+                if update.title_failed {
+                    self.metadata_retries
+                        .insert(key, (now + Duration::from_secs(2), Change::State));
+                }
                 let delta = replace_window(cached, update, change);
                 self.revision += u64::from(delta.visible);
                 return app.info.browser.is_some() && delta.document;
@@ -231,15 +235,20 @@ impl Tracker {
         }
     }
 
-    pub(super) fn subscribe_new(&mut self, key: WindowKey) {
+    pub(super) fn subscribe_new(&mut self, key: WindowKey, now: Instant) {
         let Some(app) = self.apps.get(&key.pid) else {
             return;
         };
+        let Some(window) = app.windows.by_key(key) else {
+            return;
+        };
+        if window.title_failed {
+            self.metadata_retries
+                .entry(key)
+                .or_insert((now + Duration::from_secs(2), Change::State));
+        }
         if app.observer.is_some()
-            && app
-                .windows
-                .by_key(key)
-                .is_some_and(|w| w.subscriptions.is_none())
+            && window.subscriptions.is_none()
             && !self.reconciliation.iter().any(|(target, _)| *target == key)
         {
             self.reconciliation.push_back((key, Check::SubscribeNew));

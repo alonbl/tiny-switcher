@@ -67,6 +67,9 @@ Unchanged bundles are verified without signing them again.
 
 `run` opens the installed app without rebuilding or reinstalling it.
 Do not launch the build-directory copy or its internal executables directly.
+Publishing the build bundle checks the runtime locks, but CMake's generated
+`clean` target removes build outputs without checking them. Only run the
+installed copy, which `clean` does not touch.
 Only one instance is allowed per user. Ctrl-C stops the launch command's wait,
 not the app; use **Quit tiny-switcher** in the menu to stop it.
 Build outputs and launch logs are under `build/`.
@@ -89,15 +92,20 @@ identities and persistent lock files are preserved.
 
 ## Development checks
 
+`cmake --build build --target switching-check` runs the Rust app, model,
+native tracking, input and hotkey tests with separate fixtures, without publishing the app
+bundle. It can run while the installed app is open.
+
 `cmake --build build --target check` runs Rust formatting, workspace-wide
 compile checks and Clippy with warnings denied, runtime and build-utility tests,
 bidirectional Rust/Swift protocol and fragmented UTF-8 pipe/EOF tests, bounded UI transport and
 readiness/shutdown fault tests, and the separate Swift
 protocol/grid/capture-scheduling test executable. It also compiles and signs
-the production app and the separate capture-test bundle.
+the production app and the separate capture-test bundle, then builds and
+verifies the distribution ZIP through `package-check`.
 
 Run `cmake --build build --target check-all` for the full automated build
-checks: `check`, `package-check` (extract and verify the ZIP) and
+checks: `check` and
 `incremental-check` (rebuild tracked sources in a disposable clone).
 Each target can also run independently. This does not run `capture-check`,
 install the app or request permissions.

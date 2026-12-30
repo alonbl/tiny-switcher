@@ -215,6 +215,20 @@ impl Snapshot {
         cancelled: &Arc<AtomicBool>,
         batch_deadline: Instant,
     ) -> Result<Self> {
+        Self::read_until(
+            sources,
+            cancelled,
+            batch_deadline.min(Instant::now() + QUERY_TIMEOUT),
+            Instant::now,
+        )
+    }
+
+    fn read_until(
+        sources: Sources,
+        cancelled: &Arc<AtomicBool>,
+        deadline: Instant,
+        mut now: impl FnMut() -> Instant,
+    ) -> Result<Self> {
         let mut remaining = MAXIMUM_SNAPSHOT_BYTES;
         let mut failure = sources.failure;
         let mut databases = Vec::new();
@@ -223,9 +237,13 @@ impl Snapshot {
             // The copied cache lists visited pages.
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
-        let deadline = batch_deadline.min(Instant::now() + QUERY_TIMEOUT);
         for (index, source) in sources.files.iter().enumerate() {
             ensure!(!stopping(cancelled), "Firefox favicon snapshot cancelled");
+            let start = now();
+            if start >= deadline {
+                failure.get_or_insert_with(|| "Firefox favicon snapshot timed out".into());
+                break;
+            }
             let size = source
                 .database
                 .bytes
@@ -235,12 +253,22 @@ impl Snapshot {
                     .get_or_insert_with(|| "Firefox favicon caches exceed their size limit".into());
                 continue;
             };
-            let root = directory.path().join(index.to_string());
-            remaining = left;
-            match Self::open_profile(source, &root, cancelled, deadline) {
-                Ok(db) => databases.push(db),
+            let profile = TempDir::new_in(directory.path())?;
+            // Leave time for later profiles; unused time carries forward.
+            let profiles_left = u32::try_from(sources.files.len() - index)?;
+            let profile_deadline = start + (deadline - start) / profiles_left;
+            match Self::open_profile(source, profile.path(), cancelled, profile_deadline) {
+                Ok(db) => {
+                    // The enclosing snapshot owns successful profiles until the connections close.
+                    let _ = profile.keep();
+                    remaining = left;
+                    databases.push(db);
+                }
                 Err(error) => {
-                    if stopping(cancelled) || Instant::now() >= deadline {
+                    profile
+                        .close()
+                        .context("Cannot remove incomplete Firefox snapshot")?;
+                    if stopping(cancelled) {
                         return Err(error);
                     }
                     failure.get_or_insert_with(|| format!("{error:#}"));
@@ -267,7 +295,6 @@ impl Snapshot {
         cancelled: &Arc<AtomicBool>,
         deadline: Instant,
     ) -> Result<Connection> {
-        fs::create_dir(root)?;
         copy(
             &source.path,
             &root.join("favicons.sqlite"),
@@ -289,14 +316,13 @@ impl Snapshot {
             "Firefox favicon cache changed during snapshot; retry"
         );
         ensure!(!stopping(cancelled), "Firefox favicon snapshot cancelled");
-        let budget = query_budget(deadline)?;
         // SQLite recovers the copied WAL into our private snapshot, never Firefox's files.
         let mut db = Connection::open_with_flags(
             root.join("favicons.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_WRITE,
         )?;
         db.execute_batch("PRAGMA query_only = ON")?;
-        query(&mut db, cancelled, budget, |db| {
+        query(&mut db, cancelled, query_budget(deadline)?, |db| {
             let result: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
             ensure!(
                 result == "ok",
@@ -443,7 +469,7 @@ impl Cache {
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        if stopping(cancelled) || Instant::now() >= limit {
+                        if stopping(cancelled) || Instant::now() >= deadline {
                             return Err(error);
                         }
                         failure.get_or_insert_with(|| format!("{error:#}"));

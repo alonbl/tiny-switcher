@@ -91,6 +91,16 @@ pub fn publish(root: &Path, staged: &Path, destination: &Path) -> Result<()> {
     );
     ensure!(staged.is_dir(), "Staged bundle is missing");
     crate::command::ensure_children_stopped()?;
+    // Independent build trees may publish concurrently; runtime owners are exclusive.
+    let _locks = destination
+        .ends_with("tiny-switcher.app")
+        .then(|| {
+            crate::installation::bundle_locks(
+                "publishing the build bundle",
+                tiny_switcher_common::shared_state_lock,
+            )
+        })
+        .transpose()?;
     fs::create_dir_all(destination.parent().context("Bundle has no parent")?)?;
     crate::installation::replace(&staged, &destination, destination.exists())?;
     if staged.exists() {

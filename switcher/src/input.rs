@@ -21,7 +21,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
 static INPUT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-static CANCEL_THROUGH: AtomicU64 = AtomicU64::new(0);
 static ACKNOWLEDGED_CYCLE: AtomicU64 = AtomicU64::new(0);
 
 pub fn set_overlay_open(open: bool) {
@@ -29,16 +28,37 @@ pub fn set_overlay_open(open: bool) {
 }
 
 pub fn cancel_pending() {
-    cancel_through(InputSequence(INPUT_SEQUENCE.load(Ordering::SeqCst)));
+    cancel_through(latest_sequence());
     set_overlay_open(false);
 }
 
+pub fn latest_sequence() -> InputSequence {
+    InputSequence(INPUT_SEQUENCE.load(Ordering::SeqCst))
+}
+
+fn with_cancellation<T>(operation: impl FnOnce(&AtomicU64) -> T) -> T {
+    #[cfg(not(test))]
+    {
+        static CANCEL_THROUGH: AtomicU64 = AtomicU64::new(0);
+        operation(&CANCEL_THROUGH)
+    }
+    #[cfg(test)]
+    {
+        // Each parallel test drives its own event loop, but UI producers still
+        // need to allocate sequences from the same counter as their consumer.
+        thread_local! {
+            static CANCEL_THROUGH: AtomicU64 = const { AtomicU64::new(0) };
+        }
+        CANCEL_THROUGH.with(operation)
+    }
+}
+
 pub fn cancel_through(sequence: InputSequence) {
-    CANCEL_THROUGH.fetch_max(sequence.0, Ordering::SeqCst);
+    with_cancellation(|cutoff| cutoff.fetch_max(sequence.0, Ordering::SeqCst));
 }
 
 pub fn cancelled_through() -> InputSequence {
-    InputSequence(CANCEL_THROUGH.load(Ordering::SeqCst))
+    InputSequence(with_cancellation(|cutoff| cutoff.load(Ordering::SeqCst)))
 }
 
 pub fn acknowledge_cycle(sequence: InputSequence) {
@@ -64,6 +84,7 @@ const MOUSE_DOWN_MASK: u64 = (1 << LEFT_DOWN) | (1 << RIGHT_DOWN) | (1 << OTHER_
 const KEY_DOWN: u32 = 10;
 const KEY_UP: u32 = 11;
 const FLAGS_CHANGED: u32 = 12;
+const KEY_AUTOREPEAT: u32 = 8;
 const KEY_CODE: u32 = 9;
 const TAP_TIMEOUT: u32 = 0xffff_fffe;
 const TAP_DISABLED: u32 = 0xffff_ffff;
@@ -126,6 +147,7 @@ impl Input {
 #[derive(Default)]
 struct Keys {
     active: bool,
+    release_pending: bool,
     awaiting_open: bool,
     overlay_open: bool,
     swallowed: HashSet<i64>,
@@ -212,12 +234,41 @@ impl Keys {
         self.overlay_open || (self.active && self.awaiting_open)
     }
 
+    fn release(&mut self, key: i64) -> bool {
+        self.forwarded.remove(&key);
+        self.repeating.remove(&key);
+        self.retired_keys.remove(&key);
+        self.swallowed.remove(&key)
+    }
+
+    fn handle_event(
+        &mut self,
+        kind: u32,
+        key: i64,
+        flags: u64,
+        autorepeat: bool,
+    ) -> (bool, Option<Action>) {
+        if kind == KEY_DOWN && !autorepeat {
+            // A physical press supersedes a release missed while the tap was asleep.
+            self.release(key);
+        }
+        self.handle(kind, key, flags)
+    }
+
+    fn poll_release(&mut self, command_down: bool) -> Option<Action> {
+        if !self.active || command_down {
+            self.release_pending = false;
+        } else if self.release_pending {
+            return self.handle(FLAGS_CHANGED, 0, 0).1;
+        } else {
+            self.release_pending = true;
+        }
+        None
+    }
+
     fn handle(&mut self, kind: u32, key: i64, flags: u64) -> (bool, Option<Action>) {
         if kind == KEY_UP {
-            self.forwarded.remove(&key);
-            self.repeating.remove(&key);
-            self.retired_keys.remove(&key);
-            return (self.swallowed.remove(&key), None);
+            return (self.release(key), None);
         }
         if kind == FLAGS_CHANGED && flags & CMD == 0 && self.active {
             self.retire_repeats();
@@ -263,6 +314,7 @@ impl Keys {
                 self.retire_repeats();
             }
             self.active = true;
+            self.release_pending = false;
             self.awaiting_open = true;
             self.repeating.entry(key).or_default();
             self.swallow(key);
@@ -313,6 +365,8 @@ unsafe extern "C" {
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     fn CGEventGetFlags(event: CGEventRef) -> u64;
+    fn CGEventGetTimestamp(event: CGEventRef) -> u64;
+    fn CGEventGetUnflippedLocation(event: CGEventRef) -> core_graphics::geometry::CGPoint;
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
 }
 
@@ -372,7 +426,24 @@ extern "C" fn callback(
         return event;
     }
     if (1_u64.checked_shl(kind).unwrap_or(0) & MOUSE_DOWN_MASK) != 0 {
-        if state.sender.try_send(Event::UserInteraction).is_err() {
+        let interaction = if kind == LEFT_DOWN {
+            match next_sequence() {
+                Ok(sequence) => unsafe {
+                    Event::LeftDown(
+                        sequence,
+                        CGEventGetTimestamp(event),
+                        CGEventGetUnflippedLocation(event),
+                    )
+                },
+                Err(error) => {
+                    crate::app::fail(error);
+                    return event;
+                }
+            }
+        } else {
+            Event::UserInteraction
+        };
+        if state.sender.try_send(interaction).is_err() {
             crate::app::fail(anyhow!("cannot queue user interaction"));
         }
         return event;
@@ -386,9 +457,12 @@ extern "C" fn callback(
         .set_overlay_open(OVERLAY_OPEN.load(Ordering::Relaxed));
     state.keys.cancel_through(cancelled_through());
     let key = unsafe { CGEventGetIntegerValueField(event, KEY_CODE) };
-    let (absorb, action) = state
-        .keys
-        .handle(kind, key, unsafe { CGEventGetFlags(event) });
+    let autorepeat =
+        kind == KEY_DOWN && unsafe { CGEventGetIntegerValueField(event, KEY_AUTOREPEAT) } != 0;
+    let (absorb, action) =
+        state
+            .keys
+            .handle_event(kind, key, unsafe { CGEventGetFlags(event) }, autorepeat);
     if kind == KEY_DOWN
         && !absorb
         && action.is_none()
@@ -438,6 +512,15 @@ pub fn start(sender: SyncSender<Event>) -> Result<Option<JoinHandle<()>>> {
         if ready_tx.send(Ok(true)).is_ok() {
             while !STOP.load(Ordering::Relaxed) {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 0);
+                // Secure Input can begin between a consumed chord and its release.
+                state.keys.cancel_through(cancelled_through());
+                if state.keys.active
+                    && let Some(action) = state.keys.poll_release(crate::hotkeys::command_down())
+                    && let Err(error) = state.send(action)
+                {
+                    crate::app::fail(error);
+                    break;
+                }
             }
         }
         CGEventTapEnable(tap, false);

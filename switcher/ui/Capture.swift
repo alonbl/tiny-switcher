@@ -103,6 +103,7 @@ final class Capture: WindowCapturing {
   {
     guard allowed else { throw PreviewPermissionDenied() }
     let window = try await window(for: Entry.Identity(pid: pid, windowID: id), metrics: metrics)
+    try Task.checkCancellation()
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let dimensions = try CaptureDimensions(size: window.frame.size)
     // Inactive Spaces can reject screenshots even for non-full-screen windows.

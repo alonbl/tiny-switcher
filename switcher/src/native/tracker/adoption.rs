@@ -139,7 +139,7 @@ impl Tracker {
                 let delta = app.windows.adopt_window(window);
                 self.revision += u64::from(delta.visible);
                 let changed = delta.document && app.info.browser.is_some();
-                self.subscribe_new(key);
+                self.subscribe_new(key, now);
                 changed
             }
             Err(error) => {

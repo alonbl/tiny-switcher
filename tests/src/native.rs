@@ -19,6 +19,16 @@ use accessibility_sys::*;
 use anyhow::bail;
 use std::time::Duration;
 
+impl crate::native::ActivationRead {
+    pub(crate) fn fixture_retain_element(&mut self) {
+        self.window = Some(Element::application(std::process::id() as i32).unwrap());
+    }
+
+    pub(crate) fn has_retained_element(&self) -> bool {
+        self.window.is_some()
+    }
+}
+
 fn merge_windows(cached: &mut WindowCache, updates: Vec<Window>) {
     for update in updates {
         cached.adopt_window(update);
@@ -134,6 +144,8 @@ fn cached_window(id: u32, title: &str) -> Window {
         key: WindowKey { pid, id },
         title: title.into(),
         title_available: true,
+        title_failed: false,
+        standard: true,
         minimized: false,
         fullscreen: None,
         document_url: None,

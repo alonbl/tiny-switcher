@@ -281,9 +281,22 @@ fn only_explicit_quit_is_a_successful_unsolicited_shutdown() -> Result<()> {
 fn blocked_ui_pipes_and_unresponsive_shutdown_cancel_and_join_without_killing() {
     for mode in ["blocked-pipes", "hold-after-eof"] {
         let mut fixture = Fixture::new();
+        let path = fixture.directory.join("instance.lock");
+        let lock = std::fs::File::create(&path).unwrap();
+        lock.try_lock().unwrap();
+        let contender = std::fs::File::open(path).unwrap();
+        let mut command = Command::new(std::env::var_os("TINY_SWITCHER_TEST_UI_FIXTURE").unwrap());
+        command.arg(mode).arg(&*fixture.directory);
+        super::super::transport::inherit_instance_lock(&mut command, &lock).unwrap();
         fixture
-            .start(mode, Duration::from_secs(3), Duration::from_millis(150))
+            .spawn(
+                &mut command,
+                Duration::from_secs(3),
+                Duration::from_millis(150),
+            )
             .unwrap();
+        drop(command);
+        drop(lock);
         let ui = fixture.ui.as_mut().unwrap();
         if mode == "blocked-pipes" {
             let text = "x".repeat(MAX_MESSAGE_BYTES / 2);
@@ -303,6 +316,10 @@ fn blocked_ui_pipes_and_unresponsive_shutdown_cancel_and_join_without_killing() 
         assert!(error.contains("no force-kill attempted"), "{error}");
         assert!(error.contains(&format!("PID {}", ui.child.id())));
         assert!(ui.child.try_wait().unwrap().is_none());
+        assert!(matches!(
+            contender.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
         assert!(ui.writer.is_none() && ui.reader.is_none());
         if mode == "hold-after-eof" {
             assert!(fixture.directory.join("eof").exists());
@@ -312,5 +329,6 @@ fn blocked_ui_pipes_and_unresponsive_shutdown_cancel_and_join_without_killing() 
         ui.shutdown_timeout = Duration::from_secs(3);
         ui.shutdown().unwrap();
         assert!(ui.child.try_wait().unwrap().unwrap().success());
+        contender.try_lock().unwrap();
     }
 }

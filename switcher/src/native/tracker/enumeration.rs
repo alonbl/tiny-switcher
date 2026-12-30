@@ -176,7 +176,7 @@ impl Tracker {
             }
             app.task = Some(task);
             if let Some(key) = subscribe {
-                self.subscribe_new(key);
+                self.subscribe_new(key, now);
             }
             self.requeue_app(pid);
             return changed;
