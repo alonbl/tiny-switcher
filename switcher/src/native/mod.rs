@@ -455,11 +455,36 @@ impl Window {
         if !activate_window(self.key, request_key, allowed)? {
             return Ok(false);
         }
-        let action = CFString::new("AXRaise");
-        ax_result(
-            unsafe { AXUIElementPerformAction(self.element.raw(), action.as_concrete_TypeRef()) },
-            "raise selected window",
-        )?;
+        self.element.raise()?;
         Ok(true)
     }
+}
+
+impl Element {
+    fn raise(&self) -> Result<()> {
+        let action = CFString::new("AXRaise");
+        ax_result(
+            unsafe { AXUIElementPerformAction(self.raw(), action.as_concrete_TypeRef()) },
+            "raise selected window",
+        )
+    }
+}
+
+pub fn raise_if_covered(target: WindowKey, allowed: impl FnOnce() -> bool) -> Result<()> {
+    if frontmost()? != Some(target.pid) || !inventory::covered(target)? {
+        return Ok(());
+    }
+    let Some(window) = focused_element(target.pid)? else {
+        return Ok(());
+    };
+    if window.window_number()? == target.id
+        && frontmost()? == Some(target.pid)
+        && !activation::left_button_down()
+        && allowed()
+    {
+        window.raise()?;
+        #[cfg(debug_assertions)]
+        eprintln!("tiny-switcher: repeated AXRaise for covered {target:?}");
+    }
+    Ok(())
 }

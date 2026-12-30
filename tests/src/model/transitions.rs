@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn coverage_check_is_once_per_switch_and_independent_of_focus_verification() {
+    let mut history = History::default();
+    let now = Instant::now();
+    let target = WindowKey { pid: 1, id: 2 };
+    let generation = SessionGeneration::INITIAL;
+    history.transition.begin(target, generation, now);
+    let due = now + Duration::from_millis(150);
+    assert_eq!(history.transition.take_coverage_check(now), None);
+    assert!(history.observe(target.pid, Some(target.id)));
+    assert_eq!(
+        history.transition.take_coverage_check(due).unwrap().0,
+        target
+    );
+    assert_eq!(history.transition.take_coverage_check(due), None);
+    assert_eq!(
+        history.transition.due(now + Duration::from_secs(2)),
+        Some((target, generation))
+    );
+
+    history.transition.begin(target, generation, now);
+    history.transition.cancel();
+    assert_eq!(history.transition.take_coverage_check(due), None);
+    history.transition.begin(target, generation, now);
+    history
+        .transition
+        .begin(WindowKey { id: 3, ..target }, generation, due);
+    assert_eq!(history.transition.take_coverage_check(due), None);
+    assert_eq!(
+        history
+            .transition
+            .take_coverage_check(now + Duration::from_secs(1)),
+        None
+    );
+}
+
+#[test]
 fn replacement_and_termination_retire_focus_deadlines() {
     let mut history = History::default();
     let now = Instant::now();

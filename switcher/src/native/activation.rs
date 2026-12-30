@@ -31,6 +31,11 @@ pub fn foreground_pid_at_press() -> Result<i32> {
     Ok(pid)
 }
 
+pub(super) fn left_button_down() -> bool {
+    // Combined session state, left button.
+    unsafe { CGEventSourceButtonState(0, 0) }
+}
+
 pub(super) fn activate_window(
     key: WindowKey,
     request_key: bool,
@@ -60,8 +65,7 @@ pub(super) fn activate_window(
     let activated = activate_if_allowed(key, allowed, || unsafe {
         set_front(&mut psn, key.id, USER_GENERATED)
     })?;
-    // Combined session state, left button. Never interrupt a physical drag.
-    if activated && request_key && !unsafe { CGEventSourceButtonState(0, 0) } {
+    if activated && request_key && !left_button_down() {
         let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"SLPSPostEventRecordTo".as_ptr()) };
         if symbol.is_null() {
             eprintln!("tiny-switcher: cannot make {key:?} key: SLPSPostEventRecordTo unavailable");

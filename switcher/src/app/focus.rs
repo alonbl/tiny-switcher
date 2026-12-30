@@ -31,13 +31,13 @@ impl App {
         target: WindowKey,
         mut allowed: impl FnMut(&Self) -> Result<bool>,
     ) -> Result<()> {
-        self.history
-            .transition
-            .begin(target, self.ui.generation(), Instant::now());
         let result = self.tracker.focus(target, || allowed(self));
         if !matches!(result, Ok(true)) {
             self.history.transition.cancel();
         } else {
+            self.history
+                .transition
+                .begin(target, self.ui.generation(), Instant::now());
             self.switching.raised(target);
         }
         result.map(|_| ())

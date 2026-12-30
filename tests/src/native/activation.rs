@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn only_an_overlapping_foreign_window_above_the_visible_target_needs_a_raise() {
+    use crate::native::inventory::covered_in_order;
+    use core_graphics::geometry::{CGPoint, CGRect, CGSize};
+    let target = WindowKey { pid: 42, id: 10 };
+    let other = WindowKey { pid: 43, id: 20 };
+    let rect = |x| CGRect::new(&CGPoint::new(x, 0.), &CGSize::new(100., 100.));
+    let selected = (target, rect(0.));
+    let overlapping = (other, rect(-50.));
+    assert!(covered_in_order(target, &[overlapping, selected]));
+    assert!(!covered_in_order(target, &[selected, overlapping]));
+    assert!(!covered_in_order(target, &[overlapping]));
+    assert!(!covered_in_order(target, &[(other, rect(101.)), selected]));
+    assert!(!covered_in_order(
+        target,
+        &[(WindowKey { id: 11, ..target }, rect(0.)), selected]
+    ));
+}
+
+#[test]
 fn key_requests_exclude_unresolved_inventories_and_sibling_dialogs() {
     let mut app = tracked_app();
     app.adopt(vec![cached_window(10, "Main"), cached_window(20, "Other")]);

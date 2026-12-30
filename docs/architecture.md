@@ -268,6 +268,11 @@ status using a mouse-down/up pair addressed to the selected window outside
 its content. The pair is skipped while the left button is held, when the
 AX inventory is incomplete, or when any tracked window of the app has a
 nonstandard or unknown subrole, since a click could dismiss a dialog.
+After 150 ms the core checks on-screen stacking order once. If another
+app's normal, nontransparent window overlaps the selected window from above,
+the core retries only `AXRaise`, using the freshly queried focused window
+of the still-frontmost app. The retry expires after 500 ms and never
+replays the key request. Stacking order does not update focus history.
 If AX still reports a sibling as focused, consecutive gestures use
 the raised and focused windows as a navigation pair while both are visible
 in the foreground app. This does not change focus history or suppress a

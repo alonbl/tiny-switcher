@@ -581,10 +581,21 @@ impl App {
         maintenance: &mut Maintenance,
         now: Instant,
         command_down: impl FnOnce() -> bool,
-        events_waiting: impl FnMut() -> bool,
+        mut events_waiting: impl FnMut() -> bool,
     ) -> Result<()> {
         if self.stopping() {
             return Ok(());
+        }
+        if let Some((target, generation, expires)) =
+            self.history.transition.take_coverage_check(now)
+            && generation == self.ui.generation()
+            && !self.switching.active()
+            && self.pending_close.is_none()
+            && let Err(error) = native::raise_if_covered(target, || {
+                !self.stopping() && Instant::now() < expires && !events_waiting()
+            })
+        {
+            eprintln!("tiny-switcher: checking coverage of {target:?}: {error:#}");
         }
         if let Err(error) = self.check_closed_window(now, events_waiting) {
             eprintln!("tiny-switcher: close handoff: {error:#}");

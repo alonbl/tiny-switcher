@@ -99,6 +99,7 @@ pub struct FocusTransition {
 struct PendingFocus {
     target: WindowKey,
     confirmed: bool,
+    coverage_at: Option<Instant>,
     deadline: Instant,
     generation: SessionGeneration,
 }
@@ -120,9 +121,20 @@ impl FocusTransition {
         self.pending = Some(PendingFocus {
             target,
             confirmed: false,
+            coverage_at: Some(now + Duration::from_millis(150)),
             deadline: now + FOCUS_TIMEOUT,
             generation,
         });
+    }
+
+    pub fn take_coverage_check(
+        &mut self,
+        now: Instant,
+    ) -> Option<(WindowKey, SessionGeneration, Instant)> {
+        let pending = self.pending.as_mut()?;
+        let due = pending.coverage_at.take_if(|at| now >= *at)?;
+        let expires = due + Duration::from_millis(350);
+        (now < expires).then_some((pending.target, pending.generation, expires))
     }
 
     pub fn due(&self, now: Instant) -> Option<(WindowKey, SessionGeneration)> {
