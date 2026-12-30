@@ -74,6 +74,7 @@ unsafe extern "C" {
     ) -> i32;
     fn UnregisterEventHotKey(key: Handle) -> i32;
     fn GetEventKind(event: Handle) -> u32;
+    fn GetEventTime(event: Handle) -> f64;
     fn GetEventParameter(
         event: Handle,
         name: u32,
@@ -158,7 +159,12 @@ impl Hold {
     fn finish_input(&mut self, input: Input) {
         if matches!(input.action, Action::Cancel | Action::Confirm) {
             // Polling may already have queued a repeat behind this terminal event.
-            crate::input::cancel_through(input.sequence);
+            if input.action == Action::Confirm {
+                // Return can wait behind discovery; the tap must still suppress typing.
+                crate::input::retire_through(input.sequence);
+            } else {
+                crate::input::cancel_through(input.sequence);
+            }
             if input.sequence >= self.latest_cycle {
                 self.cancel();
             }
@@ -175,15 +181,20 @@ struct State {
 }
 
 impl State {
-    fn press(&mut self, id: u32, now: Instant) {
+    fn press(&mut self, id: u32, now: Instant, event_ns: u64) {
         if let Some(action) = self.hold.press(id, now, self.delay) {
-            self.send(action, true);
+            self.send(action, Some(event_ns));
         }
     }
 
-    fn send(&mut self, action: Action, physical_press: bool) {
-        let input = if physical_press {
-            Input::new(action)
+    fn send(&mut self, action: Action, event_ns: Option<u64>) {
+        let input = if let Some(time) = event_ns {
+            Input::new(action).map(|mut input| {
+                if action == Action::Confirm {
+                    input.uptime_ns = time;
+                }
+                input
+            })
         } else {
             self.latest_input
                 .map(|input| Input { action, ..input })
@@ -196,8 +207,9 @@ impl State {
                 return;
             }
         };
-        if physical_press && matches!(action, Action::Cycle(..)) {
+        if event_ns.is_some() && matches!(action, Action::Cycle(..)) {
             self.hold.latest_cycle = input.sequence;
+            crate::input::note_registered_cycle(input.sequence);
         }
         self.latest_input = Some(input);
         if self.sender.try_send(Event::Input(input)).is_err() {
@@ -221,7 +233,7 @@ impl State {
             self.hold.cancel();
         }
         if let Some(action) = self.hold.poll(flags, now, self.interval) {
-            self.send(action, false);
+            self.send(action, None);
         }
     }
 }
@@ -249,7 +261,8 @@ extern "C" fn handler(_: Handle, event: Handle, data: Handle) -> i32 {
     // Carbon dispatch and this boxed state are confined to the AppKit main thread.
     let state = unsafe { &mut *data.cast::<State>() };
     if unsafe { GetEventKind(event) } == PRESSED {
-        state.press(id.id, Instant::now());
+        let event_ns = (unsafe { GetEventTime(event) } * 1_000_000_000.0) as u64;
+        state.press(id.id, Instant::now(), event_ns);
         // A quick press/release may both precede main-thread delivery.
         state.poll();
     } else {

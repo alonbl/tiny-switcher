@@ -161,6 +161,10 @@ Physical presses and received mouse actions share increasing input sequences.
 Autorepeat retains its originating press's sequence. A valid tile selection
 retires older queued input and held shortcuts without cancelling newer presses.
 Consuming an older terminal action does not cancel a newer Carbon hold.
+When inventory changes replace the visible highlight, Swift acknowledges the
+snapshot revision after drawing the panel. Return cannot confirm a replacement
+before that acknowledgment or if the key press predates the draw. Command
+release retains its survivor policy, and clicks identify their own targets.
 Rust delays overlay presentation until Command remains held for more than 200 ms.
 Hidden `prepare` snapshots obtain the grid layout without showing the panel or
 starting preview capture. Selection changes preserve the original deadline;
@@ -186,7 +190,9 @@ ignored. Session state owns deferred commit completion.
 Changing switching mode retires the snapshot without ending the input gesture
 or restarting its presentation delay.
 The tap tracks held Command and unacknowledged presses independently of snapshot
-visibility. The core acknowledges cycling only when applied, not while deferred
+visibility. Carbon shares its latest shortcut sequence so the tap can resume
+suppression after Secure Input ends without taking over Command release.
+The core acknowledges cycling only when applied, not while deferred
 behind another gesture's layout. Retiring an older snapshot therefore cannot
 discard a newer gesture's release or allow typing through before it is prepared.
 Redundant releases after the session has ended are ignored by the core.

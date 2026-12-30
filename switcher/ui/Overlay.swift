@@ -110,6 +110,7 @@ final class OverlayController: NSObject {
   private var requestedFrame: NSRect = .zero
   private var reportedLayout: LayoutResponse?
   private var presentedNS: UInt64?
+  private var pendingHighlight: UInt64?
   private var rendering = false
 
   init(
@@ -160,7 +161,23 @@ final class OverlayController: NSObject {
 
   @objc private func viewportChanged(_ notification: Notification) {
     // Layout can synchronously change the clip bounds before the grid is complete.
-    if !rendering { previews.requestPreviews() }
+    if !rendering {
+      acknowledgeVisibleHighlight()
+      previews.requestPreviews()
+    }
+  }
+
+  private func acknowledgeVisibleHighlight() {
+    guard let revision = pendingHighlight, panel.isVisible,
+      cards.indices.contains(selectedIndex), isVisible(cards[selectedIndex])
+    else { return }
+    pendingHighlight = nil
+    panel.displayIfNeeded()
+    output.send(
+      .highlighted(
+        HighlightReceipt(
+          generation: sessionGeneration, revision: revision,
+          uptimeNS: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))))
   }
 
   @objc private func displayChanged(_ notification: Notification) {
@@ -183,6 +200,7 @@ final class OverlayController: NSObject {
     }
     rendering = false
     reportLayout()
+    acknowledgeVisibleHighlight()
     if visible { previews.requestPreviews() }
   }
 
@@ -269,6 +287,7 @@ final class OverlayController: NSObject {
     }
     panelMessage.isHidden = true
     updateSelection(selected)
+    acknowledgeVisibleHighlight()
     if visible { previews.requestPreviews() }
   }
 
@@ -427,13 +446,14 @@ final class OverlayController: NSObject {
 
   func show(
     generation: UInt64, mode: SwitcherMode, entries: [Entry], selected: Int,
-    shortcutNS: UInt64? = nil
+    shortcutNS: UInt64? = nil, highlightRevision: UInt64? = nil
   ) {
     if metricsOutput != nil, !visible || generation != sessionGeneration || self.mode != mode {
       finishMetrics()
       metrics = OverlayMetrics(shortcutNS: shortcutNS)
     }
     let firstShow = !visible || generation != sessionGeneration
+    pendingHighlight = highlightRevision
     render(generation: generation, mode: mode, entries: entries, selected: selected)
     presentation = .visible
     panel.mouseDispatched = { [weak self] timestamp, number in
@@ -444,6 +464,7 @@ final class OverlayController: NSObject {
     panel.orderFrontRegardless()
     if firstShow { presentedNS = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
     reportLayout()
+    acknowledgeVisibleHighlight()
     metrics?.presented()
     previews.requestPreviews()
   }
@@ -454,6 +475,7 @@ final class OverlayController: NSObject {
   }
 
   func hide() {
+    pendingHighlight = nil
     panel.mouseDispatched = nil
     reportedLayout = nil
     presentedNS = nil

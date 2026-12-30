@@ -22,7 +22,7 @@ extension Message {
     }
     guard case .prepare(.appWindows, 0, let entries, 42) = try next(),
       entries.first?.windowID == 10, entries.first?.fullscreen == true,
-      case .show(.appWindows, 0, let shown, 42, 123) = try next(),
+      case .show(.appWindows, 0, let shown, 42, 123, 77) = try next(),
       shown.first?.title == "Fixture\n\u{200B}日本語",
       case .select(42, 0) = try next(),
       case .checkClick(42, 456) = try next(),
@@ -49,6 +49,7 @@ extension Message {
     }
     try send(
       .mouseDispatched(MouseDispatch(generation: 42, mouseDownNS: 123_456_789, eventNumber: 37)))
+    try send(.highlighted(HighlightReceipt(generation: 42, revision: 77, uptimeNS: 900)))
     try send(.retryFavicons(generation: 42, pageID: 99))
     try send(.requestAccessibility)
     try send(.requestInputMonitoring)

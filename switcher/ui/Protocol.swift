@@ -34,7 +34,7 @@ enum Message: Decodable, Sendable {
   case prepare(mode: SwitcherMode, selected: Int, entries: [Entry], generation: UInt64)
   case show(
     mode: SwitcherMode, selected: Int, entries: [Entry], generation: UInt64,
-    shortcutNS: UInt64? = nil)
+    shortcutNS: UInt64? = nil, highlightRevision: UInt64? = nil)
   case hide
   case resetPreviews
   case permissions(inputMonitoringRequired: Bool)
@@ -55,6 +55,7 @@ enum Message: Decodable, Sendable {
     case command, mode, selected, entries, message, pages, icons, available
     case inputMonitoringRequired = "input_monitoring_required"
     case shortcutNS = "shortcut_ns"
+    case highlightRevision = "highlight_revision"
     case mouseDownNS = "mouse_down_ns"
     case generation
   }
@@ -82,7 +83,8 @@ enum Message: Decodable, Sendable {
         selected: try values.decode(Int.self, forKey: .selected),
         entries: try values.decode([Entry].self, forKey: .entries),
         generation: try values.decode(UInt64.self, forKey: .generation),
-        shortcutNS: try values.decodeIfPresent(UInt64.self, forKey: .shortcutNS))
+        shortcutNS: try values.decodeIfPresent(UInt64.self, forKey: .shortcutNS),
+        highlightRevision: try values.decodeIfPresent(UInt64.self, forKey: .highlightRevision))
     case .hide: self = .hide
     case .resetPreviews: self = .resetPreviews
     case .permissions:
@@ -110,7 +112,7 @@ enum Message: Decodable, Sendable {
       guard generation > 0 else { throw UiError("Invalid click generation") }
     case .select(let generation, let selected):
       guard generation > 0, selected >= 0 else { throw UiError("Invalid selection") }
-    case .show(_, let selected, let entries, let generation, _),
+    case .show(_, let selected, let entries, let generation, _, _),
       .prepare(_, let selected, let entries, let generation):
       guard generation > 0,
         entries.indices.contains(selected) || (entries.isEmpty && selected == 0),
@@ -194,6 +196,7 @@ enum UiResponse {
   case mouse(MouseAction)
   case layout(LayoutResponse)
   case mouseDispatched(MouseDispatch)
+  case highlighted(HighlightReceipt)
   case retryFavicons(generation: UInt64, pageID: UInt64)
 
   func encoded() throws -> Data {
@@ -208,11 +211,23 @@ enum UiResponse {
     case .mouse(let action): data = try JSONEncoder().encode(action)
     case .layout(let layout): data = try JSONEncoder().encode(layout)
     case .mouseDispatched(let dispatch): data = try JSONEncoder().encode(dispatch)
+    case .highlighted(let receipt): data = try JSONEncoder().encode(receipt)
     case .retryFavicons(let generation, let pageID):
       data = try JSONEncoder().encode(FaviconRetry(generation: generation, pageID: pageID))
     }
     data.append(10)
     return data
+  }
+}
+
+struct HighlightReceipt: Encodable {
+  let command = "highlighted"
+  let generation: UInt64
+  let revision: UInt64
+  let uptimeNS: UInt64
+  enum CodingKeys: String, CodingKey {
+    case command, generation, revision
+    case uptimeNS = "uptime_ns"
   }
 }
 

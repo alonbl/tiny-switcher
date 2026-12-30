@@ -1,5 +1,12 @@
 use super::*;
 
+impl Keys {
+    fn cancel_through(&mut self, sequence: InputSequence) {
+        cancel_through(sequence);
+        self.sync_progress();
+    }
+}
+
 #[test]
 fn independent_test_event_loops_do_not_cancel_each_others_input() {
     let queued = Input::new(Action::Cycle(Mode::AllWindows, CycleDirection::Forward)).unwrap();
@@ -62,6 +69,25 @@ fn missed_command_release_is_recovered_once_for_the_original_hold() {
     assert_eq!(keys.handle(FLAGS_CHANGED, 55, 0), (false, None));
     assert_eq!(keys.poll_release(false), None);
     assert_eq!(keys.handle(KEY_UP, key::TAB, 0), (true, None));
+}
+
+#[test]
+fn tapped_return_preserves_press_time_across_delayed_delivery() {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let mut state = TapState {
+        keys: Keys::default(),
+        sender,
+        tap: ptr::null_mut(),
+    };
+    state.send(Action::Confirm, 123_000).unwrap();
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(Event::Input(Input {
+            action: Action::Confirm,
+            uptime_ns: 123_000,
+            ..
+        }))
+    ));
 }
 
 #[test]
@@ -260,9 +286,11 @@ fn mouse_selection_retires_queued_and_held_arrow_repeats() {
 #[test]
 fn arrows_navigate_and_other_keys_are_blocked_until_the_overlay_closes() {
     let mut keys = Keys::default();
-    keys.handle(10, 48, CMD);
+    let (_, action) = keys.handle(KEY_DOWN, key::TAB, CMD);
+    let cycle = keys.input(action.unwrap()).unwrap();
     assert_eq!(keys.handle(10, 0, CMD), (true, None));
     keys.set_overlay_open(true);
+    keys.acknowledge_cycle(cycle.sequence);
     for (key, direction) in [
         (123, Direction::Left),
         (124, Direction::Right),
@@ -475,6 +503,74 @@ fn command_w_is_observed_without_consuming_it_or_its_keyup() {
     keys.handle(10, 48, CMD);
     assert_eq!(keys.handle(10, 13, CMD), (true, None));
 }
+#[test]
+fn tap_resuming_during_registered_discovery_waits_for_completion_or_cancel() {
+    for cancel in [false, true] {
+        let mut keys = Keys::default();
+        let cycle = crate::hotkeys::Hotkeys::fixture_registered_cycle();
+        keys.sync_progress();
+        assert_eq!(keys.handle(KEY_DOWN, 0, 0), (true, None));
+        // Carbon, not the resumed tap, owns this gesture's Command release.
+        assert_eq!(keys.handle(FLAGS_CHANGED, 55, 0), (false, None));
+        if cancel {
+            cancel_through(cycle.sequence);
+        } else {
+            acknowledge_cycle(cycle.sequence);
+        }
+        keys.sync_progress();
+        assert_eq!(keys.handle(KEY_UP, 0, 0), (true, None));
+        assert_eq!(keys.handle(KEY_DOWN, 0, 0), (false, None));
+    }
+}
+
+#[test]
+fn return_retires_repeats_without_exposing_typing_during_discovery() {
+    let mut keys = Keys::default();
+    let (_, action) = keys.handle(KEY_DOWN, key::TAB, CMD);
+    let cycle = keys.input(action.unwrap()).unwrap();
+    let (_, action) = keys.handle(KEY_DOWN, key::RETURN, CMD);
+    let confirm = keys.input(action.unwrap()).unwrap();
+    crate::hotkeys::Hotkeys::finish_fixture_input(confirm);
+    assert!(cycle.is_cancelled());
+    keys.sync_progress();
+    assert_eq!(keys.handle(KEY_UP, key::RETURN, CMD), (true, None));
+    assert_eq!(keys.handle(KEY_DOWN, 0, 0), (true, None));
+    assert_eq!(
+        keys.handle(KEY_DOWN, key::ESCAPE, 0),
+        (true, Some(Action::Cancel))
+    );
+    let cancel = keys.input(Action::Cancel).unwrap();
+    crate::hotkeys::Hotkeys::finish_fixture_input(cancel);
+    keys.sync_progress();
+    assert_eq!(keys.handle(KEY_UP, 0, 0), (true, None));
+    assert_eq!(keys.handle(KEY_DOWN, 0, 0), (false, None));
+}
+
+#[test]
+fn early_command_release_keeps_typing_blocked_until_preparation_finishes() {
+    for shortcut in [key::TAB, key::GRAVE] {
+        for cancelled in [false, true] {
+            let mut keys = Keys::default();
+            let (_, action) = keys.handle(KEY_DOWN, shortcut, CMD);
+            let cycle = keys.input(action.unwrap()).unwrap();
+            assert_eq!(keys.handle(KEY_UP, shortcut, CMD), (true, None));
+            assert_eq!(
+                keys.handle(FLAGS_CHANGED, 55, 0),
+                (false, Some(Action::Commit))
+            );
+            assert_eq!(keys.handle(KEY_DOWN, 0, 0), (true, None));
+            if cancelled {
+                keys.cancel_through(cycle.sequence);
+            } else {
+                keys.acknowledge_cycle(cycle.sequence);
+            }
+            assert_eq!(keys.handle(KEY_UP, 0, 0), (true, None));
+            assert_eq!(keys.handle(KEY_DOWN, 0, 0), (false, None));
+            assert_eq!(keys.handle(KEY_UP, 0, 0), (false, None));
+        }
+    }
+}
+
 #[test]
 fn quick_press_release_and_keyup_are_paired() {
     let mut keys = Keys::default();

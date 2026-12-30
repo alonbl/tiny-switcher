@@ -1,5 +1,17 @@
 use super::*;
 
+impl Hotkeys {
+    pub(crate) fn fixture_registered_cycle() -> Input {
+        let (mut state, events) = registered_fixture();
+        state.press(1, Instant::now(), 1);
+        next_input(&events)
+    }
+
+    pub(crate) fn finish_fixture_input(input: Input) {
+        Hold::default().finish_input(input);
+    }
+}
+
 #[test]
 fn registered_shortcuts_route_both_modes_and_directions() {
     assert_eq!(
@@ -39,13 +51,13 @@ fn consuming_older_terminal_input_preserves_the_newer_registered_gesture() {
     for action in [Action::Commit, Action::Cancel, Action::Confirm] {
         let (mut state, events) = registered_fixture();
         let now = Instant::now();
-        state.press(1, now);
+        state.press(1, now, 1);
         let first = next_input(&events);
         if action == Action::Commit {
             assert_eq!(state.hold.poll(0, now, state.interval), Some(action));
         }
         let terminal = Input::new(action).unwrap();
-        state.press(3, now);
+        state.press(3, now, 2);
         let second = next_input(&events);
         for input in [first, terminal, second] {
             state.hold.finish_input(input);
@@ -67,7 +79,7 @@ fn terminal_input_cancels_the_current_hold_even_after_a_queued_repeat() {
     for action in [Action::Cancel, Action::Confirm] {
         let (mut state, events) = registered_fixture();
         let now = Instant::now();
-        state.press(1, now);
+        state.press(1, now, 1);
         let press = next_input(&events);
         let terminal = Input::new(action).unwrap();
         state.sender.try_send(Event::Input(terminal)).unwrap();
@@ -75,7 +87,7 @@ fn terminal_input_cancels_the_current_hold_even_after_a_queued_repeat() {
             .hold
             .poll(CMD, now + state.delay, state.interval)
             .unwrap();
-        state.send(repeat, false);
+        state.send(repeat, None);
         state.hold.finish_input(next_input(&events));
         let queued = next_input(&events);
         assert_eq!(queued.sequence, press.sequence);
@@ -96,14 +108,14 @@ fn mouse_retirement_stops_registered_repeats_but_preserves_a_newer_press() {
     for newer_press in [false, true] {
         let (mut state, events) = registered_fixture();
         let now = Instant::now();
-        state.press(1, now);
+        state.press(1, now, 1);
         next_input(&events);
         let click = crate::input::next_sequence().unwrap();
         state.poll_at(CMD, now + state.delay, InputSequence(0));
         let queued_repeat = next_input(&events);
         assert!(queued_repeat.sequence <= click);
         if newer_press {
-            state.press(3, now + state.delay);
+            state.press(3, now + state.delay, 2);
             assert!(next_input(&events).sequence > click);
         }
         state.poll_at(CMD, now + state.delay * 2, click);
@@ -146,11 +158,20 @@ fn next_input(events: &std::sync::mpsc::Receiver<Event>) -> Input {
 }
 
 #[test]
+fn registered_return_preserves_press_time_across_delayed_delivery() {
+    let (mut state, events) = registered_fixture();
+    state.press(14, Instant::now(), 123_000);
+    let input = next_input(&events);
+    assert_eq!(input.action, Action::Confirm);
+    assert_eq!(input.uptime_ns, 123_000);
+}
+
+#[test]
 fn registered_repeats_follow_shift_without_changing_the_held_shortcut() {
     for (id, mode) in [(1, Mode::AllWindows), (3, Mode::AppWindows)] {
         let (mut state, events) = registered_fixture();
         let now = Instant::now();
-        state.press(id, now);
+        state.press(id, now, 1);
         let press = next_input(&events);
         let due = now + state.delay;
         state.poll_at(CMD | SHIFT, due, InputSequence(0));

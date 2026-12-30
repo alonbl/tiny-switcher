@@ -176,6 +176,25 @@ fn startup_replays_queued_navigation_only_before_the_deadline() {
 }
 
 #[test]
+fn escape_retires_unacknowledged_cycles_queued_behind_a_release() {
+    let (_directory, _events, mut app) = fixture();
+    app.ui
+        .begin_session(app.switching.session().unwrap(), Instant::now())
+        .unwrap();
+    app.action(Action::Navigate(Direction::Down)).unwrap();
+    app.action(Action::Commit).unwrap();
+    let cycle = Input::new(Action::Cycle(Mode::AllWindows, CycleDirection::Forward)).unwrap();
+    app.apply_input(cycle).unwrap();
+    app.action(Action::Commit).unwrap();
+    let escape = Input::new(Action::Cancel).unwrap();
+    let next = Input::new(cycle.action).unwrap();
+    app.apply_input(escape).unwrap();
+    assert!(cycle.is_cancelled());
+    assert!(!next.is_cancelled());
+    assert!(app.switching.pending_actions.is_empty());
+}
+
+#[test]
 fn missing_layout_cancels_waiting_and_queued_gestures_and_retires_late_replies() {
     let (_directory, _events, mut app) = fixture();
     app.ui

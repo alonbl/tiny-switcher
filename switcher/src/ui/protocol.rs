@@ -34,6 +34,8 @@ pub(super) enum Message<'a> {
     Show {
         generation: SessionGeneration,
         #[serde(skip_serializing_if = "Option::is_none")]
+        highlight_revision: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         shortcut_ns: Option<u64>,
         mode: Mode,
         selected: usize,
@@ -164,6 +166,11 @@ impl Response {
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "lowercase", deny_unknown_fields)]
 enum StructuredResponse {
+    Highlighted {
+        generation: SessionGeneration,
+        revision: u64,
+        uptime_ns: std::num::NonZeroU64,
+    },
     Select {
         mouse_down_ns: Option<u64>,
         #[serde(default)]
@@ -201,6 +208,13 @@ enum StructuredResponse {
 impl StructuredResponse {
     fn parse(line: &str) -> Result<Event> {
         let action = match serde_json::from_str::<Self>(line)? {
+            Self::Highlighted {
+                generation,
+                revision,
+                uptime_ns,
+            } => {
+                return Ok(Event::Highlighted(generation, revision, uptime_ns.get()));
+            }
             Self::Retryfavicons {
                 generation,
                 page_id,

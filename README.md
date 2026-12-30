@@ -23,8 +23,9 @@ architecture, signing, and release maintenance are documented in
 - **Arrow keys:** navigate the tile grid. Left/Right move one tile, wrapping
   into the previous/next row. Up/Down move one row, wrapping at the top/bottom;
   a short final row uses its last available tile.
-- While the switcher is open, ordinary typing and unrelated keyboard shortcuts
-  are consumed instead of reaching the active app. Mouse clicks and scrolling
+- While the switcher is preparing or open, ordinary typing and unrelated
+  shortcuts are consumed instead of reaching the active app, even if you
+  release Command before preparation finishes. Mouse clicks and scrolling
   are unchanged. Secure Input has the limitation described below.
 - Both shortcuts follow observed window recency, including mouse-driven focus.
   The first forward step selects the previous target. Existing order stays
@@ -50,7 +51,8 @@ architecture, signing, and release maintenance are documented in
   for confirmation, then dismisses without reactivating that target.
   If the selected window disappears and only app tiles remain, release
   dismisses the switcher without reopening an app unless you select one.
-  Press Return to explicitly confirm the highlighted tile.
+  Press Return to confirm the highlighted tile. If it disappears before
+  confirmation, the switcher dismisses without activating a replacement.
   Tiles update only when macOS confirms the change.
   Save prompts and refused closes do not remove tiles or force-quit apps.
 

@@ -67,6 +67,7 @@ pub(crate) enum Event {
     Input(input::Input),
     Mouse(ui::MouseAction),
     MouseDispatched(SessionGeneration, u64, i64),
+    Highlighted(SessionGeneration, u64, u64),
     Layout {
         generation: SessionGeneration,
         columns: NonZeroUsize,
@@ -434,6 +435,9 @@ impl App {
                 }
                 self.handle_input(input)?;
             }
+            Event::Highlighted(generation, revision, uptime_ns) => {
+                self.ui.highlighted(generation, revision, uptime_ns);
+            }
             Event::Mouse(action) => {
                 if self.ui.accepts(action.generation)
                     && let Some(action) = self
@@ -565,7 +569,7 @@ impl App {
         maintenance: &mut Maintenance,
         now: Instant,
     ) -> Result<()> {
-        if let Some(action) = self.switching.released_selection(native::left_button_down) {
+        while let Some(action) = self.switching.released_selection(native::left_button_down) {
             self.handle_mouse_action(action)?;
             self.drain_actions()?;
         }

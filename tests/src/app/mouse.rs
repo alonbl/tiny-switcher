@@ -48,6 +48,64 @@ fn tile_selection_waits_for_mouse_up_without_losing_the_clicked_target() {
 }
 
 #[test]
+fn stale_first_tile_does_not_strand_a_second_panel_click() {
+    for second_tile in [true, false] {
+        let (_directory, _events, mut app) = fixture();
+        let now = Instant::now();
+        app.switching.session_mut().unwrap().entries.push(entry(99));
+        app.ui
+            .begin_session(app.switching.session().unwrap(), now)
+            .unwrap();
+        let generation = app.ui.generation();
+        app.layout(generation, NonZeroUsize::MIN, now).unwrap();
+        app.switching.set_panel_frame([0., 0., 300., 200.], 50);
+        for (timestamp, number, id) in [(100, 37, 99), (200, 38, 10)] {
+            app.switching
+                .pointer_down(
+                    input::next_sequence().unwrap(),
+                    timestamp,
+                    number,
+                    now,
+                    Some(core_graphics::geometry::CGPoint::new(50., 10.)),
+                )
+                .unwrap();
+            app.switching.layout_checked(timestamp);
+            if number == 37 || second_tile {
+                let action = ui::MouseAction {
+                    command: ui::MouseCommand::Select,
+                    generation,
+                    pid: 42,
+                    window_id: Some(id),
+                    event_number: number,
+                    mouse_down_ns: Some(timestamp),
+                    sequence: input::next_sequence().unwrap(),
+                };
+                assert!(app.switching.wait_for_mouse_up(action, || true).is_none());
+            }
+            app.switching.mouse_dispatched(timestamp, number);
+        }
+        app.switching.session_mut().unwrap().entries.pop();
+        let first = app.switching.released_selection(|| false).unwrap();
+        assert_eq!(first.window_id, Some(99));
+        app.mouse_action(first).unwrap();
+        if second_tile {
+            let second = app.switching.released_selection(|| false).unwrap();
+            let error = app.mouse_action(second).unwrap_err();
+            assert!(error.to_string().contains("Selected window 10 has closed"));
+            assert!(app.switching.session().is_none());
+        } else {
+            app.action(Action::Navigate(Direction::Right)).unwrap();
+            assert!(app.switching.pending_actions.is_empty());
+            assert_eq!(app.switching.session().unwrap().selected, 0);
+        }
+        assert!(
+            !app.check_gesture_timeout(now + Duration::from_secs(3))
+                .unwrap()
+        );
+    }
+}
+
+#[test]
 fn release_waits_for_the_clicked_tile_but_not_indefinitely() {
     for delivered in [true, false] {
         let (_directory, _events, mut app) = fixture();
@@ -582,6 +640,69 @@ fn stale_click_does_not_commit_a_surviving_window_or_discard_input() {
     let session = app.switching.session().unwrap();
     assert_eq!(session.entries.len(), 2);
     assert_eq!(session.selected, 0);
+}
+
+#[test]
+fn stale_click_preserves_the_highlight_and_queued_return() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
+    expect_layout(&mut app, &events);
+    let pid = std::process::id() as i32;
+    let now = Instant::now();
+    app.switching
+        .left_down(input::next_sequence().unwrap(), 100, now)
+        .unwrap();
+    let confirm = Input::new(Action::Confirm).unwrap();
+    app.apply_input(confirm).unwrap();
+    app.tracker
+        .fixture_close_window(crate::model::WindowKey { pid, id: 10 });
+    app.mouse_action(ui::MouseAction {
+        command: ui::MouseCommand::Select,
+        generation: app.ui.generation(),
+        pid,
+        window_id: Some(10),
+        event_number: 0,
+        mouse_down_ns: Some(100),
+        sequence: input::next_sequence().unwrap(),
+    })
+    .unwrap();
+    assert_eq!(
+        app.switching.session().unwrap().highlight_identity(),
+        Some((pid, Some(20)))
+    );
+    assert_eq!(
+        app.switching.pending_actions.front().unwrap().sequence,
+        confirm.sequence
+    );
+    assert!(!confirm.is_cancelled());
+    app.action(Action::Cancel).unwrap();
+}
+
+#[test]
+fn later_return_does_not_freeze_a_replayed_release_waiting_for_close() {
+    let (_directory, events, mut app) = make_fixture(true);
+    let cycle = Action::Cycle(Mode::AllWindows, CycleDirection::Forward);
+    app.action(cycle).unwrap();
+    expect_layout(&mut app, &events);
+    let now = Instant::now();
+    app.switching.session_mut().unwrap().watch_close(0, now);
+    app.switching
+        .left_down(input::next_sequence().unwrap(), 100, now)
+        .unwrap();
+    for action in [Action::Commit, cycle, Action::Confirm] {
+        app.action(action).unwrap();
+    }
+    let pid = std::process::id() as i32;
+    app.tracker
+        .fixture_close_window(crate::model::WindowKey { pid, id: 20 });
+    assert!(app.switching.expire_click(now + Duration::from_millis(200)));
+    app.drain_actions().unwrap();
+    let session = app.switching.session().unwrap();
+    assert_eq!(session.highlight_identity(), Some((pid, Some(10))));
+    assert!(session.is_committing());
+    assert_eq!(app.switching.pending_actions.len(), 2);
+    app.action(Action::Cancel).unwrap();
 }
 
 #[test]

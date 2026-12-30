@@ -22,6 +22,12 @@ enum Presentation {
     Visible(SessionGeneration),
 }
 
+enum Highlight {
+    Original,
+    Pending(u64),
+    DisplayedAt(u64),
+}
+
 pub struct Ui {
     child: Child,
     outgoing: Option<SyncSender<Frame>>,
@@ -33,6 +39,7 @@ pub struct Ui {
     shutdown_timeout: Duration,
     presentation: Presentation,
     shortcut_ns: Option<u64>,
+    highlight: Highlight,
     favicons: Arc<FaviconQueue>,
 }
 
@@ -57,6 +64,7 @@ impl Ui {
         let generation = last.next().context("UI generation exhausted")?;
         self.favicons.replace(None)?;
         self.presentation = Presentation::Preparing(generation, now + SHOW_DELAY);
+        self.highlight = Highlight::Original;
         crate::input::set_overlay_open(true);
         self.update_snapshot(session)
     }
@@ -73,6 +81,26 @@ impl Ui {
         })
     }
 
+    pub fn highlighted(&mut self, generation: SessionGeneration, revision: u64, uptime_ns: u64) {
+        if self.accepts(generation)
+            && matches!(self.highlight, Highlight::Pending(r) if r == revision)
+        {
+            self.highlight = Highlight::DisplayedAt(uptime_ns);
+        }
+    }
+
+    pub fn can_confirm(&self, pressed_ns: u64) -> bool {
+        match self.highlight {
+            Highlight::Original => true,
+            Highlight::Pending(_) => false,
+            Highlight::DisplayedAt(time) => pressed_ns >= time,
+        }
+    }
+
+    pub fn replace_highlight(&mut self, revision: u64) {
+        self.highlight = Highlight::Pending(revision);
+    }
+
     pub fn update_snapshot(&mut self, session: &Session) -> Result<()> {
         self.send(match self.presentation {
             Presentation::Idle(_) => anyhow::bail!("No active UI session"),
@@ -84,6 +112,10 @@ impl Ui {
             },
             Presentation::Visible(generation) => Message::Show {
                 generation,
+                highlight_revision: match self.highlight {
+                    Highlight::Pending(revision) => Some(revision),
+                    _ => None,
+                },
                 shortcut_ns: self.shortcut_ns,
                 mode: session.mode,
                 selected: session.selected,
@@ -116,6 +148,7 @@ impl Ui {
     }
 
     pub fn start_replacement(&mut self) -> Result<()> {
+        self.highlight = Highlight::Original;
         let next = self
             .generation()
             .next()

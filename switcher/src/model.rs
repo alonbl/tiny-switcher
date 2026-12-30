@@ -512,8 +512,18 @@ impl Session {
             .filter(|_| self.selection == Selection::Committable)
     }
 
+    pub fn highlight_identity(&self) -> Option<(i32, Option<u32>)> {
+        self.entries
+            .get(self.selected)
+            .map(|entry| (entry.pid, entry.window_id))
+    }
+
     pub fn is_committing(&self) -> bool {
         self.commit_pending.is_some() || self.release_deadline.is_some()
+    }
+
+    pub fn awaiting_confirmation(&self) -> bool {
+        self.commit_pending == Some(CommitIntent::Confirm)
     }
 
     pub fn layout_timed_out(&self, now: Instant) -> bool {

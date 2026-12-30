@@ -286,6 +286,7 @@ impl Ui {
             shutdown_timeout,
             presentation: Presentation::Idle(SessionGeneration::INITIAL),
             shortcut_ns: None,
+            highlight: super::Highlight::Original,
             favicons: Arc::new(FaviconQueue::default()),
         };
         let mut stdin = ui.child.stdin.take().context("UI stdin pipe missing")?;

@@ -283,18 +283,20 @@ fn cancelling_a_switch_releases_priority_without_dropping_the_refresh() {
 }
 
 #[test]
-fn release_during_initial_inventory_can_be_cancelled_before_replay() {
-    let (_directory, _events, mut app) = make_fixture(true);
-    app.tracker.fixture_initializing();
-    app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
-        .unwrap();
-    app.action(Action::Commit).unwrap();
-    assert_eq!(app.switching.pending_actions.len(), 2);
-    app.action(Action::Cancel).unwrap();
-    app.tracker.fixture_windows();
-    app.resume_startup(Instant::now()).unwrap();
-    assert!(!app.switching.active());
-    assert!(app.switching.pending_actions.is_empty());
+fn release_or_return_during_initial_inventory_can_be_cancelled_before_replay() {
+    for action in [Action::Commit, Action::Confirm] {
+        let (_directory, _events, mut app) = make_fixture(true);
+        app.tracker.fixture_initializing();
+        app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+            .unwrap();
+        app.action(action).unwrap();
+        assert_eq!(app.switching.pending_actions.len(), 2);
+        app.action(Action::Cancel).unwrap();
+        app.tracker.fixture_windows();
+        app.resume_startup(Instant::now()).unwrap();
+        assert!(!app.switching.active());
+        assert!(app.switching.pending_actions.is_empty());
+    }
 }
 
 #[test]

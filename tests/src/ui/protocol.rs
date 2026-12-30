@@ -26,6 +26,7 @@ fn oversized_snapshot_preserves_selection_and_targets_with_escaped_unicode() -> 
             generation,
             mode,
             selected: 6,
+            highlight_revision: None,
             entries: &entries,
             shortcut_ns: None,
         },
@@ -165,12 +166,14 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
             mode: Mode::AllWindows,
             selected: 0,
             entries: std::slice::from_ref(&zero_window),
+            highlight_revision: None,
             shortcut_ns: None,
         },
         Message::Show {
             generation,
             mode: Mode::AppWindows,
             selected: entries.len(),
+            highlight_revision: None,
             entries: &entries,
             shortcut_ns: None,
         },
@@ -201,6 +204,7 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
             mode: Mode::AppWindows,
             selected: 0,
             entries: &entries,
+            highlight_revision: Some(77),
             shortcut_ns: Some(123),
         },
         Message::Select {
@@ -246,6 +250,7 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
         );
     }
     assert!(matches!(next()?, Event::MouseDispatched(g, 123456789, 37) if g == generation));
+    assert!(matches!(next()?, Event::Highlighted(g, 77, 900) if g == generation));
     assert!(
         matches!(next()?, Event::RetryFavicons(g, page) if g == generation && Some(page) == page_id)
     );
@@ -289,6 +294,7 @@ fn swift_helper_accepts_fragmented_unicode_and_exits_on_eof() -> Result<()> {
         fullscreen: None,
     }];
     let mut bytes = serde_json::to_vec(&Message::Show {
+        highlight_revision: None,
         generation: SessionGeneration::INITIAL,
         shortcut_ns: Some(123),
         mode: Mode::AllWindows,

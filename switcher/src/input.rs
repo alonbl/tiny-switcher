@@ -21,7 +21,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
 static INPUT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-static ACKNOWLEDGED_CYCLE: AtomicU64 = AtomicU64::new(0);
 
 pub fn set_overlay_open(open: bool) {
     OVERLAY_OPEN.store(open, Ordering::Relaxed);
@@ -36,33 +35,68 @@ pub fn latest_sequence() -> InputSequence {
     InputSequence(INPUT_SEQUENCE.load(Ordering::SeqCst))
 }
 
-fn with_cancellation<T>(operation: impl FnOnce(&AtomicU64) -> T) -> T {
+struct InputProgress {
+    registered_cycle: AtomicU64,
+    retired: AtomicU64,
+    acknowledged: AtomicU64,
+}
+
+impl InputProgress {
+    const fn new() -> Self {
+        Self {
+            registered_cycle: AtomicU64::new(0),
+            retired: AtomicU64::new(0),
+            acknowledged: AtomicU64::new(0),
+        }
+    }
+}
+
+fn with_progress<T>(operation: impl FnOnce(&InputProgress) -> T) -> T {
     #[cfg(not(test))]
     {
-        static CANCEL_THROUGH: AtomicU64 = AtomicU64::new(0);
-        operation(&CANCEL_THROUGH)
+        static PROGRESS: InputProgress = InputProgress::new();
+        operation(&PROGRESS)
     }
     #[cfg(test)]
     {
         // Each parallel test drives its own event loop, but UI producers still
         // need to allocate sequences from the same counter as their consumer.
         thread_local! {
-            static CANCEL_THROUGH: AtomicU64 = const { AtomicU64::new(0) };
+            static PROGRESS: InputProgress = const { InputProgress::new() };
         }
-        CANCEL_THROUGH.with(operation)
+        PROGRESS.with(operation)
     }
 }
 
 pub fn cancel_through(sequence: InputSequence) {
-    with_cancellation(|cutoff| cutoff.fetch_max(sequence.0, Ordering::SeqCst));
+    acknowledge_cycle(sequence);
+    retire_through(sequence);
+}
+
+pub fn retire_through(sequence: InputSequence) {
+    with_progress(|progress| progress.retired.fetch_max(sequence.0, Ordering::SeqCst));
 }
 
 pub fn cancelled_through() -> InputSequence {
-    InputSequence(with_cancellation(|cutoff| cutoff.load(Ordering::SeqCst)))
+    InputSequence(with_progress(|progress| {
+        progress.retired.load(Ordering::SeqCst)
+    }))
+}
+
+pub fn note_registered_cycle(sequence: InputSequence) {
+    with_progress(|progress| {
+        progress
+            .registered_cycle
+            .store(sequence.0, Ordering::SeqCst)
+    });
 }
 
 pub fn acknowledge_cycle(sequence: InputSequence) {
-    ACKNOWLEDGED_CYCLE.fetch_max(sequence.0, Ordering::SeqCst);
+    with_progress(|progress| {
+        progress
+            .acknowledged
+            .fetch_max(sequence.0, Ordering::SeqCst)
+    });
 }
 
 pub fn next_sequence() -> Result<InputSequence> {
@@ -204,7 +238,18 @@ impl Keys {
         }
     }
 
-    fn cancel_through(&mut self, sequence: InputSequence) {
+    fn sync_progress(&mut self) {
+        with_progress(|progress| {
+            self.retire_through(InputSequence(progress.retired.load(Ordering::SeqCst)));
+            let registered = progress.registered_cycle.load(Ordering::SeqCst);
+            let acknowledged = progress.acknowledged.load(Ordering::SeqCst);
+            self.acknowledge_cycle(InputSequence(acknowledged));
+            // The tap can resume mid-discovery. Carbon still owns the release.
+            self.awaiting_open |= registered > acknowledged;
+        });
+    }
+
+    fn retire_through(&mut self, sequence: InputSequence) {
         if sequence > self.cancelled_through {
             self.repeating.retain(|key, origin| {
                 if *origin <= sequence {
@@ -215,7 +260,6 @@ impl Keys {
             });
             if self.latest_cycle <= sequence {
                 self.active = false;
-                self.awaiting_open = false;
             }
             self.cancelled_through = sequence;
         }
@@ -232,7 +276,7 @@ impl Keys {
     }
 
     fn suppresses_input(&self) -> bool {
-        self.overlay_open || (self.active && self.awaiting_open)
+        self.overlay_open || self.awaiting_open
     }
 
     fn release(&mut self, key: i64) -> bool {
@@ -384,8 +428,11 @@ impl TapState {
             .map_err(|_| anyhow!("Cannot queue event tap diagnostic"))
     }
 
-    fn send(&mut self, action: Action) -> Result<()> {
+    fn send(&mut self, action: Action, event_ns: u64) -> Result<()> {
         let mut input = self.keys.input(action)?;
+        if action == Action::Confirm {
+            input.uptime_ns = event_ns;
+        }
         if action == Action::CloseRequested {
             match crate::native::foreground_pid_at_press() {
                 Ok(pid) => input.close_pid = Some(pid),
@@ -412,7 +459,7 @@ extern "C" fn callback(
             u16::try_from(key)
                 .is_ok_and(|code| unsafe { CGEventSourceKeyState(HID_SYSTEM_STATE, code) })
         });
-        if let Err(error) = state.send(Action::Cancel).and_then(|_| {
+        if let Err(error) = state.send(Action::Cancel, 0).and_then(|_| {
             state.report(anyhow!(
                 "event tap disabled; cancelling selection and re-enabling"
             ))
@@ -451,13 +498,10 @@ extern "C" fn callback(
         return event;
     }
     // Observe the acknowledged prepare before reading its overlay visibility.
-    state
-        .keys
-        .acknowledge_cycle(InputSequence(ACKNOWLEDGED_CYCLE.load(Ordering::SeqCst)));
+    state.keys.sync_progress();
     state
         .keys
         .set_overlay_open(OVERLAY_OPEN.load(Ordering::Relaxed));
-    state.keys.cancel_through(cancelled_through());
     let key = unsafe { CGEventGetIntegerValueField(event, KEY_CODE) };
     let autorepeat =
         kind == KEY_DOWN && unsafe { CGEventGetIntegerValueField(event, KEY_AUTOREPEAT) } != 0;
@@ -473,7 +517,7 @@ extern "C" fn callback(
         crate::app::fail(anyhow!("cannot queue user interaction"));
     }
     if let Some(action) = action
-        && let Err(error) = state.send(action)
+        && let Err(error) = state.send(action, unsafe { CGEventGetTimestamp(event) })
     {
         crate::app::fail(error);
         unsafe { CGEventTapEnable(state.tap, false) };
@@ -515,10 +559,10 @@ pub fn start(sender: SyncSender<Event>) -> Result<Option<JoinHandle<()>>> {
             while !STOP.load(Ordering::Relaxed) {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 0);
                 // Secure Input can begin between a consumed chord and its release.
-                state.keys.cancel_through(cancelled_through());
+                state.keys.retire_through(cancelled_through());
                 if state.keys.active
                     && let Some(action) = state.keys.poll_release(crate::hotkeys::command_down())
-                    && let Err(error) = state.send(action)
+                    && let Err(error) = state.send(action, 0)
                 {
                     crate::app::fail(error);
                     break;

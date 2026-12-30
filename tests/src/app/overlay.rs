@@ -81,6 +81,130 @@ fn return_but_not_release_confirms_a_highlighted_app_after_the_last_window_close
 }
 
 #[test]
+fn return_cannot_confirm_a_replacement_before_swift_displays_it() {
+    for (prepared, acknowledge) in [(false, false), (false, true), (true, true)] {
+        let (_directory, events, mut app) = make_fixture(true);
+        app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+            .unwrap();
+        expect_layout(&mut app, &events);
+        if !prepared {
+            app.ui
+                .reveal(
+                    app.switching.session().unwrap(),
+                    Instant::now() + Duration::from_secs(1),
+                    true,
+                )
+                .unwrap();
+            expect_selection(&app, &events, 20);
+        }
+        app.tracker.fixture_close_window(crate::model::WindowKey {
+            pid: std::process::id() as i32,
+            id: 20,
+        });
+        let pressed = Input::new(Action::Confirm).unwrap();
+        app.refresh_overlay(app.switching.overlay_refresh).unwrap();
+        if prepared {
+            assert!(!app.ui.can_confirm(pressed.uptime_ns));
+            app.ui
+                .reveal(
+                    app.switching.session().unwrap(),
+                    Instant::now() + Duration::from_secs(1),
+                    true,
+                )
+                .unwrap();
+            expect_layout(&mut app, &events);
+        }
+        let Event::Highlighted(generation, revision, displayed) =
+            events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("Missing replacement highlight receipt")
+        };
+        assert_eq!(generation, app.ui.generation());
+        assert_eq!(revision, app.tracker.revision());
+        expect_selection(&app, &events, 10);
+        if acknowledge {
+            app.ui.highlighted(generation, revision, displayed);
+            assert!(app.ui.can_confirm(displayed));
+        }
+        app.apply_input(pressed).unwrap();
+        assert!(app.switching.session().is_none());
+        assert!(!app.ui.accepts(generation));
+    }
+}
+
+#[test]
+fn return_waiting_for_layout_navigates_the_original_grid() {
+    let (_directory, _events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
+    let generation = app.ui.generation();
+    let original = app.history.transition.target().unwrap();
+    app.action(Action::Navigate(Direction::Down)).unwrap();
+    app.action(Action::Confirm).unwrap();
+    app.tracker.fixture_close_window(original);
+    app.refresh_overlay(app.switching.overlay_refresh).unwrap();
+    app.layout(generation, NonZeroUsize::MIN, Instant::now())
+        .unwrap();
+    assert!(app.switching.session().is_none());
+    assert_eq!(app.history.transition.target(), Some(original));
+}
+
+#[test]
+fn queued_return_keeps_the_displayed_target_until_click_resolution() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
+    expect_layout(&mut app, &events);
+    let now = Instant::now();
+    app.switching
+        .left_down(input::next_sequence().unwrap(), 100, now)
+        .unwrap();
+    app.action(Action::Confirm).unwrap();
+    let target = app.switching.session().unwrap().commit_target().unwrap();
+    let key = crate::model::WindowKey {
+        pid: target.pid,
+        id: target.window_id.unwrap(),
+    };
+    app.tracker.fixture_close_window(key);
+    app.refresh_overlay(app.switching.overlay_refresh).unwrap();
+    assert_eq!(
+        app.switching
+            .session()
+            .unwrap()
+            .commit_target()
+            .unwrap()
+            .window_id,
+        Some(key.id)
+    );
+    assert!(app.switching.expire_click(now + Duration::from_millis(200)));
+    app.drain_actions().unwrap();
+    assert!(app.switching.session().is_none());
+    assert!(app.history.transition.target().is_some());
+}
+
+#[test]
+fn return_does_not_activate_a_survivor_before_the_overlay_refreshes() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.action(Action::Cycle(Mode::AllWindows, CycleDirection::Forward))
+        .unwrap();
+    expect_layout(&mut app, &events);
+    let generation = app.ui.generation();
+    let target = app.switching.session().unwrap().commit_target().unwrap();
+    let key = crate::model::WindowKey {
+        pid: target.pid,
+        id: target.window_id.unwrap(),
+    };
+    app.tracker.fixture_close_window(key);
+    assert_eq!(
+        candidates::collect(&app.tracker, Mode::AllWindows, None).len(),
+        1
+    );
+    app.action(Action::Confirm).unwrap();
+    assert!(app.switching.session().is_none());
+    assert!(!app.ui.accepts(generation));
+}
+
+#[test]
 fn commit_reconciles_a_departed_app_before_the_overlay_refresh_deadline() {
     for action in [Action::Commit, Action::Confirm] {
         let (_directory, _events, mut app) = fixture();

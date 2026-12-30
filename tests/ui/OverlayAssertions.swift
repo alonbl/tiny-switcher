@@ -110,18 +110,23 @@ extension SwitcherUI {
     }
     ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 0)
     output.removeAll()
-    ui.overlay.rows.scrollToVisible(ui.overlay.cards[25].frame)
+    ui.overlay.rows.scroll(NSPoint(x: 0, y: ui.overlay.cards[0].frame.maxY))
     let origin = ui.overlay.scroll.documentVisibleRect.origin
-    guard origin.y > 0 else { throw UiError("Fixture did not scroll away from the first row") }
-    ui.overlay.cards[25].closeButton.performClick(nil)
+    guard !ui.overlay.isVisible(ui.overlay.cards[0]),
+      let closeIndex = ui.overlay.cards.firstIndex(where: { ui.overlay.isVisible($0) })
+    else { throw UiError("Fixture did not scroll away from the first row") }
+    ui.overlay.cards[closeIndex].closeButton.performClick(nil)
     guard output.count == 1 else { throw UiError("Scrolled close did not send its action") }
-    entries.remove(at: 25)
+    entries.remove(at: closeIndex)
     ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 0)
     guard ui.overlay.scroll.documentVisibleRect.origin == origin else {
       throw UiError("Closing an unselected window jumped back to the keyboard selection")
     }
     entries.removeFirst()
-    ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 0)
+    output.removeAll()
+    ui.overlay.show(
+      generation: 1, mode: .allWindows, entries: entries, selected: 0, highlightRevision: 12)
+    guard output.isEmpty else { throw UiError("Acknowledged an off-screen replacement") }
     guard ui.overlay.scroll.documentVisibleRect.origin == origin else {
       throw UiError("Replacing a closed selection moved the scrolled viewport")
     }
@@ -130,11 +135,16 @@ extension SwitcherUI {
     guard ui.overlay.selectedIndex == 0 else {
       throw UiError("Accepted stale or invalid selection")
     }
-    ui.overlay.show(generation: 1, mode: .allWindows, entries: entries, selected: 0)
+    ui.overlay.show(
+      generation: 1, mode: .allWindows, entries: entries, selected: 0, highlightRevision: 12)
     guard ui.overlay.scroll.documentVisibleRect.origin == origin else {
       throw UiError("An unchanged snapshot reset manual scrolling")
     }
     ui.receive(.select(generation: 1, selected: 0))
+    guard output.count == 1,
+      let receipt = try JSONSerialization.jsonObject(with: output[0]) as? [String: Any],
+      receipt["command"] as? String == "highlighted", receipt["revision"] as? Int == 12
+    else { throw UiError("Revealing the replacement did not acknowledge its revision") }
     guard ui.overlay.scroll.documentVisibleRect.contains(ui.overlay.cards[0].frame) else {
       throw UiError("Coalesced keyboard navigation left the selection off-screen")
     }

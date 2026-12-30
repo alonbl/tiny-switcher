@@ -213,6 +213,16 @@ impl Switching {
         self.session().is_some_and(Session::is_committing)
     }
 
+    fn confirmation_pending(&self) -> bool {
+        if self.committing() {
+            return self.session().is_some_and(Session::awaiting_confirmation);
+        }
+        self.pending_actions
+            .iter()
+            .find(|input| matches!(input.action, Action::Confirm | Action::Commit))
+            .is_some_and(|input| input.action == Action::Confirm)
+    }
+
     pub(super) fn set_panel_frame(&mut self, bounds: [f64; 4], presented_ns: u64) {
         if self
             .panel_frames
@@ -343,12 +353,15 @@ impl Switching {
 
     pub(super) fn mouse_dispatched(&mut self, timestamp: u64, number: i64) {
         if let Some(index) = self.click_index(timestamp, number) {
-            if self
+            if let Some(pending) = self
                 .clicks
                 .iter()
                 .take(index + 1)
-                .any(|click| click.selection.is_some())
+                .rposition(|click| click.selection.is_some())
             {
+                // Acknowledged background clicks must not block input if the
+                // preceding tile disappears before mouse-up.
+                self.clicks.drain(pending + 1..index + 1);
                 return;
             }
             self.retired_click = self
@@ -364,20 +377,17 @@ impl Switching {
         action: ui::MouseAction,
         button_down: impl FnOnce() -> bool,
     ) -> Option<ui::MouseAction> {
-        // The first selection owns this session even if a second click arrives
-        // before the event loop observes the intervening mouse-up.
-        if self.clicks.iter().any(|click| click.selection.is_some()) {
-            return None;
-        }
-        if action.command == ui::MouseCommand::Select
-            && let Some(timestamp) = action.mouse_down_ns
+        // Keep later actions in press order until the first valid selection
+        // commits and retires the session.
+        let pending = self.clicks.iter().any(|click| click.selection.is_some());
+        if let Some(timestamp) = action.mouse_down_ns
             && let Some(index) = self.click_index(timestamp, action.event_number)
-            && button_down()
+            && (pending || (action.command == ui::MouseCommand::Select && button_down()))
         {
-            self.clicks[index].selection = Some(action);
+            self.clicks[index].selection.get_or_insert(action);
             return None;
         }
-        Some(action)
+        (!pending).then_some(action)
     }
 
     pub(super) fn released_selection(
@@ -483,13 +493,14 @@ impl Switching {
         if failed && !self.active() {
             return;
         }
+        self.phase = Phase::Idle;
+        // Discarded cycles will never acknowledge preparation to the tap.
         // A trailing autorepeat can belong to an earlier physical press.
-        if matches!(std::mem::take(&mut self.phase), Phase::Preparing(_))
-            && let Some(latest) = self
-                .pending_actions
-                .iter()
-                .map(|input| input.sequence)
-                .max()
+        if let Some(latest) = self
+            .pending_actions
+            .iter()
+            .map(|input| input.sequence)
+            .max()
         {
             input::cancel_through(latest);
         }
@@ -705,11 +716,18 @@ impl App {
             }
             Action::Cancel => self.cancel_session(None),
             Action::Commit => self.request_commit(CommitIntent::Release, now),
-            Action::Confirm => self.request_commit(CommitIntent::Confirm, now),
+            Action::Confirm => {
+                if !self.ui.can_confirm(input.uptime_ns) {
+                    self.switching.take_session();
+                    return self.ui.hide();
+                }
+                self.request_commit(CommitIntent::Confirm, now)
+            }
         }
     }
 
     fn request_commit(&mut self, intent: CommitIntent, now: Instant) -> Result<()> {
+        let mut confirmed = None;
         if let Some(session) = self.switching.session_mut() {
             if session.defer_commit(intent) {
                 return Ok(());
@@ -717,6 +735,7 @@ impl App {
             // Return confirms the displayed highlight, not a fallback created below.
             if intent == CommitIntent::Confirm {
                 session.select(session.selected);
+                confirmed = session.highlight_identity();
             }
         }
         // Only repainting is throttled; commit against the latest cached inventory.
@@ -729,6 +748,16 @@ impl App {
             self.refresh_snapshot(now)?;
         } else {
             self.switching.refresh_session(&self.tracker, &self.history);
+        }
+        if intent == CommitIntent::Confirm
+            && self
+                .switching
+                .session()
+                .and_then(Session::highlight_identity)
+                != confirmed
+        {
+            self.switching.take_session();
+            return self.ui.hide();
         }
         if intent == CommitIntent::Release
             && self
@@ -776,8 +805,6 @@ impl App {
             eprintln!("tiny-switcher: ignoring mouse action from a retired overlay");
             return Ok(());
         }
-        // An app-only tile may already have been replaced by a window.
-        self.refresh_snapshot(Instant::now())?;
         let Some(sequence) = self.switching.match_click(&action) else {
             #[cfg(debug_assertions)]
             eprintln!(
@@ -790,6 +817,29 @@ impl App {
             );
             return Ok(());
         };
+        if self.switching.confirmation_pending() {
+            // Validate the click without replacing the grid queued Return refers to.
+            if self.switching.overlay_revision != self.tracker.revision()
+                && !self
+                    .tracker
+                    .apps
+                    .get(&action.pid)
+                    .is_some_and(|app| match action.window_id {
+                        Some(id) => app
+                            .windows
+                            .by_key(WindowKey {
+                                pid: action.pid,
+                                id,
+                            })
+                            .is_some(),
+                        None => app.windows.is_empty(),
+                    })
+            {
+                return Ok(());
+            }
+        } else {
+            self.refresh_snapshot(Instant::now())?;
+        }
         let Some(session) = self.switching.session_mut() else {
             return Ok(());
         };
@@ -815,7 +865,7 @@ impl App {
                 self.switching
                     .pending_actions
                     .retain(|input| input.sequence > sequence);
-                self.action(Action::Confirm)
+                self.request_commit(CommitIntent::Confirm, Instant::now())
             }
             ui::MouseCommand::Close => {
                 match action.window_id {
@@ -950,7 +1000,9 @@ impl App {
     }
 
     pub(super) fn refresh_overlay(&mut self, now: Instant) -> Result<()> {
-        if now < self.switching.overlay_refresh {
+        // Only defer repainting. An executing release must always reconcile,
+        // even when a subsequent gesture has already queued Return.
+        if now < self.switching.overlay_refresh || self.switching.confirmation_pending() {
             return Ok(());
         }
         self.refresh_snapshot(now)?;
@@ -986,10 +1038,18 @@ impl App {
         if let Some(session) = self.switching.session_mut() {
             session.awaiting_close(now);
         }
+        let previous = self
+            .switching
+            .session()
+            .and_then(Session::highlight_identity);
+        let revision = self.tracker.revision();
         match self.switching.refresh_session(&self.tracker, &self.history) {
             SessionRefresh::Inactive | SessionRefresh::RevisionUnchanged => return Ok(()),
             SessionRefresh::EntriesUnchanged => {}
             SessionRefresh::SnapshotChanged(session) => {
+                if previous != session.highlight_identity() {
+                    self.ui.replace_highlight(revision);
+                }
                 if let Err(error) = self.ui.update_snapshot(session) {
                     // Subsequent index-only selections require this exact snapshot.
                     return self
