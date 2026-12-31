@@ -54,6 +54,7 @@ extension Message {
     try send(.requestAccessibility)
     try send(.requestInputMonitoring)
     try send(.requestFaviconAccess)
+    try send(.resetPermissions)
     try send(.quit)
   }
 

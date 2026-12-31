@@ -1,10 +1,12 @@
 use accessibility_sys::{
     AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt,
 };
+use anyhow::{Context, Result, ensure};
 use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::string::CFString;
+use std::process::{Command, Output};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -40,6 +42,19 @@ pub struct Permissions {
 }
 
 impl Permissions {
+    pub fn reset(execute: impl FnOnce(&mut Command) -> std::io::Result<Output>) -> Result<()> {
+        let output =
+            execute(Command::new("/usr/bin/tccutil").args(["reset", "All", "local.tiny-switcher"]))
+                .context("Cannot run tccutil")?;
+        ensure!(
+            output.status.success(),
+            "tccutil failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(())
+    }
+
     pub fn read() -> Self {
         Self {
             accessibility: unsafe { AXIsProcessTrusted() },

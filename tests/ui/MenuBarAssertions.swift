@@ -2,6 +2,35 @@ import AppKit
 import ServiceManagement
 
 extension SwitcherUI {
+  func testPermissionReset() throws {
+    var sent: [Data] = []
+    var response = NSApplication.ModalResponse.alertFirstButtonReturn
+    var confirmations = 0
+    let bar = MenuBarController(
+      capture: FixtureCapture(), loginItem: FixtureLoginItem(), pasteboard: .general,
+      openURL: { _ in false }, output: ResponseOutput(write: { sent.append($0) }),
+      confirmReset: { alert in
+        confirmations += 1
+        guard alert.buttons.count == 2, alert.buttons[0].keyEquivalent == "\r",
+          !alert.buttons[0].hasDestructiveAction, alert.buttons[1].hasDestructiveAction,
+          alert.buttons[1].keyEquivalent.isEmpty
+        else { return .abort }
+        return response
+      }, onNotice: { _ in })
+    guard let menu = bar.status.menu,
+      let item = menu.item(withTitle: "Remove All Permissions...")
+    else { throw UiError("Permission reset is missing from the menu") }
+    menu.performActionForItem(at: menu.index(of: item))
+    guard confirmations == 1, sent.isEmpty, bar.notice.isHidden else {
+      throw UiError("Cancelling permission removal changed the app")
+    }
+    response = .alertSecondButtonReturn
+    menu.performActionForItem(at: menu.index(of: item))
+    guard confirmations == 2, sent == [Data("RESET_PERMISSIONS\n".utf8)] else {
+      throw UiError("Permission removal did not require explicit confirmation")
+    }
+  }
+
   func testProjectPage() throws {
     var opened: [URL] = []
     var succeeds = true

@@ -275,6 +275,7 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
         Event::RequestPermission(Permission::InputMonitoring)
     ));
     assert!(matches!(next()?, Event::RequestFaviconAccess));
+    assert!(matches!(next()?, Event::ResetPermissions));
     assert!(matches!(next()?, Event::UiClosed));
     fixture.ui.as_mut().unwrap().shutdown()?;
     Ok(())

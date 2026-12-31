@@ -195,7 +195,8 @@ struct MouseAction: Encodable {
 }
 
 enum UiResponse {
-  case ready, requestAccessibility, requestInputMonitoring, requestFaviconAccess, quit
+  case ready, requestAccessibility, requestInputMonitoring, requestFaviconAccess, resetPermissions,
+    quit
   case loginItemUnregistered
   case mouse(MouseAction)
   case layout(LayoutResponse)
@@ -210,6 +211,7 @@ enum UiResponse {
     case .requestAccessibility: data = Data("REQUEST_ACCESSIBILITY".utf8)
     case .requestInputMonitoring: data = Data("REQUEST_INPUT_MONITORING".utf8)
     case .requestFaviconAccess: data = Data("REQUEST_FAVICON_ACCESS".utf8)
+    case .resetPermissions: data = Data("RESET_PERMISSIONS".utf8)
     case .quit: data = Data("QUIT".utf8)
     case .loginItemUnregistered: data = Data("LOGIN_ITEM_UNREGISTERED".utf8)
     case .mouse(let action): data = try JSONEncoder().encode(action)

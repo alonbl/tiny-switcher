@@ -154,6 +154,7 @@ impl Response {
         Ok(match line {
             "READY" => Self::Ready,
             "QUIT" => Self::Quit,
+            "RESET_PERMISSIONS" => Self::Event(Event::ResetPermissions),
             "REQUEST_FAVICON_ACCESS" => Self::Event(Event::RequestFaviconAccess),
             "REQUEST_ACCESSIBILITY" => {
                 Self::Event(Event::RequestPermission(Permission::Accessibility))

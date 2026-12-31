@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn permission_reset_is_app_scoped_and_reports_refusal() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+
+    for code in [0, 1] {
+        let result = Permissions::reset(|command| {
+            assert_eq!(command.get_program(), "/usr/bin/tccutil");
+            assert!(
+                command
+                    .get_args()
+                    .eq(["reset", "All", "local.tiny-switcher"])
+            );
+            Ok(Output {
+                status: ExitStatus::from_raw(code << 8),
+                stdout: vec![],
+                stderr: b"Fixture refusal".to_vec(),
+            })
+        });
+        if code == 0 {
+            result.unwrap();
+        } else {
+            assert!(result.unwrap_err().to_string().contains("Fixture refusal"));
+        }
+    }
+}
+
+#[test]
 fn only_an_overlapping_foreign_window_above_the_visible_target_needs_a_raise() {
     use crate::native::inventory::covered_in_order;
     use core_graphics::geometry::{CGPoint, CGRect, CGSize};

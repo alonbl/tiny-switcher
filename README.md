@@ -102,6 +102,11 @@ appears only when granted or needed for hotkeys. For **Browser favicons:
 Full Disk Access...**, the checkmark means tiny-switcher can read Safari's
 favicon cache, not that it has verified unrestricted disk access.
 
+**Remove All Permissions...** asks for confirmation before resetting macOS
+privacy decisions for tiny-switcher only. **Remove Permissions and Quit**
+leaves the app installed and does not change Launch at Login. Reopening
+tiny-switcher may prompt you for access again.
+
 Automatic startup is off by default. Enable **Launch at Login** in the app menu
 to start tiny-switcher when you log in; disable it to stop automatic startup.
 A checkmark means enabled; a mixed mark means macOS approval is still needed.

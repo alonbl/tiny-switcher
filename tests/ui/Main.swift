@@ -79,6 +79,7 @@ struct Main {
         try await ui.testCopyVersionInformation()
         try ui.testProjectPage()
         try ui.testPermissionMenu()
+        try ui.testPermissionReset()
         try await ui.testPreviewPermissionRequest()
         try ui.testLoginItem()
         try WindowCard.testWindowStates()

@@ -93,6 +93,7 @@ pub(crate) enum Event {
     ApplicationsChanged,
     Terminated(i32),
     RequestPermission(native::Permission),
+    ResetPermissions,
     Discovered(Vec<discovery::RemoteWindow>),
     DiscoveryFinished {
         more: bool,
@@ -149,6 +150,16 @@ struct App {
 }
 
 impl App {
+    fn reset_permissions(&mut self) -> Result<()> {
+        match native::Permissions::reset(std::process::Command::output) {
+            Ok(()) => STOP.store(true, Ordering::Relaxed),
+            Err(error) => self
+                .ui
+                .notice(&format!("Cannot remove permissions: {error:#}"))?,
+        }
+        Ok(())
+    }
+
     fn stopping(&self) -> bool {
         STOP.load(Ordering::Relaxed) || self.ui.closed()
     }
@@ -530,6 +541,7 @@ impl App {
             }
             Event::UiClosed => return Ok(false),
             Event::RequestPermission(permission) => permission.request(),
+            Event::ResetPermissions => self.reset_permissions()?,
             Event::Discovered(windows) => self.discovered(windows),
             Event::DiscoveryFinished { more } => self.discovery_finished(more, Instant::now()),
             Event::ReopenFinished(generation, error) => {
@@ -759,6 +771,12 @@ fn acquire_input(
             match event {
                 Event::UiClosed => return Ok(None),
                 Event::RequestPermission(permission) => permission.request(),
+                Event::ResetPermissions => {
+                    app.reset_permissions()?;
+                    if app.stopping() {
+                        return Ok(None);
+                    }
+                }
                 Event::RequestFaviconAccess => app.browser_icons.request_access()?,
                 Event::Favicons(loaded) => app.browser_icons.loaded(&mut app.ui, loaded)?,
                 _ => {}

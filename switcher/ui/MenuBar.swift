@@ -26,17 +26,21 @@ final class MenuBarController: NSObject, NSMenuDelegate {
   private let capture: any WindowCapturing
   private(set) var previewPermissionTask: Task<Void, Never>?
   private let openURL: (URL) -> Bool
+  private let confirmReset: (NSAlert) -> NSApplication.ModalResponse
   private let output: ResponseOutput
   private let onNotice: (String?) -> Void
 
   init(
     capture: any WindowCapturing, loginItem: any LoginItemManaging, pasteboard: NSPasteboard,
-    openURL: @escaping (URL) -> Bool, output: ResponseOutput, onNotice: @escaping (String?) -> Void
+    openURL: @escaping (URL) -> Bool, output: ResponseOutput,
+    confirmReset: @escaping (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() },
+    onNotice: @escaping (String?) -> Void
   ) {
     self.capture = capture
     self.loginItem = loginItem
     self.pasteboard = pasteboard
     self.openURL = openURL
+    self.confirmReset = confirmReset
     self.output = output
     self.onNotice = onNotice
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -77,6 +81,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     faviconPermission.target = self
     faviconPermission.toolTip = "Checked when tiny-switcher can read Safari's favicon cache."
     menu.addItem(faviconPermission)
+    let reset = menu.addItem(
+      withTitle: "Remove All Permissions...", action: #selector(removePermissions),
+      keyEquivalent: "")
+    reset.target = self
     menu.addItem(.separator())
     launchAtLogin.action = #selector(toggleLaunchAtLogin)
     launchAtLogin.target = self
@@ -236,6 +244,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     else {
       log("Cannot open \(pane) settings")
       return
+    }
+  }
+
+  @objc private func removePermissions() {
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "Remove all privacy permissions for tiny-switcher?"
+    alert.informativeText = """
+      tiny-switcher will quit. You'll need to grant access again the next time you use it. \
+      Other apps and Launch at Login won't be affected.
+      """
+    alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+    let remove = alert.addButton(withTitle: "Remove Permissions and Quit")
+    remove.hasDestructiveAction = true
+    remove.keyEquivalent = ""
+    guard confirmReset(alert) == .alertSecondButtonReturn else { return }
+    if output.send(.resetPermissions) {
+      showNotice("Removing tiny-switcher permissions...")
     }
   }
 
