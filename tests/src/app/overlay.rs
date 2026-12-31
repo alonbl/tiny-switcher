@@ -1,4 +1,5 @@
 use super::*;
+use crate::input::key;
 
 #[test]
 fn refresh_shortens_large_labels_but_retires_an_unrepresentable_snapshot() {
@@ -252,12 +253,14 @@ fn tapped_command_w_closes_the_window_presented_by_swift() {
     expect_layout(&mut app, &events);
     expect_layout(&mut app, &events);
     expect_selection(&app, &events, 20);
-    app.apply_input(Input::fixture_command_w(1)).unwrap();
+    app.apply_input(Input::fixture_command_key(key::TAB, key::W, 1))
+        .unwrap();
     unsafe extern "C" {
         fn mach_absolute_time() -> u64;
     }
     for timestamp in [unsafe { mach_absolute_time() }, 0] {
-        let close = Input::fixture_command_w(timestamp);
+        let close = Input::fixture_command_key(key::TAB, key::W, timestamp);
+        assert_eq!(close.action, Action::CloseSelected);
         assert_eq!(
             app.apply_input(close).unwrap_err().to_string(),
             "Selected window 20 has closed"
@@ -266,9 +269,10 @@ fn tapped_command_w_closes_the_window_presented_by_swift() {
 }
 
 #[test]
-fn first_shortcut_prepares_and_reveals_the_previous_window_in_swift() {
-    for mode in [Mode::AllWindows, Mode::AppWindows] {
+fn command_escape_dismisses_the_previous_window_highlight_without_switching() {
+    for (mode, shortcut) in [(Mode::AllWindows, key::TAB), (Mode::AppWindows, key::GRAVE)] {
         let (_directory, events, mut app) = make_fixture(true);
+        let original = app.history.current_focus();
         app.action(Action::Cycle(mode, CycleDirection::Forward))
             .unwrap();
         expect_layout(&mut app, &events);
@@ -280,7 +284,13 @@ fn first_shortcut_prepares_and_reveals_the_previous_window_in_swift() {
             )
             .unwrap();
         expect_selection(&app, &events, 20);
-        app.action(Action::Cancel).unwrap();
+        let cancel = Input::fixture_command_key(shortcut, key::ESCAPE, 0);
+        assert_eq!(cancel.action, Action::Cancel);
+        app.apply_input(cancel).unwrap();
+        assert!(!app.ui.visible());
+        assert!(!app.switching.active());
+        app.action(Action::Commit).unwrap();
+        assert_eq!(app.history.current_focus(), original);
     }
 }
 

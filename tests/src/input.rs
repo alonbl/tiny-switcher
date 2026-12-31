@@ -1,7 +1,7 @@
 use super::*;
 
 impl Input {
-    pub(crate) fn fixture_command_w(timestamp: u64) -> Self {
+    pub(crate) fn fixture_command_key(shortcut: i64, key: i64, timestamp: u64) -> Self {
         use core_graphics::{
             event::{CGEvent, CGEventFlags},
             event_source::{CGEventSource, CGEventSourceStateID},
@@ -16,7 +16,7 @@ impl Input {
             sender,
             tap: ptr::null_mut(),
         };
-        for code in [key::TAB, key::W] {
+        for code in [shortcut, key] {
             let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
             let event = CGEvent::new_keyboard_event(source, code as u16, true).unwrap();
             event.set_flags(CGEventFlags::CGEventFlagCommand);
@@ -40,9 +40,12 @@ impl Input {
             }))
         ));
         let Event::Input(input) = receiver.try_recv().unwrap() else {
-            panic!("Cmd-W did not reach the switcher");
+            panic!("Command shortcut did not reach the switcher");
         };
-        assert_eq!(input.action, Action::CloseSelected);
+        if key == key::ESCAPE {
+            assert_eq!(state.keys.handle(KEY_UP, key, CMD), (true, None));
+            assert_eq!(state.keys.handle(FLAGS_CHANGED, 55, 0), (false, None));
+        }
         input
     }
 }

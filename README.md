@@ -21,7 +21,9 @@ maintenance. Licensed under the [BSD 3-Clause License](LICENSE).
   windows appear separately; browser tabs are not separate windows. Apps with
   no accessible windows retain one application entry.
 - **Cmd-\`** (the physical grave key): windows of the frontmost application.
-- **Shift:** reverse direction. **Escape:** cancel. Release **Command** to switch.
+- **Shift:** reverse direction. Release **Command** to switch.
+- **Cmd-Esc:** press **Escape** while holding **Command** to dismiss the
+  switcher without changing the active window. You can then release Command.
 - The overlay appears only after holding **Command** for more than **200 ms**
   after the first switching shortcut. A quicker release switches without
   displaying the overlay; further cycling does not restart the delay.

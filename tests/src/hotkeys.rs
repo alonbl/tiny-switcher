@@ -228,12 +228,16 @@ fn key_release_stops_repeat_but_command_release_commits() {
 
 #[test]
 fn cancellation_does_not_commit_on_release_or_repeat() {
-    for id in [10, 14] {
+    for (id, expected) in [
+        (10, Action::Cancel),
+        (11, Action::Cancel),
+        (14, Action::Confirm),
+    ] {
         let mut hold = Hold::default();
         let now = Instant::now();
         let interval = Duration::from_millis(30);
         hold.press(1, now, interval);
-        assert_eq!(hold.press(id, now, interval), action(id));
+        assert_eq!(hold.press(id, now, interval), Some(expected));
         assert_eq!(hold.poll(0, now + interval, interval), None);
     }
 }
