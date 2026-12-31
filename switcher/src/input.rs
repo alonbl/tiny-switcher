@@ -143,6 +143,7 @@ pub enum Action {
     Commit,
     Cancel,
     CloseRequested,
+    CloseSelected,
     Confirm,
 }
 
@@ -176,6 +177,15 @@ impl Input {
 
     pub fn is_cancelled(self) -> bool {
         self.sequence <= cancelled_through()
+    }
+
+    pub(crate) fn with_event_time(mut self, event_ns: u64) -> Self {
+        // Untimed Cmd-W events keep the uptime sampled at input, not at queue replay.
+        if self.action == Action::Confirm || (self.action == Action::CloseSelected && event_ns != 0)
+        {
+            self.uptime_ns = event_ns;
+        }
+        self
     }
 }
 
@@ -296,6 +306,9 @@ impl Keys {
         if kind == KEY_DOWN && !autorepeat {
             // A physical press supersedes a release missed while the tap was asleep.
             self.release(key);
+        } else if kind == KEY_DOWN && key == key::W && self.suppresses_input() {
+            self.swallow(key);
+            return (true, None);
         }
         self.handle(kind, key, flags)
     }
@@ -344,11 +357,14 @@ impl Keys {
             };
             return (true, Some(action));
         }
-        if !self.suppresses_input()
-            && key == key::W
-            && flags & CMD != 0
-            && flags & (SHIFT | OTHER_MODIFIERS) == 0
-        {
+        if key == key::W && flags & CMD != 0 && flags & (SHIFT | OTHER_MODIFIERS) == 0 {
+            if self.suppresses_input() {
+                if self.swallowed.contains(&key) || self.forwarded.contains(&key) {
+                    return (true, None);
+                }
+                self.swallow(key);
+                return (true, Some(Action::CloseSelected));
+            }
             self.forwarded.insert(key);
             return (false, Some(Action::CloseRequested));
         }
@@ -415,7 +431,34 @@ unsafe extern "C" {
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
 }
 
+#[repr(C)]
+struct MachTimebase {
+    numer: u32,
+    denom: u32,
+}
+
+impl MachTimebase {
+    fn read() -> Result<Self> {
+        unsafe extern "C" {
+            fn mach_timebase_info(info: *mut MachTimebase) -> i32;
+        }
+        let mut info = Self { numer: 0, denom: 0 };
+        let status = unsafe { mach_timebase_info(&mut info) };
+        anyhow::ensure!(
+            status == 0 && info.numer != 0 && info.denom != 0,
+            "Cannot obtain Mach timebase: {status}"
+        );
+        Ok(info)
+    }
+
+    fn uptime_ns(&self, ticks: u64) -> Result<u64> {
+        let ns = u128::from(ticks) * u128::from(self.numer) / u128::from(self.denom);
+        Ok(u64::try_from(ns)?)
+    }
+}
+
 struct TapState {
+    timebase: MachTimebase,
     keys: Keys,
     sender: SyncSender<Event>,
     tap: CFMachPortRef,
@@ -428,10 +471,11 @@ impl TapState {
             .map_err(|_| anyhow!("Cannot queue event tap diagnostic"))
     }
 
-    fn send(&mut self, action: Action, event_ns: u64) -> Result<()> {
+    fn send(&mut self, action: Action, event_ticks: u64) -> Result<()> {
         let mut input = self.keys.input(action)?;
-        if action == Action::Confirm {
-            input.uptime_ns = event_ns;
+        if matches!(action, Action::Confirm | Action::CloseSelected) {
+            // HID key timestamps are Mach ticks; Swift reports CLOCK_UPTIME_RAW in ns.
+            input = input.with_event_time(self.timebase.uptime_ns(event_ticks)?);
         }
         if action == Action::CloseRequested {
             match crate::native::foreground_pid_at_press() {
@@ -527,9 +571,11 @@ extern "C" fn callback(
 }
 
 pub fn start(sender: SyncSender<Event>) -> Result<Option<JoinHandle<()>>> {
+    let timebase = MachTimebase::read()?;
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || unsafe {
         let mut state = Box::new(TapState {
+            timebase,
             keys: Keys::default(),
             sender,
             tap: ptr::null_mut(),

@@ -38,6 +38,7 @@ const CONTROLS: [(i64, Action); 6] = [
     (key::DOWN, Action::Navigate(Direction::Down)),
     (key::UP, Action::Navigate(Direction::Up)),
 ];
+const CLOSE_SELECTED: u32 = FIRST_CONTROL + (CONTROLS.len() * MODIFIERS.len()) as u32;
 
 #[repr(C)]
 #[derive(Default)]
@@ -96,6 +97,9 @@ pub fn command_down() -> bool {
 }
 
 fn action(id: u32) -> Option<Action> {
+    if id == CLOSE_SELECTED {
+        return Some(Action::CloseSelected);
+    }
     if id < FIRST_CONTROL {
         let &(_, mode, direction) = SWITCHES.get(id.checked_sub(1)? as usize)?;
         return Some(Action::Cycle(mode, direction));
@@ -116,7 +120,7 @@ impl Hold {
     fn press(&mut self, id: u32, now: Instant, delay: Duration) -> Option<Action> {
         let action = action(id)?;
         match action {
-            Action::Cycle(..) => self.active = true,
+            Action::Cycle(..) | Action::CloseSelected => self.active = true,
             // Command variants have odd IDs; the selection may have begun through the tap.
             Action::Navigate(_) => self.active |= id % 2 == 1,
             _ => self.cancel(),
@@ -189,12 +193,7 @@ impl State {
 
     fn send(&mut self, action: Action, event_ns: Option<u64>) {
         let input = if let Some(time) = event_ns {
-            Input::new(action).map(|mut input| {
-                if action == Action::Confirm {
-                    input.uptime_ns = time;
-                }
-                input
-            })
+            Input::new(action).map(|input| input.with_event_time(time))
         } else {
             self.latest_input
                 .map(|input| Input { action, ..input })
@@ -357,6 +356,8 @@ impl Hotkeys {
         state.poll();
         let controls_needed = overlay_open || state.hold.active;
         if controls_needed && self.controls.is_empty() {
+            self.controls
+                .push(register(CLOSE_SELECTED, key::W.try_into()?, CARBON_CMD)?);
             for (control, (key, _)) in CONTROLS.into_iter().enumerate() {
                 let base = FIRST_CONTROL + (control * MODIFIERS.len()) as u32;
                 for (index, modifiers) in MODIFIERS.into_iter().enumerate() {

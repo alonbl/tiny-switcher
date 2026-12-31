@@ -1,5 +1,52 @@
 use super::*;
 
+impl Input {
+    pub(crate) fn fixture_command_w(timestamp: u64) -> Self {
+        use core_graphics::{
+            event::{CGEvent, CGEventFlags},
+            event_source::{CGEventSource, CGEventSourceStateID},
+        };
+        unsafe extern "C" {
+            fn CGEventSetTimestamp(event: CGEventRef, timestamp: u64);
+        }
+        let (sender, receiver) = std::sync::mpsc::sync_channel(2);
+        let mut state = TapState {
+            timebase: MachTimebase::read().unwrap(),
+            keys: Keys::default(),
+            sender,
+            tap: ptr::null_mut(),
+        };
+        for code in [key::TAB, key::W] {
+            let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+            let event = CGEvent::new_keyboard_event(source, code as u16, true).unwrap();
+            event.set_flags(CGEventFlags::CGEventFlagCommand);
+            let raw = ptr::from_ref(&*event).cast_mut().cast();
+            unsafe { CGEventSetTimestamp(raw, timestamp) };
+            assert!(
+                callback(
+                    ptr::null_mut(),
+                    KEY_DOWN,
+                    raw,
+                    ptr::from_mut(&mut state).cast()
+                )
+                .is_null()
+            );
+        }
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Event::Input(Input {
+                action: Action::Cycle(..),
+                ..
+            }))
+        ));
+        let Event::Input(input) = receiver.try_recv().unwrap() else {
+            panic!("Cmd-W did not reach the switcher");
+        };
+        assert_eq!(input.action, Action::CloseSelected);
+        input
+    }
+}
+
 impl Keys {
     fn cancel_through(&mut self, sequence: InputSequence) {
         cancel_through(sequence);
@@ -25,6 +72,7 @@ fn mouse_downs_signal_user_interaction_without_consuming_the_click() {
 
     let (sender, receiver) = std::sync::mpsc::sync_channel(4);
     let mut state = TapState {
+        timebase: MachTimebase::read().unwrap(),
         keys: Keys::default(),
         sender,
         tap: ptr::null_mut(),
@@ -75,16 +123,20 @@ fn missed_command_release_is_recovered_once_for_the_original_hold() {
 fn tapped_return_preserves_press_time_across_delayed_delivery() {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let mut state = TapState {
+        timebase: MachTimebase {
+            numer: 125,
+            denom: 3,
+        },
         keys: Keys::default(),
         sender,
         tap: ptr::null_mut(),
     };
-    state.send(Action::Confirm, 123_000).unwrap();
+    state.send(Action::Confirm, 2_509_973_200_468).unwrap();
     assert!(matches!(
         receiver.try_recv(),
         Ok(Event::Input(Input {
             action: Action::Confirm,
-            uptime_ns: 123_000,
+            uptime_ns: 104_582_216_686_166,
             ..
         }))
     ));
@@ -94,6 +146,7 @@ fn tapped_return_preserves_press_time_across_delayed_delivery() {
 fn tap_diagnostics_never_wait_for_capacity() {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let state = TapState {
+        timebase: MachTimebase::read().unwrap(),
         keys: Keys::default(),
         sender,
         tap: ptr::null_mut(),
@@ -135,7 +188,10 @@ fn open_overlay_accepts_escape_and_return() {
     assert_eq!(keys.handle(11, 53, 0), (true, None));
     assert_eq!(keys.handle(10, 36, 0), (true, Some(Action::Confirm)));
     assert_eq!(keys.handle(11, 36, 0), (true, None));
-    assert_eq!(keys.handle(10, 13, CMD), (true, None));
+    assert_eq!(
+        keys.handle(10, 13, CMD),
+        (true, Some(Action::CloseSelected))
+    );
 }
 
 #[test]
@@ -305,7 +361,7 @@ fn arrows_navigate_and_other_keys_are_blocked_until_the_overlay_closes() {
         }
         assert_eq!(keys.handle(11, key, CMD), (true, None));
     }
-    for key in [12, 13, 49, 51] {
+    for key in [12, 49, 51] {
         assert_eq!(keys.handle(10, key, CMD), (true, None));
         assert_eq!(keys.handle(11, key, CMD), (true, None));
     }
@@ -502,6 +558,33 @@ fn command_w_is_observed_without_consuming_it_or_its_keyup() {
     assert_eq!(keys.handle(10, 13, CMD | OTHER_MODIFIERS), (false, None));
     keys.handle(10, 48, CMD);
     assert_eq!(keys.handle(10, 13, CMD), (true, None));
+}
+
+#[test]
+fn command_w_closes_once_per_press_without_ending_the_switch() {
+    let mut keys = Keys::default();
+    keys.handle(KEY_DOWN, key::TAB, CMD);
+    keys.set_overlay_open(true);
+    for flags in [0, CMD | SHIFT, CMD | OTHER_MODIFIERS] {
+        assert_eq!(
+            keys.handle_event(KEY_DOWN, key::W, flags, false),
+            (true, None)
+        );
+        assert_eq!(keys.handle(KEY_UP, key::W, flags), (true, None));
+    }
+    assert_eq!(keys.handle_event(KEY_DOWN, key::W, CMD, true), (true, None));
+    for _ in 0..2 {
+        assert_eq!(
+            keys.handle_event(KEY_DOWN, key::W, CMD, false),
+            (true, Some(Action::CloseSelected))
+        );
+        assert_eq!(keys.handle_event(KEY_DOWN, key::W, CMD, true), (true, None));
+        assert_eq!(keys.handle(KEY_UP, key::W, CMD), (true, None));
+    }
+    assert_eq!(
+        keys.handle(FLAGS_CHANGED, 55, 0),
+        (false, Some(Action::Commit))
+    );
 }
 #[test]
 fn tap_resuming_during_registered_discovery_waits_for_completion_or_cancel() {

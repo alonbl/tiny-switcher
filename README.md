@@ -40,6 +40,9 @@ maintenance. Licensed under the [BSD 3-Clause License](LICENSE).
   Selecting an app-only entry requests reopening, like clicking its Dock icon.
   The app decides whether to create a window. Finder remains included even
   when only its desktop is available.
+- **Cmd-W in the visible switcher:** clicks the highlighted tile's red **X**.
+  Keep holding Command to continue switching. Press W once per close;
+  holding W does not repeat.
 - **Cmd-W outside the switcher:** passes through to the app. If its last tracked
   window is confirmed closed within two seconds and no unresolved windows remain
   on other Spaces, focus moves to the most recently
@@ -218,8 +221,9 @@ one does not grant the other.
 - Password fields can enable macOS Secure Input. Switching shortcuts use
   registered hotkeys in that mode without reading protected typing. Ordinary
   key observation, including the Cmd-W handoff, remains unavailable. Registered
-  arrow, Escape and Return shortcuts still work, but protected typing cannot
-  be blocked and may reach the active app while the overlay is visible.
+  arrow, Escape, Return and in-switcher Cmd-W shortcuts still work, but
+  protected typing cannot be blocked and may reach the active app while
+  the overlay is visible.
 - Missing UI layout feedback cancels switching after two seconds and reports
   an error instead of leaving keyboard input blocked.
 - Quit tiny-switcher normally before replacing it. A restoration helper

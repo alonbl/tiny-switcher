@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+fn command_w_targets_only_the_presented_highlight_and_keeps_switching() {
+    let (_directory, _events, mut app) = fixture();
+    app.ui
+        .begin_session(app.switching.session().unwrap(), Instant::now())
+        .unwrap();
+    let generation = app.ui.generation();
+    let mut close = Input::new(Action::CloseSelected).unwrap();
+    close.uptime_ns = 100;
+    app.apply_input(close).unwrap();
+    app.switching.set_panel_frame([0., 0., 300., 200.], 101);
+    app.apply_input(close).unwrap();
+    close.uptime_ns = 102;
+    // The empty tracker identifies the requested window without closing real ones.
+    assert_eq!(
+        app.apply_input(close).unwrap_err().to_string(),
+        "Selected window 20 has closed"
+    );
+    app.action(Action::Navigate(Direction::Left)).unwrap();
+    app.ui.replace_highlight(3);
+    app.apply_input(close).unwrap();
+    app.ui.highlighted(generation, 3, 103);
+    app.apply_input(close).unwrap();
+    close.uptime_ns = 104;
+    assert_eq!(
+        app.apply_input(close).unwrap_err().to_string(),
+        "Selected window 10 has closed"
+    );
+    app.handle_input(close).unwrap();
+    assert!(app.ui.accepts(generation));
+    app.action(Action::Cancel).unwrap();
+    assert!(!app.ui.accepts(generation));
+}
+
+#[test]
+fn command_w_does_not_quit_an_app_that_replaced_the_selected_window() {
+    let (_directory, _events, mut app) = fixture();
+    let pid = i32::MAX;
+    app.switching.session_mut().unwrap().entries[1].pid = pid;
+    app.ui
+        .begin_session(app.switching.session().unwrap(), Instant::now())
+        .unwrap();
+    app.switching.set_panel_frame([0., 0., 300., 200.], 1);
+    app.tracker.fixture_windowless(pid, Some(42));
+    app.switching.overlay_revision = u64::MAX;
+    app.action(Action::CloseSelected).unwrap();
+    let session = app.switching.session().unwrap();
+    assert_eq!(session.highlight_identity(), Some((pid, None)));
+    assert!(!session.has_close_requests());
+}
+
+#[test]
+fn command_w_on_an_application_requests_normal_quit() {
+    let (_directory, _events, mut app) = fixture();
+    let pid = i32::MAX;
+    app.tracker.fixture_windowless(pid, Some(42));
+    let entries = candidates::collect(&app.tracker, Mode::AllWindows, None);
+    app.switching.set_session(Session::new(
+        Mode::AllWindows,
+        entries,
+        CycleDirection::Forward,
+        CurrentEntry::Absent,
+    ));
+    app.ui
+        .begin_session(app.switching.session().unwrap(), Instant::now())
+        .unwrap();
+    app.switching.set_panel_frame([0., 0., 300., 200.], 1);
+    let error = app.action(Action::CloseSelected).unwrap_err();
+    assert_eq!(error.to_string(), format!("Application {pid} has exited"));
+}
+
+#[test]
 fn early_arrows_and_cycles_commit_in_order_only_after_the_current_layout_arrives() {
     let (_directory, _events, mut app) = fixture();
     app.switching.set_session(Session::new(

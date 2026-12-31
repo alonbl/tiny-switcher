@@ -34,6 +34,26 @@ fn registered_shortcuts_route_both_modes_and_directions() {
 }
 
 #[test]
+fn registered_command_w_preserves_press_time_and_release_without_repeating() {
+    let (mut state, events) = registered_fixture();
+    let now = Instant::now();
+    state.press(1, now, 1);
+    next_input(&events);
+    state.press(CLOSE_SELECTED, now, 123);
+    let close = next_input(&events);
+    assert_eq!(close.action, Action::CloseSelected);
+    assert_eq!(close.uptime_ns, 123);
+    assert_eq!(
+        state.hold.poll(CMD, now + state.delay, state.interval),
+        None
+    );
+    assert_eq!(
+        state.hold.poll(0, now + state.delay, state.interval),
+        Some(Action::Commit)
+    );
+}
+
+#[test]
 fn quick_release_commits_once_even_without_modifier_events() {
     let mut hold = Hold::default();
     let now = Instant::now();

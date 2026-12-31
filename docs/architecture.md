@@ -144,7 +144,8 @@ The normal tap consumes switching chords before Carbon dispatch, avoiding
 duplicate steps. Carbon callbacks stay on the AppKit main thread; modifier
 state polling completes a Carbon-started selection when Command is released,
 including when release preceded callback delivery. Held shortcuts use macOS
-repeat timing. Arrow, Escape and Return registrations exist only during a selection.
+repeat timing. Arrow, Escape, Return and Cmd-W registrations exist only
+during a selection. Cmd-W never repeats or ends the gesture.
 The tap also checks modifier state every 100 ms during a hold. Two consecutive
 samples without Command recover a release lost when Secure Input began.
 After a left mouse-down during switching, subsequent input except Escape waits
@@ -162,8 +163,11 @@ Autorepeat retains its originating press's sequence. A valid tile selection
 retires older queued input and held shortcuts without cancelling newer presses.
 Consuming an older terminal action does not cancel a newer Carbon hold.
 When inventory changes replace the visible highlight, Swift acknowledges the
-snapshot revision after drawing the panel. Return cannot confirm a replacement
-before that acknowledgment or if the key press predates the draw. Command
+snapshot revision after drawing the panel. For Cmd-W and Return the core
+converts HID key timestamps from Mach ticks to uptime nanoseconds with
+`mach_timebase_info`. Carbon event times are already converted from seconds.
+Return cannot confirm a replacement before that acknowledgment or if the
+key press predates the draw. Command
 release retains its survivor policy, and clicks identify their own targets.
 Rust delays overlay presentation until Command remains held for more than 200 ms.
 Hidden `prepare` snapshots obtain the grid layout without showing the panel or
@@ -315,14 +319,19 @@ budget; AX reads have a 200 ms timeout. Input is processed between batches.
 The overlay skips rebuilding candidates when the tracker revision is unchanged.
 Successful tile close requests accelerate reconciliation until the target
 disappears, the session ends or two seconds elapse.
-The red X on an unresolved `[Application]` tile explicitly requests a normal
+Cmd-W uses the red X action for the highlighted tile. The press must follow
+panel presentation and any replacement highlight's draw receipt. The core
+rechecks the target after refreshing the snapshot rather than closing a
+replacement. The red X on an unresolved `[Application]` tile requests a normal
 app quit. The core ignores it if windows have replaced the app tile. A
 `[Closed]` tile sends a close instead, so a stale close cannot turn into an
 unconditional quit. Before quitting from that tile, the core rechecks the AX
 window list, focused and main windows, then refreshes WindowServer inventory.
-Partial or unavailable `AXWindows` lists cannot establish closure. The HID tap
-samples the foreground PID on Cmd-W using the legacy Process Manager calls
-`GetFrontProcess` and `GetProcessPID` without accessing AppKit. An unknown PID
+Partial or unavailable `AXWindows` lists cannot establish closure.
+
+Outside the switcher, the HID tap samples the foreground PID on Cmd-W using
+the legacy Process Manager calls `GetFrontProcess` and `GetProcessPID`
+without accessing AppKit. An unknown PID
 or a mismatch with the foreground app at delivery skips the handoff.
 Once the watched window closes, the tracker checks the source app's retained
 windows and enumerates its windows again. When enumeration and queued events

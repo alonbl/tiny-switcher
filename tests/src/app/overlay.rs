@@ -234,6 +234,38 @@ fn commit_reconciles_a_departed_app_before_the_overlay_refresh_deadline() {
 }
 
 #[test]
+fn tapped_command_w_closes_the_window_presented_by_swift() {
+    let (_directory, events, mut app) = make_fixture(true);
+    app.switching.set_session(Session::new(
+        Mode::AllWindows,
+        vec![entry(10), entry(20)],
+        CycleDirection::Forward,
+        CurrentEntry::Present,
+    ));
+    app.switching.overlay_revision = app.tracker.revision();
+    let session = app.switching.session().unwrap();
+    let now = Instant::now();
+    app.ui.begin_session(session, now).unwrap();
+    app.ui
+        .reveal(session, now + Duration::from_secs(1), true)
+        .unwrap();
+    expect_layout(&mut app, &events);
+    expect_layout(&mut app, &events);
+    expect_selection(&app, &events, 20);
+    app.apply_input(Input::fixture_command_w(1)).unwrap();
+    unsafe extern "C" {
+        fn mach_absolute_time() -> u64;
+    }
+    for timestamp in [unsafe { mach_absolute_time() }, 0] {
+        let close = Input::fixture_command_w(timestamp);
+        assert_eq!(
+            app.apply_input(close).unwrap_err().to_string(),
+            "Selected window 20 has closed"
+        );
+    }
+}
+
+#[test]
 fn first_shortcut_prepares_and_reveals_the_previous_window_in_swift() {
     for mode in [Mode::AllWindows, Mode::AppWindows] {
         let (_directory, events, mut app) = make_fixture(true);

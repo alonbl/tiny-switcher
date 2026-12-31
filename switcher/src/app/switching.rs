@@ -699,6 +699,7 @@ impl App {
             Action::CloseRequested => {
                 self.watch_close(input.close_pid, input.pressed_at, now, native::frontmost)
             }
+            Action::CloseSelected => self.close_selected(input.uptime_ns, now),
             Action::Cycle(mode, direction) => {
                 let result = self.cycle(mode, direction, input);
                 if self.switching.startup().is_none() {
@@ -800,6 +801,62 @@ impl App {
         Ok(())
     }
 
+    fn close_selected(&mut self, pressed_ns: u64, now: Instant) -> Result<()> {
+        if self.switching.committing()
+            || !self.ui.can_confirm(pressed_ns)
+            || self
+                .switching
+                .panel_frames
+                .front()
+                .is_none_or(|frame| frame.presented_ns > pressed_ns)
+        {
+            return Ok(());
+        }
+        let Some(entry) = self
+            .switching
+            .session()
+            .and_then(|session| session.entries.get(session.selected))
+        else {
+            return Ok(());
+        };
+        let target = (entry.pid, entry.window_id);
+        let command = if entry.window_id.is_none() && !entry.closed {
+            ui::MouseCommand::Quit
+        } else {
+            ui::MouseCommand::Close
+        };
+        // A refresh must not redirect a close to the next tile or turn it into a quit.
+        self.refresh_snapshot(now)?;
+        if let Some(session) = self.switching.session()
+            && session.highlight_identity() == Some(target)
+        {
+            self.close_tile(session.selected, command)?;
+        }
+        Ok(())
+    }
+
+    fn close_tile(&mut self, index: usize, command: ui::MouseCommand) -> Result<()> {
+        let Some(session) = self.switching.session_mut() else {
+            return Ok(());
+        };
+        let entry = &session.entries[index];
+        let pid = entry.pid;
+        match (command, entry.window_id) {
+            (ui::MouseCommand::Close, Some(id)) => self.tracker.close(WindowKey { pid, id }),
+            (ui::MouseCommand::Quit, None) => native::quit(pid),
+            (ui::MouseCommand::Close, None)
+                if entry.closed && self.tracker.confirm_windowless(pid)? =>
+            {
+                native::quit(pid)
+            }
+            _ => return Ok(()),
+        }?;
+        let now = Instant::now();
+        session.watch_close(index, now);
+        self.switching.overlay_refresh = now;
+        Ok(())
+    }
+
     pub(super) fn mouse_action(&mut self, action: ui::MouseAction) -> Result<()> {
         if !self.ui.accepts(action.generation) {
             eprintln!("tiny-switcher: ignoring mouse action from a retired overlay");
@@ -868,24 +925,7 @@ impl App {
                 self.request_commit(CommitIntent::Confirm, Instant::now())
             }
             ui::MouseCommand::Close | ui::MouseCommand::Quit => {
-                match (action.command, action.window_id) {
-                    (ui::MouseCommand::Close, Some(id)) => self.tracker.close(WindowKey {
-                        pid: action.pid,
-                        id,
-                    }),
-                    (ui::MouseCommand::Quit, None) => native::quit(action.pid),
-                    (ui::MouseCommand::Close, None)
-                        if session.entries[index].closed
-                            && self.tracker.confirm_windowless(action.pid)? =>
-                    {
-                        native::quit(action.pid)
-                    }
-                    _ => return Ok(()),
-                }?;
-                let now = Instant::now();
-                session.watch_close(index, now);
-                self.switching.overlay_refresh = now;
-                Ok(())
+                self.close_tile(index, action.command)
             }
         }
     }
@@ -931,6 +971,9 @@ impl App {
     pub(super) fn handle_input(&mut self, input: Input) -> Result<()> {
         if let Err(error) = self.apply_input(input) {
             eprintln!("tiny-switcher: {error:#}");
+            if input.action == Action::CloseSelected && self.switching.session().is_some() {
+                return self.ui.notice(&format!("{error:#}"));
+            }
             self.cancel_session(Some(&format!("{error:#}")))?;
         }
         Ok(())
