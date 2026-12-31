@@ -110,13 +110,18 @@ extension SwitcherUI {
     guard menuBar.inputPermission.isHidden else {
       throw UiError("Input Monitoring is shown before the core reports it is required")
     }
-    for required in [false, true, false, true] {
-      let data = Data(
-        "{\"command\":\"permissions\",\"input_monitoring_required\":\(required)}".utf8)
-      try receive(JSONDecoder().decode(Message.self, from: data))
+    for (control, listen, required) in [
+      (false, false, false), (true, false, true), (true, true, false), (false, false, false),
+    ] {
+      receive(
+        .permissions(
+          accessibility: control, listenAccess: listen, inputMonitoringRequired: required))
       receive(.hide)
-      guard menuBar.inputPermission.isHidden == !required, !overlay.panel.isVisible else {
-        throw UiError("Permission update did not preserve conditional menu visibility")
+      guard menuBar.controlPermission.state == (control ? .on : .off),
+        menuBar.inputPermission.state == (listen ? .on : .off),
+        menuBar.inputPermission.isHidden == !(required || listen), !overlay.panel.isVisible
+      else {
+        throw UiError("Permission checkmarks or Input Monitoring visibility are stale")
       }
     }
     do {
@@ -139,7 +144,7 @@ extension SwitcherUI {
           openedBeforeRequestCompleted || !fixture.accessRequestCompleted
         settings.append(url)
         return true
-      })
+      }, responseOutput: { _ in })
     ui.menuBar.enablePreviews()
     ui.menuBar.enablePreviews()
     await ui.menuBar.previewPermissionTask?.value
@@ -159,15 +164,20 @@ extension SwitcherUI {
     fixture.allowed = true
     ui.menuBar.enablePreviews()
     await ui.menuBar.previewPermissionTask?.value
-    guard settings.count == 3, fixture.requests.isEmpty,
+    guard settings.count == 3, fixture.requests.isEmpty, ui.menuBar.previewPermission.state == .on,
       ui.menuBar.notice.toolTip == "Screen Recording access is available."
     else { throw UiError("Preview permission setup captured content or misreported access") }
+    fixture.allowed = false
+    ui.menuBar.menuWillOpen(NSMenu())
+    guard ui.menuBar.previewPermission.state == .off, fixture.accessRequests == 3 else {
+      throw UiError("Opening the menu did not reflect revoked screen access without prompting")
+    }
   }
 
   func testLoginItem() throws {
     let fixture = FixtureLoginItem()
     try fixture.disable()
-    let ui = SwitcherUI(capture: FixtureCapture(), loginItem: fixture)
+    let ui = SwitcherUI(capture: FixtureCapture(), loginItem: fixture, responseOutput: { _ in })
     guard fixture.registrations == 0, fixture.removals == 0,
       ui.menuBar.launchAtLogin.state == .off, ui.menuBar.loginSettings.isHidden
     else { throw UiError("Launch at login was changed without opting in") }

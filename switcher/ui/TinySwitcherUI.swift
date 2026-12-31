@@ -49,8 +49,10 @@ final class SwitcherUI: NSObject, NSApplicationDelegate {
       overlay.hide()
       menuBar.clearNotice()
     case .resetPreviews: overlay.previews.resetPreviews()
-    case .permissions(let required):
-      menuBar.inputPermission.isHidden = !required
+    case .permissions(let accessibility, let listenAccess, let required):
+      menuBar.controlPermission.state = accessibility ? .on : .off
+      menuBar.inputPermission.state = listenAccess ? .on : .off
+      menuBar.inputPermission.isHidden = !required && !listenAccess
     case .error(let text):
       overlay.hide()
       menuBar.showNotice(text)

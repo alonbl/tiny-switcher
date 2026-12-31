@@ -97,6 +97,11 @@ A `-dirty` suffix indicates tracked changes at build time. Click the version
 row to copy those details for a bug report; the confirmation disappears after
 two seconds. **Project on GitHub...** opens this repository.
 
+A checkmark beside a permission means access is available. Input Monitoring
+appears only when granted or needed for hotkeys. For **Browser favicons:
+Full Disk Access...**, the checkmark means tiny-switcher can read Safari's
+favicon cache, not that it has verified unrestricted disk access.
+
 Automatic startup is off by default. Enable **Launch at Login** in the app menu
 to start tiny-switcher when you log in; disable it to stop automatic startup.
 A checkmark means enabled; a mixed mark means macOS approval is still needed.

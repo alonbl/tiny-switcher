@@ -37,7 +37,7 @@ enum Message: Decodable, Sendable {
     shortcutNS: UInt64? = nil, highlightRevision: UInt64? = nil)
   case hide
   case resetPreviews
-  case permissions(inputMonitoringRequired: Bool)
+  case permissions(accessibility: Bool, listenAccess: Bool, inputMonitoringRequired: Bool)
   case error(String)
   case notice(String)
   case pages(generation: UInt64, pages: [PageBinding])
@@ -53,6 +53,8 @@ enum Message: Decodable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case command, mode, selected, entries, message, pages, icons, available
+    case accessibility
+    case listenAccess = "listen_access"
     case inputMonitoringRequired = "input_monitoring_required"
     case shortcutNS = "shortcut_ns"
     case highlightRevision = "highlight_revision"
@@ -89,6 +91,8 @@ enum Message: Decodable, Sendable {
     case .resetPreviews: self = .resetPreviews
     case .permissions:
       self = .permissions(
+        accessibility: try values.decode(Bool.self, forKey: .accessibility),
+        listenAccess: try values.decode(Bool.self, forKey: .listenAccess),
         inputMonitoringRequired: try values.decode(Bool.self, forKey: .inputMonitoringRequired))
     case .error: self = .error(try values.decode(String.self, forKey: .message))
     case .notice: self = .notice(try values.decode(String.self, forKey: .message))

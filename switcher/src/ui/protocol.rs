@@ -44,6 +44,8 @@ pub(super) enum Message<'a> {
     Hide,
     Resetpreviews,
     Permissions {
+        accessibility: bool,
+        listen_access: bool,
         input_monitoring_required: bool,
     },
     Error {

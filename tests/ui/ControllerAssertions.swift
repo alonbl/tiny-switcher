@@ -22,6 +22,20 @@ extension SwitcherUI {
       throw UiError("Readiness bypassed the shared output or was sent twice")
     }
     guard let menu = ui.menuBar.status.menu else { throw UiError("Menu missing") }
+    ui.menuBar.menuWillOpen(menu)
+    guard output.last == Data("REQUEST_FAVICON_ACCESS\n".utf8),
+      let favicon = menu.item(withTitle: "Browser favicons: Full Disk Access...")
+    else {
+      throw UiError("Opening the menu did not check Safari cache access")
+    }
+    ui.receive(.faviconAccess(available: true))
+    guard favicon.state == .on, ui.menuBar.notice.isHidden, settings.isEmpty else {
+      throw UiError("Background cache check did not silently mark readable access")
+    }
+    ui.receive(.faviconAccess(available: false))
+    guard favicon.state == .off, ui.menuBar.notice.isHidden else {
+      throw UiError("Background cache check did not clear stale access")
+    }
     guard
       menu.item(withTitle: "Allow control of this Mac...")?.toolTip
         == "Turn on tiny-switcher under \(MenuBarController.controlSettingsName)."
@@ -43,7 +57,10 @@ extension SwitcherUI {
           throw UiError("Full Disk Access settings did not open on click")
         }
         ui.menuBar.reportFaviconAccess(true)
-        ui.menuBar.reportFaviconAccess(false)
+        guard item.state == .on, ui.menuBar.notice.toolTip == "Safari favicon cache is readable."
+        else {
+          throw UiError("Explicit cache check lost its result notice")
+        }
         guard settings.count == before + 1 else {
           throw UiError("Cache status reopened Full Disk Access settings")
         }

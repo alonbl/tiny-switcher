@@ -235,6 +235,8 @@ fn runtime_commands_and_responses_cross_the_swift_wire_boundary() -> Result<()> 
         },
         Message::Faviconaccess { available: true },
         Message::Permissions {
+            accessibility: true,
+            listen_access: false,
             input_monitoring_required: false,
         },
         Message::Resetpreviews,
@@ -291,6 +293,8 @@ fn swift_helper_accepts_fragmented_unicode_and_exits_on_eof() -> Result<()> {
     let ui = fixture.ui.as_mut().unwrap();
     for input_monitoring_required in [false, true] {
         ui.send(Message::Permissions {
+            accessibility: true,
+            listen_access: false,
             input_monitoring_required,
         })?;
     }

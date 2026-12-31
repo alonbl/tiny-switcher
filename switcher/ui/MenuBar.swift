@@ -6,8 +6,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
   let status: NSStatusItem
   let notice = NSMenuItem(title: "", action: nil, keyEquivalent: "")
   private(set) var noticeDismissalTask: Task<Void, Never>?
+  let controlPermission = NSMenuItem(
+    title: "Allow control of this Mac...", action: nil, keyEquivalent: "")
   let inputPermission = NSMenuItem(
     title: "Input Monitoring settings...", action: nil, keyEquivalent: "")
+  let previewPermission = NSMenuItem(
+    title: "Enable window previews...", action: nil, keyEquivalent: "")
+  private let faviconPermission = NSMenuItem(
+    title: "Browser favicons: Full Disk Access...", action: nil, keyEquivalent: "")
+  private var showFaviconResult = false
   let launchAtLogin = NSMenuItem(
     title: "Launch at Login", action: nil, keyEquivalent: "")
   let loginSettings = NSMenuItem(
@@ -55,22 +62,21 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     notice.isHidden = true
     menu.addItem(notice)
     menu.addItem(.separator())
-    let accessibility = menu.addItem(
-      withTitle: "Allow control of this Mac...", action: #selector(openAccessibility),
-      keyEquivalent: "")
-    accessibility.target = self
-    accessibility.toolTip = "Turn on tiny-switcher under \(Self.controlSettingsName)."
+    controlPermission.action = #selector(openAccessibility)
+    controlPermission.target = self
+    controlPermission.toolTip = "Turn on tiny-switcher under \(Self.controlSettingsName)."
+    menu.addItem(controlPermission)
     inputPermission.action = #selector(openInputMonitoring)
     inputPermission.target = self
     inputPermission.isHidden = true
     menu.addItem(inputPermission)
-    let permission = menu.addItem(
-      withTitle: "Enable window previews...", action: #selector(enablePreviews), keyEquivalent: "")
-    permission.target = self
-    let faviconPermission = menu.addItem(
-      withTitle: "Browser favicons: Full Disk Access...", action: #selector(openFaviconAccess),
-      keyEquivalent: "")
+    previewPermission.action = #selector(enablePreviews)
+    previewPermission.target = self
+    menu.addItem(previewPermission)
+    faviconPermission.action = #selector(openFaviconAccess)
     faviconPermission.target = self
+    faviconPermission.toolTip = "Checked when tiny-switcher can read Safari's favicon cache."
+    menu.addItem(faviconPermission)
     menu.addItem(.separator())
     launchAtLogin.action = #selector(toggleLaunchAtLogin)
     launchAtLogin.target = self
@@ -88,6 +94,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
   func menuWillOpen(_ menu: NSMenu) {
     refreshLoginItem()
+    previewPermission.state = capture.allowed ? .on : .off
+    output.send(.requestFaviconAccess)
   }
 
   @objc private func copyVersionInformation() {
@@ -174,11 +182,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
       defer { previewPermissionTask = nil }
       do {
         try await capture.requestAccess()
+        previewPermission.state = capture.allowed ? .on : .off
         showNotice(
-          capture.allowed
+          previewPermission.state == .on
             ? "Screen Recording access is available."
             : "Enable tiny-switcher in Screen Recording settings, then restart.")
       } catch {
+        previewPermission.state = capture.allowed ? .on : .off
         showNotice("Screen Recording request failed: \(error)")
       }
       openPrivacy("Privacy_ScreenCapture")
@@ -201,11 +211,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
   @objc private func openFaviconAccess() {
     guard output.send(.requestFaviconAccess) else { return }
+    showFaviconResult = true
     showNotice("Checking Safari favicon cache access...")
     openPrivacy("Privacy_AllFiles")
   }
 
   func reportFaviconAccess(_ available: Bool) {
+    faviconPermission.state = available ? .on : .off
+    guard showFaviconResult else { return }
+    showFaviconResult = false
     if available {
       showNotice("Safari favicon cache is readable.")
     } else {

@@ -112,7 +112,8 @@ shortcuts, mode changes, arrow navigation and early release.
   until it exits. File presence alone does not mean the app is running.
 - Rust prioritizes Accessibility setup, then attempts the actual active hotkey
   event tap. Passive-listening preflight does not gate that attempt. Input
-  Monitoring appears only if tap creation fails and listening access is denied;
+  Monitoring appears when listening access is granted or a failed tap
+  requires it. Rust reports both access checks to the menu;
   failed tap attempts are joined and retried at most every two seconds while
   permissions remain unchanged.
 

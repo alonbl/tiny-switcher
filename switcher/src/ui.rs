@@ -168,6 +168,8 @@ impl Ui {
     }
     pub fn permissions(&mut self, permissions: Permissions, tap_unavailable: bool) -> Result<()> {
         self.send(Message::Permissions {
+            accessibility: permissions.accessibility,
+            listen_access: permissions.listen_access,
             input_monitoring_required: permissions.missing_permission(tap_unavailable)
                 == Some(Permission::InputMonitoring),
         })
