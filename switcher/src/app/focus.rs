@@ -88,6 +88,7 @@ impl App {
     ) -> Result<()> {
         let mut failed = None;
         for key in newly_closed {
+            self.window_retired(key);
             self.switching
                 .navigation_pair
                 .take_if(|pair| pair.cursor == key || pair.sibling == key);

@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn newly_windowless_apps_follow_previous_closures_until_reactivated() {
+    let mut history = History::default();
+    let mut entries = [entry(1, 10), entry(2, 20), entry(3, 30)];
+    for app in &mut entries[..2] {
+        history.observe(app.pid, app.window_id);
+        history.forget_window(WindowKey {
+            pid: app.pid,
+            id: app.window_id.take().unwrap(),
+        });
+    }
+    history.order(&mut entries, history.current_focus());
+    assert_eq!(entries.each_ref().map(|app| app.pid), [3, 1, 2]);
+    history.observe(1, None);
+    history.order(&mut entries, history.current_focus());
+    assert_eq!(entries.each_ref().map(|app| app.pid), [1, 3, 2]);
+}
+
+#[test]
 fn resolving_loading_focus_does_not_promote_unfocused_siblings() {
     for wake in [false, true] {
         let mut history = History::default();
@@ -63,7 +81,7 @@ fn close_handoff_uses_window_lru_without_reopening_windowless_apps() {
     source.window_id = None;
     assert_eq!(
         history.next_window_after_close(1, vec![source.clone(), minimized.clone()]),
-        None
+        Some(WindowKey { pid: 2, id: 20 })
     );
     source.closed = true;
     assert_eq!(

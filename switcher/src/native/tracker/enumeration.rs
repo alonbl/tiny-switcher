@@ -202,6 +202,9 @@ impl Tracker {
         self.revision += u64::from(closed != self.app_windows_closed(pid));
         if let Some(reason) = task.repeat {
             self.queue_app(pid, reason);
+            if reason == EnumerationReason::CloseConfirmation {
+                self.prioritize_enumeration(pid);
+            }
         }
         false
     }
@@ -220,7 +223,7 @@ impl Tracker {
         // An enumeration already in progress may predate the close. queue_app
         // schedules another pass in that case, even for a readable application.
         self.queue_app(pid, EnumerationReason::CloseConfirmation);
-        self.prioritize_app(pid);
+        self.prioritize_enumeration(pid);
     }
 
     pub fn enumerating(&self, pid: i32) -> bool {

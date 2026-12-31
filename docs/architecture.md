@@ -336,7 +336,13 @@ or a mismatch with the foreground app at delivery skips the handoff.
 Once the watched window closes, the tracker checks the source app's retained
 windows and enumerates its windows again. When enumeration and queued events
 have drained, the core refreshes WindowServer inventory and selects a target
-in the same pass. Cancellation or the original two-second deadline ends the
+in the same pass. After a complete empty AX enumeration, unresolved surfaces
+can remain only if they predate the close and none are on screen. This
+handoff rule does not change the stricter `[Closed]` classification.
+If the tracked list is empty but AX is incomplete or surfaces still block
+activation, the core schedules another enumeration after 100 ms without
+extending the deadline.
+Cancellation or the original two-second deadline ends the
 handoff without abandoning the tracker's work.
 After blocking AX checks, the core rechecks the foreground PID, deadline,
 shutdown and queued events before restoring or activating the target.

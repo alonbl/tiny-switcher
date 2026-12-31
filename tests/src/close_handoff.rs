@@ -97,6 +97,109 @@ fn queued_activation_round_trip_cancels_handoff_without_recording_stale_focus() 
     assert!(app.pending_close.is_none());
 }
 
+#[test]
+fn mouse_handoff_waits_for_the_clicked_apps_last_window_to_retire() {
+    let (_directory, _events, mut app) = super::super::tests::fixture();
+    app.action(Action::Cancel).unwrap();
+    app.tracker.fixture_windows();
+    let pid = std::process::id() as i32;
+    let source = WindowKey {
+        pid: pid + 1,
+        id: 30,
+    };
+    app.tracker.fixture_close_source(source);
+    app.history.observe(pid, Some(20));
+    app.history.observe(source.pid, Some(source.id));
+    let now = Instant::now();
+    app.watch_mouse_close(now);
+    let poll = |app: &mut App| {
+        app.poll_close(
+            now,
+            || false,
+            || Ok(Some(source.pid)),
+            |_| panic!("ordinary clicks must not poll AX"),
+            |tracker| {
+                tracker.fixture_inventory(source.pid, None);
+                Ok(())
+            },
+            |_| panic!("no unresolved surfaces"),
+        )
+        .unwrap()
+        .map(|(_, target)| target)
+    };
+    assert_eq!(poll(&mut app), None);
+    assert!(!app.tracker.enumerating(source.pid));
+    app.tracker.fixture_close_window(source);
+    app.reconcile_closed_windows(vec![source], || Ok(Some(source.pid)))
+        .unwrap();
+    assert_eq!(poll(&mut app), None);
+    app.tracker.fixture_finish_enumeration(source.pid, true);
+    assert_eq!(poll(&mut app), Some(WindowKey { pid, id: 20 }));
+    assert_eq!(poll(&mut app), None);
+}
+
+#[test]
+fn command_w_hands_off_despite_existing_offscreen_surfaces_without_marking_app_closed() {
+    for (complete, visible) in [(true, false), (true, true), (false, false)] {
+        let (_directory, _events, mut app) = super::super::tests::fixture();
+        app.action(Action::Cancel).unwrap();
+        app.tracker.fixture_windows();
+        let pid = std::process::id() as i32;
+        let source = WindowKey {
+            pid: pid + 1,
+            id: 30,
+        };
+        app.tracker.fixture_close_source(source);
+        app.tracker.fixture_inventory(source.pid, Some(31));
+        app.history.observe(pid, Some(20));
+        app.history.observe(source.pid, Some(source.id));
+        let now = Instant::now();
+        app.watch_close(Some(source.pid), now, now, || Ok(Some(source.pid)))
+            .unwrap();
+        app.tracker.fixture_close_window(source);
+        app.reconcile_closed_windows(vec![source], || Ok(Some(source.pid)))
+            .unwrap();
+        let poll = |app: &mut App, at, visible| {
+            app.poll_close(
+                at,
+                || false,
+                || Ok(Some(source.pid)),
+                |_| panic!("already retired"),
+                |tracker| {
+                    tracker.fixture_inventory(source.pid, Some(31));
+                    Ok(())
+                },
+                |owner| {
+                    assert_eq!(owner, source.pid);
+                    Ok(visible)
+                },
+            )
+            .unwrap()
+            .map(|(_, target)| target)
+        };
+        assert_eq!(poll(&mut app, now, visible), None);
+        app.tracker.fixture_finish_enumeration(source.pid, complete);
+        assert_eq!(
+            poll(&mut app, now, visible),
+            (complete && !visible).then_some(WindowKey { pid, id: 20 })
+        );
+        if !complete || visible {
+            let retry = now + CLOSE_POLL;
+            assert_eq!(poll(&mut app, now, false), None);
+            assert!(!app.tracker.enumerating(source.pid));
+            assert_eq!(poll(&mut app, retry, false), None);
+            app.tracker.fixture_finish_enumeration(source.pid, true);
+            assert_eq!(
+                poll(&mut app, retry, false),
+                Some(WindowKey { pid, id: 20 })
+            );
+        }
+        assert!(app.pending_close.is_none());
+        assert!(!app.tracker.app_windows_closed(source.pid));
+        assert_eq!(app.history.current_focus(), Some((source.pid, None)));
+    }
+}
+
 fn start_close(app: &mut App, pressed: Instant) -> WindowKey {
     app.action(Action::Cancel).unwrap();
     app.tracker.fixture_windows();
@@ -121,6 +224,7 @@ fn start_close(app: &mut App, pressed: Instant) -> WindowKey {
                 Ok(live)
             },
             |_| panic!("inventory before confirmation"),
+            |_| panic!("visibility before confirmation"),
         )
         .unwrap()
     };
@@ -157,6 +261,7 @@ fn handoff_requests_the_previous_window_once_only_after_fresh_closure_evidence()
                     tracker.fixture_inventory(pid, unresolved);
                     Ok(())
                 },
+                |_| panic!("new surfaces must block handoff"),
             )
             .unwrap()
             .map(|(_, target)| target)
@@ -177,6 +282,11 @@ fn handoff_requests_the_previous_window_once_only_after_fresh_closure_evidence()
             poll(&mut app, false),
             (complete && unresolved.is_none()).then_some(previous)
         );
+        if !complete || unresolved.is_some() {
+            let deadline = pressed + CLOSE_CONFIRMATION_TIMEOUT;
+            assert_eq!(app.pending_close.as_ref().unwrap().deadline, deadline);
+            app.check_closed_window(deadline, || false).unwrap();
+        }
         assert!(app.pending_close.is_none());
         assert_eq!(poll(&mut app, false), None);
     }

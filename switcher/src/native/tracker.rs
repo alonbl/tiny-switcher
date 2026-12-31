@@ -174,6 +174,43 @@ impl Tracker {
         Ok(())
     }
 
+    pub fn surface_ids(&self, pid: i32) -> HashSet<u32> {
+        self.inventory
+            .candidates
+            .get(&pid)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn has_visible_surface(pid: i32) -> Result<bool> {
+        Ok(onscreen_inventory()?.candidates.contains_key(&pid))
+    }
+
+    pub fn ready_for_handoff(
+        &self,
+        pid: i32,
+        before: &HashSet<u32>,
+        visible: impl FnOnce(i32) -> Result<bool>,
+    ) -> Result<bool> {
+        if self.app_windows_closed(pid) {
+            return Ok(true);
+        }
+        // Apps can retain off-screen surfaces indefinitely. They prevent a
+        // [Closed] label, but need not keep keyboard focus in an empty app.
+        let Some(app) = self.apps.get(&pid) else {
+            return Ok(false);
+        };
+        if !app.windows_readable || !app.windows.is_empty() {
+            return Ok(false);
+        }
+        let existing = self.inventory.candidates.get(&pid).is_some_and(|ids| {
+            ids.iter().all(|&id| {
+                before.contains(&id) || self.closed_windows.contains(&WindowKey { pid, id })
+            })
+        });
+        Ok(existing && !visible(pid)?)
+    }
+
     pub fn resume(&mut self) {
         observers::reset_changes();
         self.metadata_retries.clear();

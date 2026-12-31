@@ -45,10 +45,16 @@ maintenance. Licensed under the [BSD 3-Clause License](LICENSE).
 - **Cmd-W in the visible switcher:** clicks the highlighted tile's red **X**.
   Keep holding Command to continue switching. Press W once per close;
   holding W does not repeat.
-- **Cmd-W outside the switcher:** passes through to the app. If its last tracked
-  window is confirmed closed within two seconds and no unresolved windows remain
-  on other Spaces, focus moves to the most recently
-  used remaining window of another app. It does not reopen windowless apps. Other key presses,
+- When an app loses its last tracked window, its app-only tile moves to the
+  bottom. If that window was highlighted, selection advances to the next
+  remaining window, wrapping to the first if needed.
+- **Outside the switcher:** Cmd-W passes through to the app. If Cmd-W or a
+  left click closes the foreground app's last tracked window within two
+  seconds, focus moves to the most recently used window of another app
+  after Accessibility confirms an empty window list. Pre-existing off-screen
+  surfaces can leave the app labeled **[Application]** without blocking this
+  switch. New or visible unresolved windows still block it.
+  It does not reopen windowless apps. Other key presses,
   mouse clicks, or switching apps cancel the pending handoff; save dialogs and
   cancelled closes do not cause a switch.
 - Click a preview or its app icon to switch on mouse-up. The red **X** closes

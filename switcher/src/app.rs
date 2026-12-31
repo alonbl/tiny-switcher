@@ -500,7 +500,11 @@ impl App {
             }
             Event::WorkspaceResumed => self.workspace_resumed(batch, native::frontmost()?),
             Event::LeftDown(sequence, timestamp, number, point) => {
+                let outside = !self.switching.active() && !self.awaiting_workspace_activation;
                 self.user_interaction(native::frontmost)?;
+                if outside {
+                    self.watch_mouse_close(Instant::now());
+                }
                 if let Err(error) = self.switching.pointer_down(
                     sequence,
                     timestamp,

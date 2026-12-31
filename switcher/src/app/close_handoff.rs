@@ -2,6 +2,7 @@ use super::App;
 use crate::model::{Mode, WindowKey};
 use crate::native;
 use anyhow::Result;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 const CLOSE_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(2);
@@ -13,13 +14,16 @@ mod tests;
 
 pub(super) struct PendingClose {
     window: native::Window,
+    surfaces: HashSet<u32>,
     stage: CloseStage,
     deadline: Instant,
 }
 
 enum CloseStage {
+    WaitingForRetirement,
     WaitingForClose { next_check: Instant },
     Reconciling,
+    RetryAt(Instant),
     Enumerating,
 }
 
@@ -30,6 +34,38 @@ impl PendingClose {
 }
 
 impl App {
+    pub(super) fn watch_mouse_close(&mut self, now: Instant) {
+        let Some((pid, _)) = self.history.current_focus() else {
+            return;
+        };
+        let Some(app) = self.tracker.apps.get(&pid) else {
+            return;
+        };
+        if let [window] = &app.windows[..] {
+            // Most clicks don't close anything. Wait for tracker evidence without AX polling.
+            self.pending_close = Some(PendingClose {
+                window: window.clone(),
+                surfaces: self.tracker.surface_ids(pid),
+                stage: CloseStage::WaitingForRetirement,
+                deadline: now + CLOSE_CONFIRMATION_TIMEOUT,
+            });
+        }
+    }
+
+    pub(super) fn window_retired(&mut self, key: WindowKey) {
+        if let Some(pending) = &mut self.pending_close
+            && pending.window.key == key
+            && matches!(
+                pending.stage,
+                CloseStage::WaitingForRetirement | CloseStage::WaitingForClose { .. }
+            )
+            && Instant::now() < pending.deadline
+        {
+            self.tracker.prioritize_close(key.pid);
+            pending.stage = CloseStage::Reconciling;
+        }
+    }
+
     pub(super) fn watch_close(
         &mut self,
         source_pid: Option<i32>,
@@ -54,6 +90,7 @@ impl App {
             eprintln!("tiny-switcher: watching Cmd-W closure of {:?}", window.key);
             self.pending_close = Some(PendingClose {
                 window: window.clone(),
+                surfaces: self.tracker.surface_ids(pid),
                 stage: CloseStage::WaitingForClose {
                     next_check: pressed_at + CLOSE_POLL,
                 },
@@ -74,6 +111,7 @@ impl App {
             native::frontmost,
             native::Window::is_live,
             native::Tracker::refresh_inventory,
+            native::Tracker::has_visible_surface,
         )?
         else {
             return Ok(());
@@ -102,6 +140,7 @@ impl App {
         frontmost: impl FnOnce() -> Result<Option<i32>>,
         is_live: impl FnOnce(&native::Window) -> Result<bool>,
         refresh_inventory: impl FnOnce(&mut native::Tracker) -> Result<()>,
+        visible: impl FnOnce(i32) -> Result<bool>,
     ) -> Result<Option<(PendingClose, WindowKey)>> {
         let Some(mut pending) = self.pending_close.take() else {
             return Ok(None);
@@ -110,7 +149,9 @@ impl App {
         if now >= pending.deadline {
             return Ok(None);
         }
-        if matches!(pending.stage, CloseStage::WaitingForClose { next_check } if now < next_check) {
+        if matches!(pending.stage, CloseStage::WaitingForRetirement)
+            || matches!(pending.stage, CloseStage::WaitingForClose { next_check } | CloseStage::RetryAt(next_check) if now < next_check)
+        {
             self.pending_close = Some(pending);
             return Ok(None);
         }
@@ -126,7 +167,9 @@ impl App {
                     pending.stage = CloseStage::Reconciling;
                 }
             }
-            CloseStage::Reconciling if !self.tracker.reconciling_pid(pid) => {
+            CloseStage::Reconciling | CloseStage::RetryAt(_)
+                if !self.tracker.reconciling_pid(pid) =>
+            {
                 self.tracker.queue_close_confirmation(pid);
                 pending.stage = CloseStage::Enumerating;
             }
@@ -136,11 +179,28 @@ impl App {
                 if self.stopping() || Instant::now() >= pending.deadline {
                     return Ok(None);
                 }
+                if !self
+                    .tracker
+                    .ready_for_handoff(pid, &pending.surfaces, visible)?
+                {
+                    if self
+                        .tracker
+                        .apps
+                        .get(&pid)
+                        .is_some_and(|app| app.windows.is_empty())
+                    {
+                        // AX retirement can precede both the final AX list and the
+                        // end of the WindowServer close animation.
+                        pending.stage = CloseStage::RetryAt(now + CLOSE_POLL);
+                        self.pending_close = Some(pending);
+                    }
+                    return Ok(None);
+                }
                 let entries = super::candidates::collect(&self.tracker, Mode::AllWindows, None);
                 return Ok(self
                     .history
                     .next_window_after_close(pid, entries)
-                    .map(|key| (pending, key)));
+                    .map(|target| (pending, target)));
             }
             _ => {}
         }

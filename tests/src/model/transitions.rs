@@ -139,6 +139,8 @@ fn cross_app_focus_bounces_do_not_enter_the_lru_round_trip() {
         let mut finder = entry(3, 30);
         finder.window_id = finder_window;
         let mut entries = vec![entry(1, 10), entry(2, 20), finder];
+        history.order(&mut entries, history.current_focus());
+        assert_eq!(entries[2].pid, 3);
 
         for (target, previous) in [
             (WindowKey { pid: 2, id: 20 }, WindowKey { pid: 1, id: 10 }),
@@ -220,7 +222,7 @@ fn closing_finder_then_round_tripping_keeps_its_placeholder_behind_both_windows(
     history.order(&mut entries, history.current_focus());
     assert_eq!(
         entries.iter().map(|entry| entry.pid).collect::<Vec<_>>(),
-        [2, 3, 1],
+        [2, 1, 3],
     );
 
     for target in [

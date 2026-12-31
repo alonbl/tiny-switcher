@@ -140,9 +140,30 @@ fn losing_the_selected_window_prefers_survivors_over_app_tiles_and_additions() {
     .unwrap();
     session.refresh(vec![entry(1, 10), placeholder.clone(), entry(3, 30)]);
     assert_eq!(session.commit_target().unwrap().window_id, Some(10));
-    session.step(CycleDirection::Forward);
+    assert_eq!(session.entries.last(), Some(&placeholder));
+    session.step(CycleDirection::Reverse);
     session.refresh(vec![placeholder, entry(3, 30)]);
     assert_eq!(session.commit_target().unwrap().pid, 2);
+}
+
+#[test]
+fn closing_the_last_tile_wraps_to_the_first_surviving_window() {
+    let mut session = Session::new(
+        Mode::AllWindows,
+        vec![entry(1, 10), entry(2, 20), entry(3, 30)],
+        CycleDirection::Reverse,
+        CurrentEntry::Present,
+    )
+    .unwrap();
+    let now = Instant::now();
+    session.watch_close(2, now);
+    assert!(session.defer_release_for_close(now));
+    let mut app = entry(3, 30);
+    app.window_id = None;
+    session.refresh(vec![app.clone(), entry(2, 20), entry(1, 10)]);
+    assert!(session.release_ready());
+    assert_eq!(session.commit_target(), Some(&entry(1, 10)));
+    assert_eq!(session.entries.last(), Some(&app));
 }
 
 #[test]

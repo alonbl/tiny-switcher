@@ -83,6 +83,7 @@ const TILE_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct History {
     clock: u64,
     apps: HashMap<i32, u64>,
+    demoted: Vec<i32>,
     loading: HashSet<i32>,
     startup_ranks: HashMap<WindowKey, u64>,
     representatives: HashMap<i32, u32>,
@@ -185,6 +186,7 @@ impl History {
         }
         self.representatives.remove(&pid);
         self.loading.remove(&pid);
+        self.demoted.retain(|&app| app != pid);
         self.current = Some((pid, window));
         self.clock += 1;
         self.apps.insert(pid, self.clock);
@@ -225,6 +227,7 @@ impl History {
         confirmed_windowless: impl Fn(i32) -> bool,
     ) {
         self.loading.retain(|&pid| !confirmed_windowless(pid));
+        self.demoted.retain(|&pid| windows(pid).next().is_none());
         self.representatives
             .retain(|&pid, id| windows(pid).eq([WindowKey { pid, id: *id }]));
         // Later focus promotes only that window; siblings retain the original rank.
@@ -282,6 +285,7 @@ impl History {
 
     pub fn forget(&mut self, pid: i32) -> Option<SessionGeneration> {
         self.apps.remove(&pid);
+        self.demoted.retain(|&app| app != pid);
         self.loading.remove(&pid);
         self.startup_ranks.retain(|key, _| key.pid != pid);
         self.representatives.remove(&pid);
@@ -293,6 +297,9 @@ impl History {
     }
 
     pub fn forget_window(&mut self, key: WindowKey) -> Option<SessionGeneration> {
+        if !self.demoted.contains(&key.pid) {
+            self.demoted.push(key.pid);
+        }
         self.startup_ranks.remove(&key);
         if self.representatives.get(&key.pid) == Some(&key.id) {
             self.representatives.remove(&key.pid);
@@ -308,7 +315,15 @@ impl History {
         self.startup_ranks.retain(|key, _| live.contains(key));
         self.representatives
             .retain(|&pid, id| live.contains(&WindowKey { pid, id: *id }));
-        self.windows.retain(|key, _| live.contains(key));
+        self.windows.retain(|key, _| {
+            if live.contains(key) {
+                return true;
+            }
+            if !self.demoted.contains(&key.pid) {
+                self.demoted.push(key.pid);
+            }
+            false
+        });
         if let Some((pid, Some(id))) = self.current
             && !live.contains(&WindowKey { pid, id })
         {
@@ -342,7 +357,12 @@ impl History {
                     }
                     _ => self.apps.get(&entry.pid).copied().unwrap_or(0),
                 };
-                (is_current, recency)
+                let bottom = if entry.window_id.is_none() {
+                    self.demoted.iter().position(|&pid| pid == entry.pid)
+                } else {
+                    None
+                };
+                (std::cmp::Reverse(bottom), is_current, recency)
             };
             rank(b)
                 .cmp(&rank(a))
@@ -355,7 +375,7 @@ impl History {
     pub fn next_window_after_close(&self, pid: i32, mut entries: Vec<Entry>) -> Option<WindowKey> {
         if !entries
             .iter()
-            .any(|entry| entry.pid == pid && entry.window_id.is_none() && entry.closed)
+            .any(|entry| entry.pid == pid && entry.window_id.is_none())
         {
             return None;
         }
@@ -661,6 +681,7 @@ impl Session {
             .collect();
         let mut slots: Vec<_> = (0..self.entries.len()).map(|_| None).collect();
         let mut additions = Vec::new();
+        let mut app_tiles = Vec::new();
         for update in updates {
             // The first newly resolved window inherits its app-only slot.
             let position = positions
@@ -668,6 +689,8 @@ impl Session {
                 .or_else(|| positions.remove(&(update.pid, None)));
             if let Some(index) = position {
                 slots[index] = Some(update);
+            } else if update.window_id.is_none() {
+                app_tiles.push(update);
             } else {
                 additions.push(update);
             }
@@ -679,7 +702,7 @@ impl Session {
         {
             // Only windows present in both snapshots can inherit a removed selection.
             let survivor = (old_selected..slots.len())
-                .chain((0..old_selected).rev())
+                .chain(0..old_selected)
                 .find(|&index| {
                     slots[index].is_some()
                         && self.entries[index].window_id.is_some()
@@ -704,6 +727,7 @@ impl Session {
             }
         }
         next.extend(additions);
+        next.extend(app_tiles);
         self.selected = self.selected.min(next.len().saturating_sub(1));
         let changed = next != self.entries || self.selected != old_selected;
         self.entries = next;
