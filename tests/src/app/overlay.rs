@@ -306,6 +306,75 @@ fn arrow_updates_the_prepared_swift_selection_without_rebuilding() {
 }
 
 #[test]
+fn grave_cycles_from_the_highlight_instead_of_the_frontmost_app() {
+    for (direction, expected) in [(CycleDirection::Forward, 30), (CycleDirection::Reverse, 10)] {
+        let (_directory, events, mut app) = make_fixture(true);
+        let front = std::process::id() as i32;
+        let mut original = entry(1);
+        original.pid = front;
+        let entries = vec![entry(10), original, entry(20), entry(30)];
+        let mut session = Session::new(
+            Mode::AllWindows,
+            entries,
+            CycleDirection::Forward,
+            CurrentEntry::Absent,
+        )
+        .unwrap();
+        session.select(2);
+        let now = Instant::now();
+        app.ui.begin_session(&session, now).unwrap();
+        app.switching.set_session(Some(session));
+        expect_layout(&mut app, &events);
+        let original = app.history.current_focus();
+        app.ui
+            .reveal(
+                app.switching.session().unwrap(),
+                now + Duration::from_secs(1),
+                true,
+            )
+            .unwrap();
+        expect_selection(&app, &events, 20);
+        app.action(Action::Cycle(Mode::AppWindows, direction))
+            .unwrap();
+        expect_layout(&mut app, &events);
+        expect_selection(&app, &events, expected);
+        let scoped = app.switching.session().unwrap();
+        assert_eq!(scoped.scope_pid, Some(42));
+        assert_eq!(scoped.entries, [entry(10), entry(20), entry(30)]);
+        assert_eq!(scoped.commit_target(), Some(&entry(expected)));
+        app.action(Action::Cancel).unwrap();
+        app.action(Action::Commit).unwrap();
+        assert_eq!(app.history.current_focus(), original);
+    }
+}
+
+#[test]
+fn grave_keeps_the_all_windows_overlay_on_an_app_only_highlight() {
+    let (_directory, events, mut app) = make_fixture(true);
+    let mut placeholder = entry(1);
+    placeholder.pid = 43;
+    placeholder.window_id = None;
+    let session = Session::new(
+        Mode::AllWindows,
+        vec![entry(10), placeholder.clone()],
+        CycleDirection::Forward,
+        CurrentEntry::Present,
+    )
+    .unwrap();
+    app.ui.begin_session(&session, Instant::now()).unwrap();
+    app.switching.set_session(Some(session));
+    expect_layout(&mut app, &events);
+    let generation = app.ui.generation();
+    app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
+        .unwrap();
+    assert!(app.ui.accepts(generation));
+    let session = app.switching.session().unwrap();
+    assert_eq!(session.mode, Mode::AllWindows);
+    assert_eq!(session.commit_target(), Some(&placeholder));
+    app.action(Action::Cancel).unwrap();
+}
+
+#[test]
 fn mode_change_waits_for_focus_without_restarting_the_reveal_delay() {
     for (first, next) in [
         (Mode::AllWindows, Mode::AppWindows),
@@ -359,7 +428,7 @@ fn resolved_navigation_updates_the_highlight_while_release_waits_for_close() {
         .unwrap();
     expect_layout(&mut app, &events);
     let now = Instant::now();
-    app.switching.session_mut().unwrap().watch_close(0, now);
+    app.switching.session_mut().unwrap().watch_close(1, now);
     app.action(Action::Cycle(Mode::AppWindows, CycleDirection::Forward))
         .unwrap();
     let Event::Layout { generation, .. } = events.recv_timeout(Duration::from_secs(5)).unwrap()
@@ -373,13 +442,13 @@ fn resolved_navigation_updates_the_highlight_while_release_waits_for_close() {
             true,
         )
         .unwrap();
-    expect_selection(&app, &events, 20);
+    expect_selection(&app, &events, 10);
     app.action(Action::Navigate(Direction::Down)).unwrap();
     app.action(Action::Commit).unwrap();
     app.layout(generation, NonZeroUsize::MIN, Instant::now())
         .unwrap();
     assert!(app.switching.session().unwrap().is_committing());
-    expect_selection(&app, &events, 10);
+    expect_selection(&app, &events, 20);
     app.action(Action::Cancel).unwrap();
 }
 
@@ -398,10 +467,10 @@ fn swift_receives_replacement_snapshots_before_and_after_reveal() {
                     true,
                 )
                 .unwrap();
-            expect_selection(&app, &events, 20);
+            expect_selection(&app, &events, 10);
         }
     }
-    expect_selection(&app, &events, 20);
+    expect_selection(&app, &events, 10);
     app.action(Action::Cancel).unwrap();
 }
 

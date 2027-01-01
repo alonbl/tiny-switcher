@@ -21,6 +21,11 @@ maintenance. Licensed under the [BSD 3-Clause License](LICENSE).
   windows appear separately; browser tabs are not separate windows. Apps with
   no accessible windows retain one application entry.
 - **Cmd-\`** (the physical grave key): windows of the frontmost application.
+  While holding Command in Cmd-Tab, press **\`** to show only the highlighted
+  app's windows and advance from the highlighted window. Hold Shift to go
+  backward. If the highlighted tile has no window, the list stays unchanged.
+  Keep holding Command and press **Tab** to continue one step from where
+  you left the all-windows list, or **Shift-Tab** to go back one step.
 - **Shift:** reverse direction. Release **Command** to switch.
 - **Cmd-Esc:** press **Escape** while holding **Command** to dismiss the
   switcher without changing the active window. You can then release Command.

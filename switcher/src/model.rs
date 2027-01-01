@@ -434,6 +434,7 @@ pub struct Session {
     pub(crate) close_requests: CloseRequests,
     release_deadline: Option<Instant>,
     pub scope_pid: Option<i32>,
+    saved_all_windows: Option<(Vec<Entry>, usize)>,
     commit_pending: Option<CommitIntent>,
     layout_deadline: Option<Instant>,
     columns: Option<NonZeroUsize>,
@@ -447,14 +448,23 @@ impl Session {
         direction: CycleDirection,
         current: CurrentEntry,
     ) -> Option<Self> {
+        let mut session = Self::at(mode, entries, 0)?;
+        if current == CurrentEntry::Present || direction == CycleDirection::Reverse {
+            session.step(direction);
+        }
+        Some(session)
+    }
+
+    fn at(mode: Mode, entries: Vec<Entry>, selected: usize) -> Option<Self> {
         if entries.is_empty() {
             return None;
         }
-        let mut session = Self {
+        Some(Self {
             mode,
             scope_pid: (mode == Mode::AppWindows).then(|| entries[0].pid),
+            saved_all_windows: None,
             entries,
-            selected: 0,
+            selected,
             selection: Selection::Committable,
             close_requests: HashMap::new(),
             release_deadline: None,
@@ -462,10 +472,36 @@ impl Session {
             layout_deadline: Some(Instant::now() + LAYOUT_TIMEOUT),
             columns: None,
             pending_navigation: Vec::new(),
+        })
+    }
+
+    pub fn highlighted_app(&mut self, direction: CycleDirection) -> Option<Self> {
+        let (pid, Some(id)) = self.highlight_identity()? else {
+            return None;
         };
-        if current == CurrentEntry::Present || direction == CycleDirection::Reverse {
-            session.step(direction);
-        }
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.pid == pid && entry.window_id.is_some())
+            .cloned()
+            .collect();
+        let selected = entries
+            .iter()
+            .position(|entry| entry.window_id == Some(id))?;
+        let mut session = Self::at(Mode::AppWindows, entries, selected)?;
+        session.saved_all_windows = Some((std::mem::take(&mut self.entries), self.selected));
+        session.step(direction);
+        Some(session)
+    }
+
+    pub fn resume_all_windows(
+        &mut self,
+        direction: CycleDirection,
+        inventory: impl FnOnce() -> Vec<Entry>,
+    ) -> Option<Self> {
+        let (entries, selected) = self.saved_all_windows.take()?;
+        let mut session = Self::at(Mode::AllWindows, entries, selected)?;
+        session.refresh_entries(inventory(), Some(direction));
         Some(session)
     }
 
@@ -667,6 +703,10 @@ impl Session {
     }
 
     pub fn refresh(&mut self, updates: Vec<Entry>) -> bool {
+        self.refresh_entries(updates, None)
+    }
+
+    fn refresh_entries(&mut self, updates: Vec<Entry>, resume: Option<CycleDirection>) -> bool {
         self.close_requests.retain(|&(pid, window_id), _| {
             self.scope_pid.is_some_and(|scope| scope != pid)
                 || updates.iter().any(|entry| {
@@ -697,9 +737,8 @@ impl Session {
         }
         let old_selected = self.selected;
         let mut selected_slot = old_selected;
-        if self.selection != Selection::NoSurvivor
-            && slots.get(old_selected).is_none_or(Option::is_none)
-        {
+        let anchor_present = slots.get(old_selected).is_some_and(Option::is_some);
+        if resume.is_none() && self.selection != Selection::NoSurvivor && !anchor_present {
             // Only windows present in both snapshots can inherit a removed selection.
             let survivor = (old_selected..slots.len())
                 .chain(0..old_selected)
@@ -728,7 +767,16 @@ impl Session {
         }
         next.extend(additions);
         next.extend(app_tiles);
-        self.selected = self.selected.min(next.len().saturating_sub(1));
+        // A removed anchor leaves the cursor in the gap between its neighbors.
+        self.selected = match resume {
+            Some(CycleDirection::Forward) if !next.is_empty() => {
+                (self.selected + usize::from(anchor_present)) % next.len()
+            }
+            Some(CycleDirection::Reverse) if !next.is_empty() => {
+                (self.selected + next.len() - 1) % next.len()
+            }
+            _ => self.selected.min(next.len().saturating_sub(1)),
+        };
         let changed = next != self.entries || self.selected != old_selected;
         self.entries = next;
         changed

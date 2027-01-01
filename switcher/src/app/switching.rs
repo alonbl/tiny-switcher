@@ -555,6 +555,30 @@ impl App {
             }
             return Ok(());
         }
+        if let Some(previous) = self.switching.session_mut() {
+            let replacement = match mode {
+                Mode::AppWindows => {
+                    let Some(session) = previous.highlighted_app(direction) else {
+                        return Ok(());
+                    };
+                    Some(session)
+                }
+                Mode::AllWindows => previous.resume_all_windows(direction, || {
+                    let mut entries = candidates::collect(&self.tracker, mode, None);
+                    self.history.order(&mut entries, None);
+                    entries
+                }),
+            };
+            if let Some(session) = replacement {
+                if session.entries.is_empty() {
+                    return self.cancel_session(None);
+                }
+                self.start_replacement()?;
+                self.ui.update_snapshot(&session)?;
+                self.switching.set_session(Some(session));
+                return Ok(());
+            }
+        }
         if self.awaiting_workspace_activation {
             // After unlock, loginwindow may remain frontmost until an app activates.
             self.awaiting_workspace_activation = false;
@@ -574,6 +598,14 @@ impl App {
         self.cycle_for_frontmost(mode, direction, input, front)
     }
 
+    fn start_replacement(&mut self) -> Result<()> {
+        if let Some(previous) = self.switching.take_session() {
+            self.switching.replacement_closes = previous.close_requests;
+            self.ui.start_replacement()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn cycle_for_frontmost(
         &mut self,
         mode: Mode,
@@ -581,10 +613,7 @@ impl App {
         input: Input,
         front: Option<i32>,
     ) -> Result<()> {
-        if let Some(previous) = self.switching.take_session() {
-            self.switching.replacement_closes = previous.close_requests;
-            self.ui.start_replacement()?;
-        }
+        self.start_replacement()?;
         if let Some(pid) = front {
             let pending = self.history.transition.target();
             // Only observed focus can skip the read. Visibility may have changed

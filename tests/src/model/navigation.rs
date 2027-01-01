@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn returning_from_app_windows_steps_from_the_saved_all_windows_position() {
+    for (direction, expected) in [(CycleDirection::Forward, 30), (CycleDirection::Reverse, 10)] {
+        for closed in [false, true] {
+            let mut entries = vec![entry(1, 10), entry(2, 20), entry(3, 30), entry(2, 40)];
+            let mut all = Session::new(
+                Mode::AllWindows,
+                entries.clone(),
+                CycleDirection::Forward,
+                CurrentEntry::Present,
+            )
+            .unwrap();
+            let mut scoped = all.highlighted_app(CycleDirection::Forward).unwrap();
+            assert_eq!(scoped.highlight_identity(), Some((2, Some(40))));
+            if closed {
+                entries.remove(1);
+            }
+            entries.push(entry(4, 50));
+            let restored = scoped
+                .resume_all_windows(direction, || entries.iter().rev().cloned().collect())
+                .unwrap();
+            assert_eq!(restored.entries, entries);
+            assert_eq!(restored.commit_target().unwrap().window_id, Some(expected));
+        }
+    }
+}
+
+#[test]
 fn close_polling_stops_on_confirmation_or_timeout_even_when_refused() {
     let now = Instant::now();
     let mut session = Session::new(
